@@ -100,6 +100,13 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
     // Read here so leaving safe mode redraws the panels (widgets come back).
     val crash by CrashGuard.info.collectAsState()
 
+    // Home screen grid (Settings → Screen layout). A card that is on the grid still needs its data
+    // even when its classic placement is "Off", so the refresh loops below also look at the grid.
+    val extras = ExtraPrefs.current
+    val gridOn = extras.homeGrid
+    val gridKeys = if (gridOn) homeTiles(settings, extras).map { it.key }.toSet() else emptySet()
+    val agendaOn = settings.agendaPlacement != Placement.OFF || "agenda" in gridKeys
+
     // Background refresh loops. Each is a separate coroutine; the network work runs on
     // Dispatchers.IO, so a slow server never blocks the video, the clock or another card.
     //   weather: every 20 min    · your calendar: every 5 min (and right after you add an event)
@@ -113,17 +120,18 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
             delay(20 * 60_000L)
         }
     }
-    LaunchedEffect(settings.agendaPlacement, settings.calendarIds, settings.calendarDays, settings.customEvents) {
+    LaunchedEffect(agendaOn, settings.calendarIds, settings.calendarDays, settings.customEvents) {
         while (true) {
-            if (settings.agendaPlacement != Placement.OFF) CalendarRepository.refresh(context, settings)
+            if (agendaOn) CalendarRepository.refresh(context, settings)
             delay(5 * 60_000L)
         }
     }
     // Daily zmanim: show the cached day at once, then refresh at start, every 6 hours, right after
     // midnight, and when the network comes back. A failed refresh keeps the last good day on
     // screen (marked as not updated) instead of blanking it, and is retried every 5 minutes.
+    val zCardOn = settings.zPlacement != Placement.OFF || "zmanim" in gridKeys
     val zWanted = settings.zFields.any {
-        it.spot == ZSpot.UNDER_FEED || it.spot == ZSpot.CLOCK || (it.spot == ZSpot.CARD && settings.zPlacement != Placement.OFF)
+        it.spot == ZSpot.UNDER_FEED || it.spot == ZSpot.CLOCK || (it.spot == ZSpot.CARD && zCardOn)
     }
     LaunchedEffect(settings.zSource, settings.zZip, settings.zCityId, settings.weatherLat, settings.weatherLon, zWanted, online) {
         if (!zWanted) return@LaunchedEffect
@@ -182,7 +190,19 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
         val portraitCameraHeight = boxWidth * 0.62f
         val stripHeight = settings.stripHeightDp.coerceIn(100, 420).dp
 
-        if (settings.layout == LayoutMode.FULLSCREEN) {
+        if (gridOn) {
+            HomeGrid(
+                activity = activity,
+                settings = settings,
+                cams = cams,
+                focusedId = focusedId,
+                onFocus = { focusedId = it },
+                updateReady = updateReady,
+                setupIncomplete = setupIncomplete,
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (settings.layout == LayoutMode.FULLSCREEN) {
             CameraArea(cams, focusedId, { focusedId = it }, settings, landscape, onOpenSettings, Modifier.fillMaxSize())
             ZmanimUnderFeed(settings, Modifier.align(Alignment.BottomCenter).padding(10.dp), overlay = true)
             if (settings.clockPlacement != ClockPlacement.OFF) {
@@ -410,8 +430,8 @@ fun CameraTile(
     val health by session.health.collectAsState()
     val playing = status.state == StreamState.PLAYING
     val live = playing && health.live
-    val fullBleed = settings.layout == LayoutMode.FULLSCREEN
-    val shape = RoundedCornerShape(if (fullBleed) 0.dp else 18.dp)
+    val fullBleed = settings.layout == LayoutMode.FULLSCREEN && !ExtraPrefs.current.homeGrid
+    val shape = RoundedCornerShape(if (fullBleed) 0.dp else if (ExtraPrefs.current.homeGrid) 24.dp else 18.dp)
 
     Box(modifier.clip(shape).background(Color.Black)) {
         // key(session): a new player gets a new video view. Without it the screen kept showing the
