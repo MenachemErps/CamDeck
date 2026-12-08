@@ -80,6 +80,7 @@ import app.camdeck.player.StreamState
 import app.camdeck.player.StreamStatus
 import app.camdeck.player.VideoHealth
 import app.camdeck.update.UpdateManager
+import app.camdeck.util.NetBudget
 import app.camdeck.util.NetworkMonitor
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -88,6 +89,17 @@ import java.time.YearMonth
 import java.util.Date
 import java.util.Locale
 import kotlin.math.ceil
+
+private const val WEATHER_EVERY = 20 * 60_000L
+
+/**
+ * What the background loops last downloaded in this run of the app, so a loop that restarts
+ * (back from Settings, Wi-Fi blip, screen re-drawn) can tell its data is still fresh.
+ */
+private object NetSchedule {
+    @Volatile var weatherSig = ""
+    @Volatile var zmanimSig = ""
+}
 
 @Composable
 fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () -> Unit) {
@@ -109,15 +121,31 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
 
     // Background refresh loops. Each is a separate coroutine; the network work runs on
     // Dispatchers.IO, so a slow server never blocks the video, the clock or another card.
-    //   weather: every 20 min    · your calendar: every 5 min (and right after you add an event)
+    //   weather: every 20 min    · your calendar: every 5 min (on the tablet, no network)
     //   zmanim: checked every minute, downloaded once a new day starts and every 6 h
     //   Hebcal month (parsha, holidays, weekly candle lighting): every 3 h, server copy kept 12 h
     //   app updates: 2 min after start, then every 6 h
-    // All of them also restart when Wi-Fi comes back.
+    // Network manners (the camera video comes first, see NetBudget):
+    //   - each download waits until the cameras are live and settled (at most ~45 s), so nothing
+    //     lands on top of a stream that is just starting;
+    //   - the first downloads are spread a few seconds apart instead of all at once;
+    //   - coming back from Settings, a Wi-Fi blip, or a re-drawn screen no longer re-downloads
+    //     data that is still fresh (before, every one of those refetched weather and zmanim).
     LaunchedEffect(settings.weatherLat, settings.weatherLon, settings.fahrenheit, settings.weatherSource, settings.googleWeatherKey, online) {
+        val sig = listOf(settings.weatherSource, settings.weatherLat, settings.weatherLon, settings.fahrenheit, settings.googleWeatherKey).joinToString("|")
         while (true) {
-            WeatherRepository.refresh(settings)   // also gives sunset for the Hebrew date
-            delay(20 * 60_000L)
+            val age = System.currentTimeMillis() - (WeatherRepository.state.value?.fetchedAt ?: 0L)
+            val fresh = NetSchedule.weatherSig == sig && WeatherRepository.error.value == null && age in 0 until WEATHER_EVERY
+            if (fresh) {
+                delay(WEATHER_EVERY - age)
+                continue
+            }
+            if (online) {
+                NetBudget.awaitQuiet()
+                WeatherRepository.refresh(settings)   // also gives sunset for the Hebrew date
+                NetSchedule.weatherSig = sig
+            }
+            delay(if (WeatherRepository.error.value == null) WEATHER_EVERY else 5 * 60_000L)
         }
     }
     LaunchedEffect(agendaOn, settings.calendarIds, settings.calendarDays, settings.customEvents) {
@@ -136,38 +164,44 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
     LaunchedEffect(settings.zSource, settings.zZip, settings.zCityId, settings.weatherLat, settings.weatherLon, zWanted, online) {
         if (!zWanted) return@LaunchedEffect
         DailyZmanim.loadCache(context)
-        var lastOk = 0L
-        var lastDate: LocalDate? = null
+        val sig = listOf(settings.zSource, settings.zZip, settings.zCityId, settings.weatherLat, settings.weatherLon).joinToString("|")
+        delay(3_000)
         while (true) {
             val today = LocalDate.now()
-            val due = lastDate != today || System.currentTimeMillis() - lastOk > 6 * 3600_000L
-            if (due && online) {
-                if (DailyZmanim.refresh(context, Prefs.current)) {
-                    lastOk = System.currentTimeMillis()
-                    lastDate = today
-                }
+            val have = DailyZmanim.cached(today)
+            val fresh = NetSchedule.zmanimSig == sig && have != null &&
+                System.currentTimeMillis() - have.fetchedAt < 6 * 3600_000L
+            var ok = true
+            if (!fresh && online) {
+                NetBudget.awaitQuiet()
+                ok = DailyZmanim.refresh(context, Prefs.current)
+                if (ok) NetSchedule.zmanimSig = sig
             }
-            delay(if (lastDate == today) 60_000L else 5 * 60_000L)
+            delay(if (ok) 60_000L else 5 * 60_000L)
         }
     }
     // This month and next month of Hebcal data (parsha and holidays next to the date, the week's
     // candle lighting / Shabbos-ends zmanim), loaded even when the month calendar card is hidden.
     LaunchedEffect(settings.weatherLat, settings.weatherLon, settings.candleMinutes, online) {
+        delay(6_000)
         while (true) {
             val ym = YearMonth.now()
+            NetBudget.awaitQuiet()
             HebcalMonth.load(ym, Prefs.current)
             HebcalMonth.load(ym.plusMonths(1), Prefs.current)
             delay(3 * 3600_000L)
         }
     }
-    // Update check: 2 minutes after start, then every 6 hours.
+    // Update check: 2 minutes after start, then every 6 hours. An automatic update downloads in
+    // the background at a gentle pace.
     LaunchedEffect(settings.updateRepo, settings.updateToken, settings.autoUpdate) {
         delay(120_000)
         while (true) {
+            NetBudget.awaitQuiet()
             val current = Prefs.current
             val rel = UpdateManager.check(current, quiet = true)
             if (rel != null && current.autoUpdate && UpdateManager.canInstall(context)) {
-                UpdateManager.startInstall(context, current, rel)
+                UpdateManager.startInstall(context, current, rel, background = true)
             }
             delay(6 * 3600_000L)
         }

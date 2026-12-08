@@ -11,6 +11,7 @@ import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Prefs
 import app.camdeck.util.EventLog
 import app.camdeck.util.HttpException
+import app.camdeck.util.NetBudget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +54,9 @@ import javax.crypto.spec.GCMParameterSpec
  * Network use: the memory list is downloaded once a day (and again every 6 hours, or when you
  * tap Refresh). Pictures are saved on the tablet, so the slideshow never downloads the same picture
  * twice. If the server is down, yesterday's list and the saved pictures keep showing.
+ * Every picture download is paced by [NetBudget.bulk], and the batch of small thumbnails saved
+ * after a refresh waits until the cameras are settled, so a new list of up to 80 photos is no
+ * longer pulled in one full-speed burst next to the live video.
  */
 object ImmichMemories {
     data class Photo(
@@ -236,6 +240,7 @@ object ImmichMemories {
         }
     }
 
+    /** Downloads a picture, paced with the other background downloads ([NetBudget.bulk]). */
     private fun getBytes(url: String, key: String, max: Int): ByteArray {
         val c = open(url, key, 30_000)
         try {
@@ -243,8 +248,9 @@ object ImmichMemories {
             if (code !in 200..299) throw HttpException(code, "", "")
             return c.inputStream.use { input ->
                 val out = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(64 * 1024)
+                val buf = ByteArray(NetBudget.CHUNK)
                 while (true) {
+                    NetBudget.bulk.acquireBlocking(buf.size)
                     val n = input.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
@@ -386,6 +392,8 @@ object ImmichMemories {
             val due = force || cur.forDate != today || savedSig() != sig ||
                 System.currentTimeMillis() - cur.updatedAt > REFRESH_MS
             if (!due) return
+            // A scheduled refresh waits for the cameras to settle; Refresh in Settings goes now.
+            if (!force) NetBudget.awaitQuiet()
             _state.value = cur.copy(loading = true)
             try {
                 val list = withContext(Dispatchers.IO) { download(base, key, today, week) }
@@ -395,8 +403,10 @@ object ImmichMemories {
                 EventLog.log("Photos", "Immich memories: ${list.size} photos for " + if (week) "the last 7 days" else "today")
                 withContext(Dispatchers.IO) {
                     prune(context, list)
-                    // Small thumbnails for the strip in the big viewer, saved ahead of time.
+                    // Small thumbnails for the strip in the big viewer, saved ahead of time, at the
+                    // background pace and only while the video is settled.
                     list.take(MAX_PHOTOS).forEach { p ->
+                        NetBudget.awaitQuiet(20_000)
                         try { fetchToDisk(context, base, key, p.id, false) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                     }
                 }
@@ -543,6 +553,7 @@ object ImmichMemories {
         if (base.isEmpty()) return
         withContext(Dispatchers.IO) {
             ids.filter { id -> _state.value.photos.any { it.id == id } }.forEach { id ->
+                NetBudget.awaitQuiet(20_000)
                 try { fetchToDisk(context, base, key, id, true) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
         }
