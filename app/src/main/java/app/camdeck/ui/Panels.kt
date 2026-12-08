@@ -767,7 +767,7 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
             ) { ym ->
             val monthCells = remember(ym) { buildCells(ym) }
             val weeks = monthCells.size / 7
-            val rowH = if (compact && bounded) maxOf(34.dp, boxH / weeks) else 42.dp
+            val rowH = if (compact && bounded) maxOf(44.dp, boxH / weeks) else 50.dp
             Column(Modifier.fillMaxWidth().then(if (compact) Modifier.fillMaxHeight().verticalScroll(rememberScrollState()) else Modifier)) {
                 monthCells.chunked(7).forEach { week ->
                     Row(Modifier.fillMaxWidth().height(rowH)) {
@@ -838,7 +838,7 @@ private fun DayCell(
             val holiday = holidays?.any { it.category == "holiday" } == true
             val roshChodesh = holidays?.any { it.category == "roshchodesh" } == true
             val bg = when {
-                major -> Palette.Accent2.copy(alpha = 0.16f)
+                major -> Palette.Accent2.copy(alpha = 0.13f)
                 shabbos -> Palette.CardHi.copy(alpha = 0.7f)
                 else -> Color.Transparent
             }
@@ -848,32 +848,35 @@ private fun DayCell(
                 hebrewLetters -> HebrewDate.gematria(cell.hDay)
                 else -> "${cell.hDay}"
             }
-            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(bg)) {
-                Column(Modifier.fillMaxSize().padding(top = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        Modifier.size(20.dp).clip(CircleShape).background(if (isToday) Palette.Accent else Color.Transparent),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "${cell.date.dayOfMonth}",
-                            color = when {
-                                isToday -> Palette.OnAccent
-                                holiday -> Palette.Accent2
-                                past -> Palette.TextDim
-                                else -> Palette.Text
-                            },
-                            fontSize = 12.sp, lineHeight = 13.sp,
-                            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false
-                        )
-                    }
+            Column(
+                Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(bg).padding(top = 3.dp, bottom = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    Modifier.size(22.dp).clip(CircleShape).background(if (isToday) Palette.Accent else Color.Transparent),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        heb,
-                        color = if (cell.hDay == 1) Palette.Accent2 else Palette.TextDim.copy(alpha = if (past) 0.6f else 1f),
-                        fontSize = 10.sp, lineHeight = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip
+                        "${cell.date.dayOfMonth}",
+                        color = when {
+                            isToday -> Palette.OnAccent
+                            holiday -> Palette.Accent2
+                            past -> Palette.TextDim
+                            else -> Palette.Text
+                        },
+                        fontSize = 12.sp, lineHeight = 13.sp,
+                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1, softWrap = false
                     )
                 }
-                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    heb,
+                    color = if (cell.hDay == 1) Palette.Accent2 else Palette.TextDim.copy(alpha = if (past) 0.6f else 1f),
+                    fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+                    modifier = Modifier.padding(top = 1.dp)
+                )
+                Spacer(Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (holiday) Dot(Palette.Accent2)
                     if (roshChodesh) Dot(Palette.Accent)
                     if (hasEvent) Dot(Palette.Good)
@@ -892,32 +895,68 @@ internal fun Dot(color: Color) {
 /** This month's upcoming holidays, Rosh Chodesh, next candle lighting, havdalah and parsha. */
 @Composable
 private fun HolidayList(items: List<HolidayItem>, today: LocalDate, s: AppSettings) {
-    val shown = mutableListOf<HolidayItem>()
-    val seen = mutableSetOf<String>()
     val parshaInClock = s.clockShowParsha && s.showHebrewDate && s.clockPlacement != ClockPlacement.OFF
-    for (h in items) {
+    val groups = mutableListOf<HolGroup>()
+    val seen = mutableSetOf<String>()
+    for (h in items.sortedBy { it.date }) {
         if (h.date.isBefore(today)) continue
-        when (h.category) {
-            "candles", "havdalah" -> if (s.monthListCandles && seen.add(h.category)) shown += h
-            "parashat" -> if (!parshaInClock && seen.add(h.category)) shown += h
-            "holiday", "roshchodesh" -> shown += h
+        val take = when (h.category) {
+            "candles", "havdalah" -> s.monthListCandles && seen.add(h.category)
+            "parashat" -> !parshaInClock && seen.add(h.category)
+            "holiday", "roshchodesh" -> true
+            else -> false
         }
-        if (shown.size >= 7) break
+        if (!take) continue
+        val full = if (s.hebrewDateHebrew && h.hebrew.isNotBlank()) h.hebrew else h.title
+        // "Chanukah: 5 Candles" / "חנוכה: ה׳ נרות" and "Rosh Chodesh Teves" on two days join up.
+        val base = if (h.category == "holiday" || h.category == "roshchodesh") full.substringBefore(":").trim().ifBlank { full } else full
+        val g = groups.lastOrNull { it.category == h.category && it.base == base && !h.date.isAfter(it.end.plusDays(1)) }
+        if (g != null) {
+            if (h.date.isAfter(g.end)) g.end = h.date
+            g.major = g.major || h.major
+            g.days++
+        } else {
+            if (groups.size >= 7) break
+            groups += HolGroup(h.date, h.date, base, full, h.category, h.major)
+        }
     }
-    if (shown.isEmpty()) return
+    if (groups.isEmpty()) return
     Spacer(Modifier.height(6.dp))
-    val fmt = DateTimeFormatter.ofPattern("EEE d", Locale.getDefault())
-    shown.forEach { h ->
-        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-            Text(h.date.format(fmt), color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.width(52.dp))
+    val loc = Locale.getDefault()
+    val day = DateTimeFormatter.ofPattern("EEE d", loc)
+    val anyRange = groups.any { it.end != it.start }
+    groups.forEach { g ->
+        val dateText = when {
+            g.end == g.start -> g.start.format(day)
+            g.end.month == g.start.month -> g.start.format(day) + "\u2013" + g.end.dayOfMonth
+            else -> g.start.format(day) + "\u2013" + g.end.format(DateTimeFormatter.ofPattern("MMM d", loc))
+        }
+        val now = !g.start.isAfter(today) && !g.end.isBefore(today)
+        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                Bidi.ltrLine(if (s.hebrewDateHebrew && h.hebrew.isNotBlank()) h.hebrew else h.title),
-                color = if (h.major) Palette.Accent2 else Palette.Text, fontSize = 13.sp,
+                dateText, color = if (now) Palette.Accent else Palette.TextDim, fontSize = 12.sp,
+                fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1, softWrap = false, modifier = Modifier.width(if (anyRange) 78.dp else 52.dp)
+            )
+            Text(
+                Bidi.ltrLine(if (g.days > 1) g.base else g.full),
+                color = if (g.major) Palette.Accent2 else Palette.Text, fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
         }
     }
 }
+
+/** One line of the holiday list: a holiday and the days it covers. */
+private class HolGroup(
+    val start: LocalDate,
+    var end: LocalDate,
+    val base: String,
+    val full: String,
+    val category: String,
+    var major: Boolean,
+    var days: Int = 1,
+)
 
 // ------------------------------------------------------------------ agenda
 
