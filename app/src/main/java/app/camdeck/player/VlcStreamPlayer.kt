@@ -2,6 +2,7 @@ package app.camdeck.player
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.view.View
 import app.camdeck.data.CameraConfig
 import app.camdeck.data.ScaleMode
@@ -16,24 +17,26 @@ import java.util.concurrent.Executors
 /**
  * libVLC engine: the same decoder the Raspberry Pi script used through cvlc.
  *
- * Threading rules (the cause of several freezes before 1.1.0):
+ * Threading rules:
  *  - libVLC's stop() and release() wait for the RTSP teardown. On a stalled network that can take
- *    seconds, and when it ran on the main thread the whole app (clock, cards, other cameras) froze.
- *    All start/stop/release calls now run in order on one private "vlc-ctl" thread.
+ *    seconds, so all start/stop/release calls run in order on one private "vlc-ctl" thread.
  *  - attachViews/detachViews touch Android views, so they stay on the main thread.
- *  - The Media object is shared between the control thread (which replaces and frees it) and the
- *    main thread (which reads its statistics). Every access goes through [lock] so a statistics read
- *    can never touch a Media that was just freed (that would be a native crash, not an exception).
+ *  - The Media object and the native player are shared between the control thread (which replaces
+ *    and frees them) and the main thread (which reads statistics and the play time). Every such
+ *    read goes through [lock] and checks [alive], so it can never touch something just freed
+ *    (that would be a native crash, not an exception).
  *
- * Play numbers (fixes for two reconnect bugs):
- *  - Every play() and stop() takes a new number ([wantedGen]). A start that is still waiting for the
- *    video view, or still queued on the control thread, only runs if no newer play()/stop() came in
- *    after it. Before, each play() while the view was off screen added another waiting start; they
- *    all ran when the view came back (a burst of restarts), and a start could even run after stop().
+ * Play numbers:
+ *  - Every play() and stop() takes a new number ([wantedGen]). A start still waiting for the video
+ *    view, or still queued on the control thread, only runs if nothing newer came in after it.
  *  - The control thread records which play number is actually running ([activeGen]). Playing /
- *    error / end events are only passed on while that is the play the session asked for. Before, an
- *    error or "ended" from the old connection, arriving late while VLC was still tearing it down,
- *    looked like a failure of the new attempt and caused an extra retry with a longer wait.
+ *    error / end events only count while that is the one the session asked for, so a late error
+ *    from the old connection can't fail the new attempt.
+ *
+ * Main-thread cost: the session asks for frames, bytes and the progress marker twice a second per
+ * camera. Before, each of those was a separate native statistics read (three per camera per tick,
+ * all on the main thread, all waiting on the lock while VLC was busy starting or stopping). They
+ * now share one read, refreshed at most every 300 ms.
  */
 class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamPlayer {
     private val libVlc: LibVLC
@@ -45,6 +48,7 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
     private val lock = Any()
 
     private var currentMedia: Media? = null      // guarded by lock
+    private var alive = true                      // guarded by lock: false once the native player is being freed
     @Volatile private var eventCounter = 0L
     @Volatile private var released = false
     private var viewsAttached = false             // main thread only
@@ -59,6 +63,15 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
     private var pendingHw = true
     private var attachListener: View.OnAttachStateChangeListener? = null
 
+    // One statistics read shared by framesRendered / bytesReceived / progressMarker (main thread only).
+    private var statsAt = 0L
+    private var statFrames = -1L
+    private var statBytes = -1L
+
+    // "Behind live" baseline: wall time minus play time when this connection started playing.
+    private var lagGen = -1L
+    private var lagBase = 0L
+
     override var listener: StreamPlayer.Listener? = null
     override val view: View get() = layout
 
@@ -70,7 +83,8 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
             "--rtsp-frame-buffer-size=1000000",
             // Live cameras: don't let VLC's clock smoothing hold pictures back. When a camera's
             // timestamps jump, the default clock can decide every frame is "too late" and drop all
-            // of them: data keeps flowing but the picture freezes.
+            // of them: data keeps flowing but the picture freezes. The price is that the picture
+            // can slowly drift behind live; CameraSession watches [behindLiveMs] and catches up.
             "--clock-jitter=0",
             "--clock-synchro=0",
         )
@@ -87,8 +101,6 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
 
     private fun handleEvent(event: MediaPlayer.Event) {
         if (released) return
-        // Events from a connection the session no longer wants (an old one being torn down, or one
-        // already stopped) must not count as the current attempt's success or failure.
         val current = activeGen == wantedGen
         when (event.type) {
             MediaPlayer.Event.Playing -> if (current) listener?.onPlaying()
@@ -145,6 +157,9 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         val hw = pendingHw
         pendingUrl = null
         val gen = wantedGen
+        statsAt = 0L
+        statFrames = -1L
+        statBytes = -1L
         if (!viewsAttached) {
             mediaPlayer.attachViews(layout, null, false, false)
             viewsAttached = true
@@ -154,12 +169,10 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
             else MediaPlayer.ScaleType.SURFACE_BEST_FIT
         )
         runCtl {
-            // A newer play() or a stop() came in while this was queued: skip it.
             if (released || gen != wantedGen) return@runCtl
             try { mediaPlayer.stop() } catch (_: Exception) {}
             activeGen = -1L
             if (released || gen != wantedGen) return@runCtl
-            // Camera login (Settings -> camera -> Username / Password) goes into the address.
             val media = Media(libVlc, Uri.parse(NetUtil.withCredentials(url, cfg.username, cfg.password)))
             media.setHWDecoderEnabled(hw, false)
             media.addOption(":network-caching=${cfg.latencyMs}")
@@ -199,54 +212,80 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         attachListener?.let { try { layout.removeOnAttachStateChangeListener(it) } catch (_: Exception) {} }
         attachListener = null
         try { mediaPlayer.setEventListener(null) } catch (_: Exception) {}
-        // Views must be detached on the main thread, before the native player goes away.
         try { if (viewsAttached) mediaPlayer.detachViews() } catch (_: Exception) {}
         viewsAttached = false
         runCtl {
             try { mediaPlayer.stop() } catch (_: Exception) {}
-            try { mediaPlayer.release() } catch (_: Exception) {}
             val m: Media?
             synchronized(lock) {
+                alive = false
                 m = currentMedia
                 currentMedia = null
             }
+            try { mediaPlayer.release() } catch (_: Exception) {}
             try { m?.release() } catch (_: Exception) {}
             try { libVlc.release() } catch (_: Exception) {}
         }
         ctl.shutdown()
     }
 
-    override fun progressMarker(): Long {
-        var marker = eventCounter
+    private fun refreshStats() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - statsAt < 300) return
+        statsAt = now
         synchronized(lock) {
             try {
-                val stats = currentMedia?.stats
-                if (stats != null) marker += stats.readBytes.toLong() + stats.displayedPictures.toLong()
+                val st = if (alive) currentMedia?.stats else null
+                statFrames = st?.displayedPictures?.toLong() ?: -1L
+                statBytes = st?.readBytes?.toLong() ?: -1L
             } catch (_: Throwable) {
+                statFrames = -1L
+                statBytes = -1L
             }
         }
-        return marker
+    }
+
+    override fun progressMarker(): Long {
+        if (released) return eventCounter
+        refreshStats()
+        return eventCounter + statBytes.coerceAtLeast(0) + statFrames.coerceAtLeast(0)
     }
 
     override fun framesRendered(): Long {
         if (released) return -1
-        synchronized(lock) {
-            return try {
-                currentMedia?.stats?.displayedPictures?.toLong() ?: -1L
-            } catch (_: Throwable) {
-                -1L
-            }
-        }
+        refreshStats()
+        return statFrames
     }
 
     override fun bytesReceived(): Long {
         if (released) return -1
+        refreshStats()
+        return statBytes
+    }
+
+    /**
+     * For a live stream VLC's play time should advance exactly as fast as the wall clock. When it
+     * advances slower, the picture is falling behind (a buffer growing inside VLC). The first
+     * reading of a connection sets the baseline; if VLC later jumps ahead (drops late frames),
+     * the baseline follows, so this only ever measures the extra delay.
+     */
+    override fun behindLiveMs(): Long {
+        if (released) return -1
+        val gen = activeGen
+        if (gen < 0 || gen != wantedGen) return -1
+        val t: Long
         synchronized(lock) {
-            return try {
-                currentMedia?.stats?.readBytes?.toLong() ?: -1L
-            } catch (_: Throwable) {
-                -1L
-            }
+            if (!alive) return -1
+            t = try { mediaPlayer.time } catch (_: Throwable) { -1L }
         }
+        if (t <= 0) return -1
+        val gap = SystemClock.elapsedRealtime() - t
+        if (lagGen != gen) {
+            lagGen = gen
+            lagBase = gap
+            return 0
+        }
+        if (gap < lagBase) lagBase = gap
+        return gap - lagBase
     }
 }

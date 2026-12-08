@@ -61,11 +61,16 @@ data class VideoHealth(
  *    picture stops changing (stall detection)
  *  - reports LIVE only while pictures are fresh, so a frozen picture is never presented as live
  *  - switches to software decoding when the hardware decoder keeps freezing while data still arrives
- *  - backs off 2s, 4s, 8s, 16s, 30s between attempts and resets after a stable stream
+ *  - catches up when the picture keeps moving but falls further and further behind live
  *  - plays rtsps:// links as rtsp:// when the camera's auto-convert option is on
- *  - safety net: never sits in "Offline" for good. It tries again after 1 minute if the network
- *    looks up (a missed "network is back" event), and every 2 minutes otherwise (in case Android's
- *    network status itself is wrong). Each try is one quick port check, so it costs nothing.
+ *
+ * Retrying (for example while a camera or the NVR installs a 10-minute update):
+ *  - waits 2 s, 4 s, 8 s, then 15 s between tries, never longer (before: up to 30 s, plus up to 20 s
+ *    for each try to time out);
+ *  - while the camera's port doesn't answer at all, it is checked every 3 s during the wait, and
+ *    the stream opens the moment it answers again instead of finishing the wait;
+ *  - from "Offline" it tries again after 30 s if the network looks up (a missed "network is back"
+ *    event), and every minute otherwise. Each try is one quick port check, so it costs nothing.
  *
  * Threading: every field here is only touched on the main thread. Player callbacks are re-posted to
  * the main thread, and the players move their own blocking work off it.
@@ -124,6 +129,10 @@ class CameraSession(
     // Hardware decoder fallback
     private var hwDecode = camera.decoder != DecoderMode.SOFTWARE
     private var decoderFreezes = 0
+
+    // Falling behind live
+    private var lagChecks = 0
+    private var lastCatchUpAt = 0L
 
     init {
         player.listener = this
@@ -184,6 +193,7 @@ class CameraSession(
         lastMarkerAt = now()
         lastBytes = Long.MIN_VALUE
         lastBytesAt = now()
+        lagChecks = 0
         _health.value = VideoHealth(
             lastFrameWallMs = lastFrameWall,
             softwareFallback = !hwDecode && camera.decoder == DecoderMode.AUTO,
@@ -207,7 +217,7 @@ class CameraSession(
             val err = NetUtil.tcpProbe(ep, 3000)
             if (!running) return@launch
             if (err != null) {
-                scheduleRetry("Can't reach ${ep.host}:${ep.port} ($err)")
+                scheduleRetry("Can't reach ${ep.host}:${ep.port} ($err)", portDown = true)
                 return@launch
             }
             connectStartedAt = now()
@@ -217,7 +227,15 @@ class CameraSession(
         }
     }
 
-    private fun scheduleRetry(reason: String) {
+    /** 2 s, 4 s, 8 s, then 15 s: never longer, so a camera back from an update is picked up quickly. */
+    private fun backoffMs(attempt: Int): Long = when (attempt) {
+        1 -> 2_000L
+        2 -> 4_000L
+        3 -> 8_000L
+        else -> 15_000L
+    }
+
+    private fun scheduleRetry(reason: String, portDown: Boolean = false) {
         if (!running) return
         retryJob?.cancel()
         awaitingPlayer = false
@@ -229,11 +247,27 @@ class CameraSession(
         }
         attempts++
         reconnects++
-        val delayMs = min(30_000L, 2_000L shl min(attempts - 1, 4))
-        EventLog.log(tag, "$reason. Retry #$attempts in ${delayMs / 1000}s")
+        val delayMs = backoffMs(attempts)
+        // Log every try at first, then every 10th, so a 10-minute camera update doesn't fill the log.
+        if (attempts <= 4 || attempts % 10 == 0) EventLog.log(tag, "$reason. Retry #$attempts in ${delayMs / 1000}s")
         setStatus(StreamState.RECONNECTING, "$reason\nRetrying in ${delayMs / 1000}s")
         retryJob = scope.launch {
-            delay(delayMs)
+            val until = now() + delayMs
+            val ep = if (portDown) NetUtil.endpoint(url) else null
+            if (ep != null) {
+                // The camera wasn't answering at all (rebooting, updating): look every 3 s and go
+                // as soon as it answers, instead of sitting out the rest of the wait.
+                while (running && now() < until - 1_000) {
+                    delay(min(3_000L, until - now()))
+                    if (!running || now() >= until - 1_000) break
+                    if (NetUtil.tcpProbe(ep, 1_500) == null) {
+                        EventLog.log(tag, "Camera answers again; connecting now")
+                        break
+                    }
+                }
+            }
+            val rest = until - now()
+            if (ep == null && rest > 0) delay(rest)
             if (running) connect()
         }
     }
@@ -294,6 +328,15 @@ class CameraSession(
         if (next != _health.value) _health.value = next
     }
 
+    /** Reconnects right away, without counting it as a failure (no wait, attempts reset). */
+    private fun reconnectNow(why: String) {
+        EventLog.log(tag, why)
+        attempts = 0
+        awaitingPlayer = false
+        player.stop()
+        connect()
+    }
+
     private suspend fun watchdog() {
         while (scope.isActive) {
             delay(2_000)
@@ -309,18 +352,22 @@ class CameraSession(
                     ) decoderFreezes = 0
                     val noPictureYet = lastFrameAt == 0L
                     val since = if (noPictureYet) playingSince else lastFrameAt
+                    val lag = if (_health.value.live && playingSince > 0 && t - playingSince > 20_000) player.behindLiveMs() else -1L
+                    val lagLimit = max(4_000L, camera.latencyMs * 2L + 3_000L)
+                    lagChecks = if (lag > lagLimit) lagChecks + 1 else 0
                     if (since > 0 && t - since > stallTimeoutMs) {
                         val flowing = lastBytes != Long.MIN_VALUE && t - lastBytesAt < 3_000
                         val what = if (noPictureYet) "No picture" else "Picture frozen"
                         val detail = if (flowing) " while data was still arriving" else ""
                         noteFreeze(if (bytesKnown) flowing else NetworkMonitor.online.value)
                         scheduleRetry("$what for ${(t - since) / 1000}s$detail")
+                    } else if (lagChecks >= 3 && t - lastCatchUpAt > 2 * 60_000L) {
+                        // Pictures keep coming but ever later (6 s of checks above the limit).
+                        lastCatchUpAt = t
+                        lagChecks = 0
+                        reconnectNow("Picture fell ${lag / 1000}s behind live; reconnecting to catch up")
                     } else if (periodicRestartMs > 0 && playingSince > 0 && t - playingSince > periodicRestartMs) {
-                        EventLog.log(tag, "Scheduled refresh")
-                        attempts = 0
-                        awaitingPlayer = false
-                        player.stop()
-                        connect()
+                        reconnectNow("Scheduled refresh")
                     }
                 }
                 StreamState.CONNECTING -> {
@@ -331,7 +378,7 @@ class CameraSession(
                 StreamState.OFFLINE -> {
                     if (!invalidUrl && offlineSince > 0) {
                         val online = NetworkMonitor.online.value
-                        val wait = if (online) 60_000L else 120_000L
+                        val wait = if (online) 30_000L else 60_000L
                         if (t - offlineSince > wait) {
                             EventLog.log(
                                 tag,
@@ -369,6 +416,10 @@ class CameraSession(
             EventLog.log(tag, "Network is back, reconnecting")
             attempts = 0
             connect()
+        } else if (online && state == StreamState.RECONNECTING) {
+            // Wi-Fi came back during a wait: no reason to sit out the rest of it.
+            attempts = 0
+            connect()
         } else if (!online && state != StreamState.PLAYING && state != StreamState.OFFLINE) {
             retryJob?.cancel()
             awaitingPlayer = false
@@ -385,7 +436,9 @@ class CameraSession(
         scope.launch {
             if (!running || !awaitingPlayer) return@launch
             if (playingSince == 0L) playingSince = now()
-            if (_status.value.state != StreamState.PLAYING) EventLog.log(tag, "Playing")
+            if (_status.value.state != StreamState.PLAYING) {
+                EventLog.log(tag, if (attempts > 4) "Playing again after $attempts tries" else "Playing")
+            }
             setStatus(StreamState.PLAYING, "")
         }
     }
