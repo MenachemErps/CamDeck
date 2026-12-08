@@ -105,6 +105,7 @@ sealed class PanelItem {
     data object Agenda : PanelItem()
     data object Daily : PanelItem()       // daily zmanim card
     data object Music : PanelItem()
+    data object Photos : PanelItem()      // Immich memories
     data class Widget(val slot: WidgetSlot) : PanelItem()
 }
 
@@ -116,6 +117,7 @@ val PanelItem.sizeKey: String
         PanelItem.Agenda -> "agenda"
         PanelItem.Daily -> "zmanim"
         PanelItem.Music -> "music"
+        PanelItem.Photos -> "photos"
         is PanelItem.Widget -> "w${slot.id}"
     }
 
@@ -126,12 +128,14 @@ val SIZED_CARDS = listOf(
     "agenda" to "Upcoming events",
     "zmanim" to "Zmanim card",
     "music" to "Music player",
+    "photos" to "Photos (Immich)",
 )
 
 fun defaultWidth(key: String): Int = when (key) {
     "weather" -> 16
     "month" -> 12
     "music" -> 12
+    "photos" -> 16
     else -> 10
 }
 
@@ -142,9 +146,11 @@ fun panelItems(s: AppSettings, where: Placement): List<PanelItem> {
     if (s.agendaPlacement == where) out += PanelItem.Agenda
     if (s.zPlacement == where) out += PanelItem.Daily
     if (ExtraPrefs.current.musicPlacement == where) out += PanelItem.Music
+    if (ExtraPrefs.current.immichPlacement == where) out += PanelItem.Photos
     // Safe mode after repeated crashes: Android widgets (the most likely outside cause) stay out.
     if (!CrashGuard.safeMode) s.widgets.filter { it.placement == where }.forEach { out += PanelItem.Widget(it) }
-    return out
+    // In the order chosen in Settings → Screen layout → Card order.
+    return CardOrder.sort(out, s)
 }
 
 /**
@@ -155,7 +161,12 @@ fun panelItems(s: AppSettings, where: Placement): List<PanelItem> {
 fun SidePanel(activity: MainActivity, settings: AppSettings, items: List<PanelItem>, modifier: Modifier) {
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEach { item ->
-            val h = if (item is PanelItem.Widget) 0 else settings.cardHeights[item.sizeKey] ?: 0
+            val h = when (item) {
+                is PanelItem.Widget -> 0
+                // The photo card has no natural height, so it always gets one (Card sizes, or Settings → Photos).
+                PanelItem.Photos -> settings.cardHeights["photos"] ?: ExtraPrefs.current.immichCardDp.coerceIn(140, 600)
+                else -> settings.cardHeights[item.sizeKey] ?: 0
+            }
             val mod = if (h > 0) Modifier.fillMaxWidth().height(h.dp) else Modifier.fillMaxWidth()
             PanelItemView(activity, settings, item, compact = h > 0, modifier = mod)
         }
@@ -181,6 +192,7 @@ fun PanelItemView(activity: MainActivity, settings: AppSettings, item: PanelItem
         PanelItem.Agenda -> AgendaCard(compact, modifier)
         PanelItem.Daily -> ZmanimCard(settings, modifier)
         PanelItem.Music -> MusicCard(compact, modifier)
+        PanelItem.Photos -> ImmichCard(modifier.fillMaxHeight())
         is PanelItem.Widget -> WidgetCard(activity, settings, item.slot, compact, modifier)
     }
 }
