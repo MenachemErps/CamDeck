@@ -254,8 +254,8 @@ private fun todayExtras(all: Map<String, List<HolidayItem>>, hebrew: Boolean): L
 }
 
 @Composable
-private fun VBar() {
-    Box(Modifier.padding(horizontal = 10.dp).width(1.dp).height(34.dp).background(Palette.Stroke))
+private fun VBar(height: Dp = 52.dp) {
+    Box(Modifier.padding(horizontal = 12.dp).width(1.dp).height(height).background(Palette.Stroke))
 }
 
 /**
@@ -274,10 +274,15 @@ private fun eventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean): String 
 }
 
 /**
- * Clock bar above or below the camera, left to right:
- * time | date + Hebrew date (+ parsha / holiday) | your events in red | zmanim | weather | settings.
- * The date and event columns get at most a share of the bar's width, so on a narrow (portrait)
- * screen they shorten with … instead of pushing the settings button off the end.
+ * Clock bar above or below the camera, two lines tall, left to right:
+ *
+ *   ⚙ | 11:42 am            | כ״ח כסלו תשפ״ז              | your events in red | zmanim | weather | Update
+ *       Tuesday, December 8  | 💡 📜 Vort · Parshas …      | (up to 3)          |
+ *
+ * The settings gear is on the left so nothing can push it off the screen. The Hebrew-date and
+ * event columns are capped to a share of the width and shorten with …; the zmanim take what's
+ * left (and wrap onto a second line inside their space). Before, everything was on one line with
+ * the gear last, so with events showing the right end was cut off and the gear disappeared.
  */
 @Composable
 fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit) {
@@ -302,55 +307,70 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
         TorahBitDialog(k, d, rolled) { torah = null }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val dateMax = minOf(360.dp, maxWidth * 0.34f)
-        val eventsMax = minOf(280.dp, maxWidth * 0.24f)
+        val narrow = maxWidth < 760.dp
+        val hebMax = maxWidth * (if (narrow) 0.26f else 0.28f)
+        val eventsMax = maxWidth * (if (narrow) 0.22f else 0.28f)
+        val hasZmanim = s.zFields.any { it.spot == ZSpot.CLOCK }
         Row(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(Palette.Card)
-                .padding(start = 14.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+                .padding(start = 2.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    SimpleDateFormat(timePattern(s), Locale.getDefault()).format(date),
-                    color = Palette.Text, fontSize = 32.sp, lineHeight = 34.sp, fontWeight = FontWeight.Light, maxLines = 1
-                )
-                if (!s.use24h) {
+            GearButton(setupIncomplete, onOpenSettings)
+
+            // Time, with the date under it.
+            Column(Modifier.padding(start = 2.dp)) {
+                Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        SimpleDateFormat("a", Locale.US).format(date),
-                        color = Palette.TextDim, fontSize = 13.sp, modifier = Modifier.padding(start = 3.dp, bottom = 5.dp)
+                        SimpleDateFormat(timePattern(s), Locale.getDefault()).format(date),
+                        color = Palette.Text, fontSize = 40.sp, lineHeight = 42.sp, fontWeight = FontWeight.Light, maxLines = 1
                     )
+                    if (!s.use24h) {
+                        Text(
+                            SimpleDateFormat("a", Locale.US).format(date).lowercase(),
+                            color = Palette.TextDim, fontSize = 14.sp, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                        )
+                    }
                 }
-            }
-            VBar()
-            Column(Modifier.widthIn(max = dateMax)) {
                 Text(
-                    SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(date),
-                    color = Palette.Text, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    SimpleDateFormat(if (narrow) "EEE, MMM d" else "EEEE, MMMM d", Locale.getDefault()).format(date),
+                    color = Palette.TextDim, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1
                 )
-                if (s.showHebrewDate) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(hebDate, color = Palette.Accent, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1)
-                        TorahChip("\uD83D\uDCA1", { torah = TorahBits.Kind.FACT }, Modifier.padding(start = 6.dp))
+            }
+
+            // Hebrew date, with the fact / vort buttons and the parsha / holiday under it.
+            if (s.showHebrewDate) {
+                VBar()
+                Column(Modifier.widthIn(max = hebMax)) {
+                    Text(
+                        hebDate, color = Palette.Accent, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                        TorahChip("\uD83D\uDCA1", { torah = TorahBits.Kind.FACT })
                         if (isVortDay(today)) TorahChip("\uD83D\uDCDC Vort", { torah = TorahBits.Kind.VORT }, Modifier.padding(start = 4.dp))
                         if (s.clockShowParsha && extras.isNotEmpty()) {
-                            Text("\u00B7", color = Palette.TextDim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 6.dp))
                             Text(
                                 Bidi.join(extras, " \u00B7 ", rtl = s.hebrewDateHebrew),
-                                color = Palette.TextDim, fontSize = 13.sp, lineHeight = 18.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                                color = Palette.TextDim, fontSize = 14.sp, lineHeight = 18.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 8.dp).weight(1f, fill = false)
                             )
                         }
                     }
                 }
             }
+
+            // Your events in red: up to three lines, the rest counted.
             if (events.isNotEmpty()) {
                 VBar()
-                Column(Modifier.widthIn(max = eventsMax)) {
-                    events.take(2).forEachIndexed { i, (day, ev) ->
-                        val more = if (i == 1 && events.size > 2) "  +${events.size - 2}" else ""
+                Column(Modifier.widthIn(max = eventsMax), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    val shown = events.take(3)
+                    shown.forEachIndexed { i, (day, ev) ->
+                        val more = if (i == shown.lastIndex && events.size > 3) "  +${events.size - 3}" else ""
                         Text(
                             eventLine(day, ev, s.use24h) + more, color = Color(EventStore.RED), fontSize = 14.sp, lineHeight = 18.sp,
                             fontWeight = if (day == LocalDate.now()) FontWeight.SemiBold else FontWeight.Normal,
@@ -359,7 +379,8 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
                     }
                 }
             }
-            if (s.zFields.any { it.spot == ZSpot.CLOCK }) {
+
+            if (hasZmanim) {
                 VBar()
                 ZmanimClockItems(s, Modifier.weight(1f))
             } else {
@@ -369,7 +390,7 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
             if (s.weatherPlacement == Placement.OFF && w != null) {
                 Text(
                     "${WeatherRepository.describe(w.code, w.isDay).first} ${w.temp.roundToInt()}\u00B0",
-                    color = Palette.Text, fontSize = 18.sp, modifier = Modifier.padding(start = 8.dp)
+                    color = Palette.Text, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp)
                 )
             }
             if (updateReady) {
@@ -384,7 +405,6 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
-            GearButton(setupIncomplete, onOpenSettings)
         }
     }
 }
