@@ -24,6 +24,16 @@ import java.util.concurrent.Executors
  *  - The Media object is shared between the control thread (which replaces and frees it) and the
  *    main thread (which reads its statistics). Every access goes through [lock] so a statistics read
  *    can never touch a Media that was just freed (that would be a native crash, not an exception).
+ *
+ * Play numbers (fixes for two reconnect bugs):
+ *  - Every play() and stop() takes a new number ([wantedGen]). A start that is still waiting for the
+ *    video view, or still queued on the control thread, only runs if no newer play()/stop() came in
+ *    after it. Before, each play() while the view was off screen added another waiting start; they
+ *    all ran when the view came back (a burst of restarts), and a start could even run after stop().
+ *  - The control thread records which play number is actually running ([activeGen]). Playing /
+ *    error / end events are only passed on while that is the play the session asked for. Before, an
+ *    error or "ended" from the old connection, arriving late while VLC was still tearing it down,
+ *    looked like a failure of the new attempt and caused an extra retry with a longer wait.
  */
 class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamPlayer {
     private val libVlc: LibVLC
@@ -38,6 +48,16 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
     @Volatile private var eventCounter = 0L
     @Volatile private var released = false
     private var viewsAttached = false             // main thread only
+
+    /** Bumped on the main thread by every play() and stop(). */
+    @Volatile private var wantedGen = 0L
+    /** The play number whose media is running on the control thread; -1 when none. */
+    @Volatile private var activeGen = -1L
+
+    // A start waiting for the video view to be attached (main thread only). Only the newest is kept.
+    private var pendingUrl: String? = null
+    private var pendingHw = true
+    private var attachListener: View.OnAttachStateChangeListener? = null
 
     override var listener: StreamPlayer.Listener? = null
     override val view: View get() = layout
@@ -67,15 +87,18 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
 
     private fun handleEvent(event: MediaPlayer.Event) {
         if (released) return
+        // Events from a connection the session no longer wants (an old one being torn down, or one
+        // already stopped) must not count as the current attempt's success or failure.
+        val current = activeGen == wantedGen
         when (event.type) {
-            MediaPlayer.Event.Playing -> listener?.onPlaying()
+            MediaPlayer.Event.Playing -> if (current) listener?.onPlaying()
             MediaPlayer.Event.TimeChanged, MediaPlayer.Event.PositionChanged -> eventCounter++
             MediaPlayer.Event.Vout -> if (event.voutCount > 0) {
                 eventCounter++
-                listener?.onFirstFrame()
+                if (current) listener?.onFirstFrame()
             }
-            MediaPlayer.Event.EncounteredError -> listener?.onError("VLC could not open or decode the stream")
-            MediaPlayer.Event.EndReached -> listener?.onEnded()
+            MediaPlayer.Event.EncounteredError -> if (current) listener?.onError("VLC could not open or decode the stream")
+            MediaPlayer.Event.EndReached -> if (current) listener?.onEnded()
             else -> {}
         }
     }
@@ -92,43 +115,79 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
 
     override fun play(url: String, hwDecode: Boolean) {
         if (released) return
-        layout.whenAttached {
-            if (released) return@whenAttached
-            if (!viewsAttached) {
-                mediaPlayer.attachViews(layout, null, false, false)
-                viewsAttached = true
-            }
-            mediaPlayer.setVideoScale(
-                if (cfg.scale == ScaleMode.FILL) MediaPlayer.ScaleType.SURFACE_FILL
-                else MediaPlayer.ScaleType.SURFACE_BEST_FIT
-            )
-            runCtl {
-                if (released) return@runCtl
-                try { mediaPlayer.stop() } catch (_: Exception) {}
-                // Camera login (Settings -> camera -> Username / Password) goes into the address.
-                val media = Media(libVlc, Uri.parse(NetUtil.withCredentials(url, cfg.username, cfg.password)))
-                media.setHWDecoderEnabled(hwDecode, false)
-                media.addOption(":network-caching=${cfg.latencyMs}")
-                if (cfg.tcp) media.addOption(":rtsp-tcp")
-                if (!cfg.audio) media.addOption(":no-audio")
-                val old: Media?
-                synchronized(lock) {
-                    old = currentMedia
-                    currentMedia = media
+        wantedGen++
+        pendingUrl = url
+        pendingHw = hwDecode
+        if (layout.isAttachedToWindow) {
+            startPending()
+            return
+        }
+        // Not on screen yet: wait for the view. One listener at most; it starts whatever is newest.
+        if (attachListener == null) {
+            val l = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.removeOnAttachStateChangeListener(this)
+                    attachListener = null
+                    startPending()
                 }
-                mediaPlayer.setMedia(media)
-                try { old?.release() } catch (_: Exception) {}
-                if (!released) mediaPlayer.play()
+
+                override fun onViewDetachedFromWindow(v: View) {}
+            }
+            attachListener = l
+            layout.addOnAttachStateChangeListener(l)
+        }
+    }
+
+    /** Main thread. Starts the newest requested stream, if it is still wanted. */
+    private fun startPending() {
+        if (released) return
+        val url = pendingUrl ?: return
+        val hw = pendingHw
+        pendingUrl = null
+        val gen = wantedGen
+        if (!viewsAttached) {
+            mediaPlayer.attachViews(layout, null, false, false)
+            viewsAttached = true
+        }
+        mediaPlayer.setVideoScale(
+            if (cfg.scale == ScaleMode.FILL) MediaPlayer.ScaleType.SURFACE_FILL
+            else MediaPlayer.ScaleType.SURFACE_BEST_FIT
+        )
+        runCtl {
+            // A newer play() or a stop() came in while this was queued: skip it.
+            if (released || gen != wantedGen) return@runCtl
+            try { mediaPlayer.stop() } catch (_: Exception) {}
+            activeGen = -1L
+            if (released || gen != wantedGen) return@runCtl
+            // Camera login (Settings -> camera -> Username / Password) goes into the address.
+            val media = Media(libVlc, Uri.parse(NetUtil.withCredentials(url, cfg.username, cfg.password)))
+            media.setHWDecoderEnabled(hw, false)
+            media.addOption(":network-caching=${cfg.latencyMs}")
+            if (cfg.tcp) media.addOption(":rtsp-tcp")
+            if (!cfg.audio) media.addOption(":no-audio")
+            val old: Media?
+            synchronized(lock) {
+                old = currentMedia
+                currentMedia = media
+            }
+            mediaPlayer.setMedia(media)
+            try { old?.release() } catch (_: Exception) {}
+            if (!released) {
+                activeGen = gen
+                mediaPlayer.play()
             }
         }
     }
 
     override fun stop() {
         if (released) return
+        wantedGen++
+        pendingUrl = null
         runCtl {
             if (!released) {
                 try { mediaPlayer.stop() } catch (_: Exception) {}
             }
+            activeGen = -1L
         }
     }
 
@@ -136,6 +195,9 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         if (released) return
         released = true
         listener = null
+        pendingUrl = null
+        attachListener?.let { try { layout.removeOnAttachStateChangeListener(it) } catch (_: Exception) {} }
+        attachListener = null
         try { mediaPlayer.setEventListener(null) } catch (_: Exception) {}
         // Views must be detached on the main thread, before the native player goes away.
         try { if (viewsAttached) mediaPlayer.detachViews() } catch (_: Exception) {}

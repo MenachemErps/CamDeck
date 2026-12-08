@@ -87,6 +87,10 @@ object NetUtil {
      * Puts a camera login into the address: rtsp://user:pass@host:554/path. Special characters
      * (@ : / # and so on) are encoded so they can't break the address. A login already typed into
      * the address is replaced when [user] is filled in, and kept when it is empty.
+     *
+     * The old login is found by the last "@" before any "?" or "#". Before, it was looked for only
+     * before the first "/", so a typed-in password containing "/" (or an extra "@") wasn't removed
+     * and the result had two logins in it.
      */
     fun withCredentials(url: String, user: String, pass: String): String {
         val t = url.trim()
@@ -95,8 +99,8 @@ object NetUtil {
         if (i < 0) return t
         val scheme = t.substring(0, i + 3)
         var rest = t.substring(i + 3)
-        val slash = rest.indexOf('/').let { if (it < 0) rest.length else it }
-        val at = if (slash > 0) rest.lastIndexOf('@', slash - 1) else -1
+        val end = rest.indexOfAny(charArrayOf('?', '#')).let { if (it < 0) rest.length else it }
+        val at = if (end > 0) rest.lastIndexOf('@', end - 1) else -1
         if (at >= 0) rest = rest.substring(at + 1)
         val login = Uri.encode(user.trim(), null) + if (pass.isNotEmpty()) ":" + Uri.encode(pass, null) else ""
         return "$scheme$login@$rest"

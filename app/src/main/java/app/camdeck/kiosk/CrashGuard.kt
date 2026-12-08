@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.StateFlow
 object CrashGuard {
     private const val PREFS = "crash_guard"
     private const val WINDOW_MS = 10 * 60_000L
+    /** The longest wait [onCrash] ever asks for. */
+    private const val MAX_HOLD_MS = 10 * 60_000L
     private lateinit var sp: SharedPreferences
 
     data class Info(
@@ -71,7 +73,7 @@ object CrashGuard {
             recent < 3 -> 3_000L
             recent == 3 -> 30_000L
             recent == 4 -> 2 * 60_000L
-            else -> 10 * 60_000L
+            else -> MAX_HOLD_MS
         }
         val first = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".take(160)
         val where = error.stackTrace.firstOrNull { it.className.startsWith("app.camdeck") }
@@ -87,9 +89,19 @@ object CrashGuard {
         return delay
     }
 
-    /** True while the display should stay closed after repeated crashes. */
-    fun holdingRelaunch(): Boolean =
-        ::sp.isInitialized && System.currentTimeMillis() < sp.getLong("holdUntil", 0L)
+    /**
+     * True while the display should stay closed after repeated crashes.
+     *
+     * The stored end time is wall-clock time. If the tablet's clock is set back after a crash (an
+     * internet time correction right after boot, for example), "now" could sit far before the end
+     * time and the keep-alive service and watchdog would hold off for much longer than intended.
+     * A wait can never be longer than [MAX_HOLD_MS], so anything further away is treated as over.
+     */
+    fun holdingRelaunch(): Boolean {
+        if (!::sp.isInitialized) return false
+        val remaining = sp.getLong("holdUntil", 0L) - System.currentTimeMillis()
+        return remaining in 1L..MAX_HOLD_MS
+    }
 
     /** "Try normal mode" on the banner: widgets back on and the crash count starts again. */
     fun leaveSafeMode() {

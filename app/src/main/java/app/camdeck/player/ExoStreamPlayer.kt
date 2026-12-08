@@ -103,13 +103,18 @@ class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         } catch (_: Exception) {}
     }
 
+    /**
+     * Pictures rendered by the video decoder, or -1 when this device/decoder doesn't report it.
+     * -1 (not 0) matters: the interface promises -1 for "can't tell", so the session falls back to
+     * the first-frame marker instead of treating a missing counter as "no pictures".
+     */
     private fun renderedCount(): Long {
         return try {
-            val counters = player.videoDecoderCounters ?: return 0L
+            val counters = player.videoDecoderCounters ?: return -1L
             counters.ensureUpdated()
             counters.renderedOutputBufferCount.toLong()
         } catch (_: Throwable) {
-            0L
+            -1L
         }
     }
 
@@ -118,7 +123,8 @@ class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
      * change while the decoder is frozen and must never make a stalled picture look LIVE.
      * The first-frame callback remains a fallback for devices without decoder counters.
      */
-    override fun progressMarker(): Long = if (released) firstFrames else firstFrames + renderedCount()
+    override fun progressMarker(): Long =
+        if (released) firstFrames else firstFrames + renderedCount().coerceAtLeast(0L)
 
     override fun framesRendered(): Long = if (released) -1L else renderedCount()
 

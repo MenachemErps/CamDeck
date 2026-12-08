@@ -29,6 +29,18 @@ class MainActivity : ComponentActivity() {
     lateinit var widgetHost: WidgetHostManager
         private set
 
+    companion object {
+        /**
+         * How many MainActivity instances are between onStart and onStop (main thread only).
+         * AppState.activityStarted used to be a plain true/false set by whichever instance ran last.
+         * If Android ever stops an older instance after a newer one has started (a relaunch from the
+         * watchdog, Home, a crash restart), the old onStop set it to false while the display was on
+         * screen, and every camera stopped and sat idle ("PAUSED") until the app went to the
+         * background and back. Counting instances means only the last one leaving turns it off.
+         */
+        private var startedInstances = 0
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         widgetHost = WidgetHostManager(this)
@@ -74,6 +86,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        startedInstances++
+        if (!AppState.activityStarted.value) EventLog.log("UI", "Display visible; cameras starting")
         AppState.activityStarted.value = true
         // Safe mode after repeated crashes: Android widgets are not loaded at all.
         if (!CrashGuard.safeMode) widgetHost.startListening()
@@ -95,7 +109,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        AppState.activityStarted.value = false
+        startedInstances = (startedInstances - 1).coerceAtLeast(0)
+        if (startedInstances == 0) {
+            if (AppState.activityStarted.value) EventLog.log("UI", "Display hidden; cameras paused")
+            AppState.activityStarted.value = false
+        } else {
+            EventLog.log("UI", "An older display window stopped while another is still showing; cameras keep running")
+        }
         widgetHost.stopListening()
     }
 
