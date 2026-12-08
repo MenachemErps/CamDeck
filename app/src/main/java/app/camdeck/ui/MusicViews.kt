@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -273,10 +274,8 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
             }
         }
         if (st.durationMs > 0 && !locked) {
-            LinearProgressIndicator(
-                progress = { (st.positionMs.toFloat() / st.durationMs).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-            )
+            val frac = (st.positionMs.toFloat() / st.durationMs).let { if (it.isNaN()) 0f else it.coerceIn(0f, 1f) }
+            LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -323,8 +322,8 @@ fun MusicDialog(onDismiss: () -> Unit) {
             val w = maxWidth
             val h = maxHeight
             if (w >= 720.dp) {
-                val pane = w * 0.38f
-                val art = minOf(pane - 48.dp, h * 0.32f)
+                val pane = w * 0.36f
+                val art = minOf(pane - 48.dp, h * 0.30f)
                 Row(Modifier.fillMaxSize().padding(20.dp)) {
                     MpNowPlaying(true, art, Modifier.width(pane).fillMaxHeight().verticalScroll(rememberScrollState()))
                     Spacer(Modifier.width(20.dp))
@@ -405,9 +404,9 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
             Text(st.message, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         }
         var dragging by remember { mutableStateOf<Float?>(null) }
-        val frac = if (st.durationMs > 0) (st.positionMs.toFloat() / st.durationMs).coerceIn(0f, 1f) else 0f
+        val frac = if (st.durationMs > 0) (st.positionMs.toFloat() / st.durationMs).let { if (it.isNaN()) 0f else it.coerceIn(0f, 1f) } else 0f
         Slider(
-            value = dragging ?: frac,
+            value = (dragging ?: frac).coerceIn(0f, 1f),
             onValueChange = { dragging = it },
             onValueChangeFinished = {
                 dragging?.let { MusicPlayer.seekTo((it * st.durationMs).toLong()) }
@@ -466,12 +465,12 @@ private fun MpVolume() {
     val context = LocalContext.current
     val am = remember { context.getSystemService(AudioManager::class.java) } ?: return
     val max = remember { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
-    var vol by remember { mutableIntStateOf(am.getStreamVolume(AudioManager.STREAM_MUSIC)) }
+    var vol by remember { mutableIntStateOf(am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)) }
     // Follow the tablet's volume buttons too.
     LaunchedEffect(Unit) {
         while (true) {
             delay(1_500)
-            vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            vol = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -491,9 +490,13 @@ private fun MpVolume() {
 
 // ------------------------------------------------------------------ library
 
+private enum class LibMode(val label: String) { FOLDERS("Folders"), SONGS("Songs"), ALBUMS("Albums") }
+
 /**
  * Music saved on the tablet plus music on the network shares set up in the Settings tab.
- * Without permission to read the tablet's music, network music still shows.
+ * Opens in the folder browser: "This tablet" and each network share at the top, then their
+ * folders, the way they're organised on disk. Songs and Albums are flat lists. Typing in Search
+ * always shows matching songs from everywhere.
  */
 @Composable
 private fun MpLibrary(modifier: Modifier) {
@@ -511,15 +514,29 @@ private fun MpLibrary(modifier: Modifier) {
         if (MusicPlayer.library.value.isEmpty() || reload > 0) MusicPlayer.loadLibrary(context)
     }
     var query by rememberSaveable { mutableStateOf("") }
-    var byAlbum by rememberSaveable { mutableStateOf(false) }
+    var modeName by rememberSaveable { mutableStateOf(LibMode.FOLDERS.name) }
+    val mode = LibMode.entries.firstOrNull { it.name == modeName } ?: LibMode.FOLDERS
+    var path by rememberSaveable { mutableStateOf("") }
     val cs = MaterialTheme.colorScheme
+
+    val searching = query.isNotBlank()
     val filtered = remember(lib, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) lib else lib.filter { q in it.title.lowercase() || q in it.artist.lowercase() || q in it.album.lowercase() }
+        if (q.isEmpty()) lib else lib.filter {
+            q in it.title.lowercase() || q in it.artist.lowercase() || q in it.album.lowercase() || q in it.folder.lowercase()
+        }
     }
+    // A folder that no longer exists (after Refresh or removing a share): back to the top.
+    val view = remember(lib, path) { folderView(lib, path) }
+    LaunchedEffect(view, path) { if (path.isNotEmpty() && view.folders.isEmpty() && view.tracks.isEmpty() && lib.isNotEmpty()) path = "" }
     val albums = remember(filtered) {
         filtered.groupBy { it.albumId }.values.map { g -> g.sortedBy { it.title.lowercase() } }.sortedBy { it.first().album.lowercase() }
     }
+    // What "Play all" / "Shuffle" play: the open folder (and everything below it), or the list shown.
+    val playable = remember(lib, filtered, mode, path, searching) {
+        if (mode == LibMode.FOLDERS && !searching) tracksUnder(lib, path) else filtered
+    }
+
     Column(modifier) {
         if (!granted) {
             Row(
@@ -533,25 +550,26 @@ private fun MpLibrary(modifier: Modifier) {
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
-                query, { query = it; AppState.touch() }, label = { Text("Search") }, singleLine = true,
+                query, { query = it; AppState.touch() }, label = { Text("Search everything") }, singleLine = true,
                 modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.width(8.dp))
-            FilterChip(selected = !byAlbum, onClick = { byAlbum = false }, label = { Text("Songs") })
-            Spacer(Modifier.width(6.dp))
-            FilterChip(selected = byAlbum, onClick = { byAlbum = true }, label = { Text("Albums") })
+            LibMode.entries.forEach { m ->
+                Spacer(Modifier.width(6.dp))
+                FilterChip(selected = mode == m && !searching, onClick = { modeName = m.name; query = "" }, label = { Text(m.label) })
+            }
         }
         Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val folderMode = mode == LibMode.FOLDERS && !searching
             Button(
-                onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(filtered, 0) },
-                enabled = !locked && filtered.isNotEmpty()
-            ) { Text("Play all") }
+                onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(playable, 0) },
+                enabled = !locked && playable.isNotEmpty()
+            ) { Text(if (folderMode && path.isNotEmpty()) "Play folder" else "Play all") }
             OutlinedButton(
-                onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(filtered, filtered.indices.random()) },
-                enabled = !locked && filtered.isNotEmpty()
+                onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(playable, playable.indices.random()) },
+                enabled = !locked && playable.isNotEmpty()
             ) { Text("Shuffle") }
             TextButton(onClick = { reload++ }, enabled = !loading) { Text(if (loading) "Loading\u2026" else "Refresh") }
-            Text("${lib.size} tracks", color = cs.onSurfaceVariant, fontSize = 12.sp)
+            Text("${playable.size} tracks", color = cs.onSurfaceVariant, fontSize = 12.sp)
         }
         if (locked) Hint("Locked for Shabbos / Yom Tov: you can look through the library, but nothing can be played until it ends.")
         if (libStatus.isNotBlank() && libStatus != "Loading\u2026") Text(libStatus, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
@@ -562,14 +580,33 @@ private fun MpLibrary(modifier: Modifier) {
                 color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp)
             )
         }
+        if (mode == LibMode.FOLDERS && !searching && lib.isNotEmpty()) {
+            MusicBreadcrumb(path) { path = it; AppState.touch() }
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            if (!byAlbum) {
-                itemsIndexed(filtered, key = { _, t -> t.id }) { i, t ->
-                    MpTrackRow(t, st.current?.id == t.id, enabled = !locked) { MusicPlayer.playQueue(filtered, i) }
+            when {
+                searching || mode == LibMode.SONGS -> {
+                    itemsIndexed(filtered, key = { i, t -> "s${t.id}_$i" }) { i, t ->
+                        MpTrackRow(t, st.current?.id == t.id, enabled = !locked) { MusicPlayer.playQueue(filtered, i) }
+                    }
                 }
-            } else {
-                itemsIndexed(albums, key = { _, g -> g.first().albumId }) { _, g ->
-                    MpAlbumRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0) }
+                mode == LibMode.ALBUMS -> {
+                    itemsIndexed(albums, key = { i, g -> "a${g.first().albumId}_$i" }) { _, g ->
+                        MpAlbumRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0) }
+                    }
+                }
+                else -> {
+                    if (path.isNotEmpty()) {
+                        item(key = "up") {
+                            MusicUpRow { path = pathSegments(path).dropLast(1).joinToString("/"); AppState.touch() }
+                        }
+                    }
+                    items(view.folders, key = { "f" + it.path }) { f ->
+                        MusicFolderRow(f) { path = f.path; AppState.touch() }
+                    }
+                    itemsIndexed(view.tracks, key = { i, t -> "t${t.id}_$i" }) { i, t ->
+                        MpTrackRow(t, st.current?.id == t.id, enabled = !locked) { MusicPlayer.playQueue(view.tracks, i) }
+                    }
                 }
             }
         }
@@ -738,7 +775,7 @@ fun MusicSettings() {
     val tick = mpTick(20_000)
     val st by MusicPlayer.state.collectAsState()
     val block = st.lockUntil
-    val next = remember(tick, x) { ShabbosGuard.nextWindow() }
+    val next = remember(tick, x) { try { ShabbosGuard.nextWindow() } catch (_: Exception) { null } }
     SectionHeader("Music player", "A tile for music on this tablet or a network share. Tap it for the big player, the library and Bluetooth speakers.")
     SettingsCard {
         ChoiceRow("Music tile", Placement.entries.map { it to it.label }, x.musicPlacement) { v ->

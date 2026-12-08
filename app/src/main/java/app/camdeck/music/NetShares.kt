@@ -283,6 +283,14 @@ object NetShares {
         }
     }
 
+    /** Browser folder for a share: "🌐 Name" plus the path below the share's starting folder. */
+    private fun browserFolder(s: NetShare, dir: String): String {
+        val root = "\uD83C\uDF10 " + s.label.replace('/', ' ')
+        val rel = (if (s.folder.isNotEmpty() && dir.startsWith(s.folder, ignoreCase = true)) dir.substring(s.folder.length) else dir)
+            .trim('\\').replace('\\', '/')
+        return if (rel.isEmpty()) root else "$root/$rel"
+    }
+
     private fun trackFor(s: NetShare, path: String, dir: String, name: String): MusicPlayer.Track {
         val b = Uri.Builder().scheme("smb").authority(s.id)
         path.split('\\').filter { it.isNotEmpty() }.forEach { b.appendPath(it) }
@@ -295,6 +303,7 @@ object NetShares {
             albumId = -(abs((s.id + "|" + dir).hashCode().toLong()) + 1),
             durationMs = 0L,
             remote = b.build().toString(),
+            folder = browserFolder(s, dir),
         )
     }
 
