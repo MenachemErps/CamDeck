@@ -7,10 +7,11 @@ import org.json.JSONObject
 
 /**
  * Settings added after the main settings format: the music tile, the Shabbos music lock, when the
- * Shabbos zmanim show, the vort test mode and the invitation-scan limits. Kept in their own small
- * store so the main settings format didn't change. Backed by Compose state, so every screen that
- * reads [ExtraPrefs.current] redraws as soon as one changes. Included in the automatic backup file
- * (under "extras"), not in Settings → Backup → Export.
+ * Shabbos zmanim show, the vort test mode, the invitation-scan limits, the network-music cache and
+ * the Immich photo card. Kept in their own small store so the main settings format didn't change.
+ * Backed by Compose state, so every screen that reads [ExtraPrefs.current] redraws as soon as one
+ * changes. Included in the automatic backup file (under "extras"), not in Settings → Backup → Export.
+ * The Immich API key is NOT here: it is kept encrypted by [app.camdeck.info.ImmichMemories].
  */
 data class Extras(
     val musicPlacement: Placement = Placement.SIDE,
@@ -21,12 +22,21 @@ data class Extras(
     val vortTestMode: Boolean = false,
     val inviteDailyLimit: Int = 0,      // invitation scans per day (0 = no limit)
     val inviteMonthlyLimit: Int = 0,    // invitation scans per calendar month (0 = no limit)
+    val musicCacheMb: Int = 1024,       // network music kept on the tablet (0 = off)
+    val immichPlacement: Placement = Placement.OFF,
+    val immichUrl: String = "",
+    val immichRange: Int = 0,           // 0 = today's memories, 1 = the last 7 days
+    val immichSlideSec: Int = 10,
+    val immichCardDp: Int = 240,        // card height in the side panel
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
         .put("musicBlockBeforeMin", musicBlockBeforeMin).put("musicBlockAfterMin", musicBlockAfterMin)
         .put("zShabbosDays", zShabbosDays).put("vortTestMode", vortTestMode)
         .put("inviteDailyLimit", inviteDailyLimit).put("inviteMonthlyLimit", inviteMonthlyLimit)
+        .put("musicCacheMb", musicCacheMb)
+        .put("immichPlacement", immichPlacement.name).put("immichUrl", immichUrl)
+        .put("immichRange", immichRange).put("immichSlideSec", immichSlideSec).put("immichCardDp", immichCardDp)
 
     companion object {
         fun fromJson(o: JSONObject): Extras {
@@ -40,6 +50,12 @@ data class Extras(
                 vortTestMode = o.optBoolean("vortTestMode", d.vortTestMode),
                 inviteDailyLimit = o.optInt("inviteDailyLimit", d.inviteDailyLimit).coerceAtLeast(0),
                 inviteMonthlyLimit = o.optInt("inviteMonthlyLimit", d.inviteMonthlyLimit).coerceAtLeast(0),
+                musicCacheMb = o.optInt("musicCacheMb", d.musicCacheMb).coerceIn(0, 8192),
+                immichPlacement = enumOr(o.optString("immichPlacement"), d.immichPlacement),
+                immichUrl = o.optString("immichUrl", d.immichUrl),
+                immichRange = o.optInt("immichRange", d.immichRange).coerceIn(0, 1),
+                immichSlideSec = o.optInt("immichSlideSec", d.immichSlideSec).coerceIn(4, 60),
+                immichCardDp = o.optInt("immichCardDp", d.immichCardDp).coerceIn(140, 600),
             )
         }
     }
