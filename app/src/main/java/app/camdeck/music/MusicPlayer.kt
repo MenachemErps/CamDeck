@@ -20,6 +20,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.camdeck.data.Prefs
 import app.camdeck.info.HebcalMonth
 import app.camdeck.util.EventLog
@@ -38,7 +39,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Music saved on the tablet, played with Media3 ExoPlayer (already in the app for the cameras).
+ * Music saved on the tablet or on a network share ([NetShares]), played with Media3 ExoPlayer.
  * One player for the whole app. Audio focus is handled, and playback pauses when a Bluetooth
  * speaker or headphones disconnect.
  *
@@ -48,6 +49,7 @@ import java.util.Locale
  *  - anything playing when it begins is STOPPED (not just paused) within half a second, and
  *    playback can't resume by itself afterwards (for example when audio focus comes back);
  *  - the queue and the position are kept, so after Shabbos one tap carries on where it stopped.
+ * Network tracks go through the same player, so the lock covers them too.
  */
 object MusicPlayer {
     data class Track(
@@ -57,8 +59,13 @@ object MusicPlayer {
         val album: String,
         val albumId: Long,
         val durationMs: Long,
+        /** smb://… address for a network-share track; empty for music saved on the tablet. */
+        val remote: String = "",
     ) {
-        val uri: Uri get() = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+        val isNetwork: Boolean get() = remote.isNotEmpty()
+        val uri: Uri
+            get() = if (isNetwork) Uri.parse(remote)
+            else ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
     }
 
     enum class Repeat(val label: String) { OFF("Repeat: off"), ALL("Repeat: all"), ONE("Repeat: one") }
@@ -81,6 +88,8 @@ object MusicPlayer {
     val library: StateFlow<List<Track>> = _library
     private val _libraryStatus = MutableStateFlow("")
     val libraryStatus: StateFlow<String> = _libraryStatus
+    private val _loading = MutableStateFlow(false)
+    val loading: StateFlow<Boolean> = _loading
 
     private var queue: List<Track> = emptyList()
     private var player: ExoPlayer? = null
@@ -108,43 +117,51 @@ object MusicPlayer {
     fun hasAudioPermission(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, audioPermission()) == PackageManager.PERMISSION_GRANTED
 
-    /** Everything 20 seconds or longer that isn't a ringtone, alarm or notification sound (so shiurim show too). */
-    suspend fun loadLibrary(ctx: Context) {
-        if (!hasAudioPermission(ctx)) {
-            _libraryStatus.value = "No permission to read music yet."
-            return
-        }
-        _libraryStatus.value = "Loading\u2026"
-        val (list, err) = withContext(Dispatchers.IO) {
-            val out = ArrayList<Track>()
-            val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration")
-            val sel = "duration >= 20000 AND is_ringtone = 0 AND is_notification = 0 AND is_alarm = 0"
-            try {
-                ctx.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null, "title COLLATE NOCASE ASC")?.use { c ->
-                    while (c.moveToNext()) {
-                        val artist = (c.getString(2) ?: "").let { if (it == "<unknown>") "" else it }
-                        out += Track(
-                            id = c.getLong(0),
-                            title = (c.getString(1) ?: "").ifBlank { "Untitled" },
-                            artist = artist,
-                            album = c.getString(3) ?: "",
-                            albumId = c.getLong(4),
-                            durationMs = c.getLong(5),
-                        )
-                    }
+    private suspend fun loadLocal(ctx: Context): Pair<List<Track>, String?> = withContext(Dispatchers.IO) {
+        val out = ArrayList<Track>()
+        // Everything 20 seconds or longer that isn't a ringtone, alarm or notification (so shiurim show too).
+        val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration")
+        val sel = "duration >= 20000 AND is_ringtone = 0 AND is_notification = 0 AND is_alarm = 0"
+        try {
+            ctx.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null, "title COLLATE NOCASE ASC")?.use { c ->
+                while (c.moveToNext()) {
+                    val artist = (c.getString(2) ?: "").let { if (it == "<unknown>") "" else it }
+                    out += Track(
+                        id = c.getLong(0),
+                        title = (c.getString(1) ?: "").ifBlank { "Untitled" },
+                        artist = artist,
+                        album = c.getString(3) ?: "",
+                        albumId = c.getLong(4),
+                        durationMs = c.getLong(5),
+                    )
                 }
-                out to null
-            } catch (e: Exception) {
-                out to (e.message ?: e.javaClass.simpleName)
             }
+            out to null
+        } catch (e: Exception) {
+            out to (e.message ?: e.javaClass.simpleName)
         }
-        _library.value = list
-        _libraryStatus.value = when {
-            err != null -> "Couldn't read the music library: $err"
-            list.isEmpty() -> "No music found on this tablet."
-            else -> ""
+    }
+
+    /** Music on the tablet (when allowed) plus music on every saved network share. */
+    suspend fun loadLibrary(ctx: Context) {
+        if (_loading.value) return
+        _loading.value = true
+        _libraryStatus.value = "Loading\u2026"
+        try {
+            val (local, err) = if (hasAudioPermission(ctx)) loadLocal(ctx) else emptyList<Track>() to null
+            val network = NetShares.scanAll()
+            val list = (local + network).sortedBy { it.title.lowercase() }
+            _library.value = list
+            val problems = listOfNotNull(err?.let { "Couldn't read the tablet's music: $it" }, NetShares.status.value.ifBlank { null })
+            _libraryStatus.value = when {
+                problems.isNotEmpty() -> problems.joinToString("\n")
+                list.isEmpty() -> "No music found."
+                else -> ""
+            }
+            EventLog.log("Music", "Library: ${local.size} on the tablet, ${network.size} on network shares")
+        } finally {
+            _loading.value = false
         }
-        EventLog.log("Music", "Library: ${list.size} tracks" + (err?.let { " ($it)" } ?: ""))
     }
 
     private val artCache = object : LruCache<Long, Bitmap>(24 * 1024 * 1024) {
@@ -152,8 +169,9 @@ object MusicPlayer {
     }
     private val noArt = HashSet<Long>()
 
-    /** Album art for a track, or null. Cached; read off the main thread. */
+    /** Album art for a tablet track, or null (network tracks show the note icon). Cached; read off the main thread. */
     suspend fun art(ctx: Context, t: Track, px: Int): Bitmap? {
+        if (t.isNetwork) return null
         val key = t.id * 2 + (if (px > 200) 1 else 0)
         artCache.get(key)?.let { return it }
         if (synchronized(noArt) { key in noArt }) return null
@@ -180,8 +198,10 @@ object MusicPlayer {
         val ctx = app ?: throw IllegalStateException("MusicPlayer.init was not called")
         val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         val p = ExoPlayer.Builder(ctx)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(MusicDataSourceFactory(ctx)))
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)   // keeps Wi-Fi awake for network tracks while the screen is off
             .build()
         p.addListener(object : Player.Listener {
             // Second line of defence: anything that tries to start during the lock (a tap that
@@ -199,7 +219,12 @@ object MusicPlayer {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = publish()
             override fun onPlaybackStateChanged(playbackState: Int) = publish()
             override fun onPlayerError(error: PlaybackException) {
-                note("Can't play this file (${error.errorCodeName}).")
+                val cause = generateSequence(error.cause) { it.cause }.mapNotNull { it.message }.firstOrNull()
+                val net = queue.getOrNull(p.currentMediaItemIndex)?.isNetwork == true
+                note(
+                    if (net) "Can't play this file from the network share" + (cause?.let { ": $it" } ?: ".")
+                    else "Can't play this file (${error.errorCodeName})."
+                )
                 EventLog.log("Music", "Playback error: ${error.errorCodeName}")
             }
         })
