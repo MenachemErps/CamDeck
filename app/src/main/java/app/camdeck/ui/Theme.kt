@@ -45,7 +45,8 @@ object Palette {
         Surface = s.surface
         Card = s.surfaceContainer
         CardHi = s.surfaceContainerHighest
-        Stroke = s.outlineVariant
+        // Hairline card edges: present but quiet, so the cards read as soft panels, not boxes.
+        Stroke = s.outlineVariant.copy(alpha = 0.55f)
         Accent = s.primary
         OnAccent = s.onPrimary
         Accent2 = s.tertiary

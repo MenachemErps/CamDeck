@@ -64,10 +64,32 @@ private val PLACES = listOf(
     Placement.BOTTOM to "Below the camera (left to right)",
 )
 
-/** Settings → Screen layout → Card order. */
+/** Settings → Screen layout → Home screen, then Card order (classic layout). */
 @Composable
 fun CardOrderSettings(s: AppSettings) {
     val context = LocalContext.current
+    val x = ExtraPrefs.current
+
+    SectionHeader("Home screen", "Your cards as tiles on a grid you can drag and resize, like a phone's home screen.")
+    SettingsCard {
+        SwitchRow(
+            "Home screen grid",
+            "Off: the classic layout (side panel, strips above and below the camera).",
+            x.homeGrid
+        ) { v -> ExtraPrefs.update { it.copy(homeGrid = v) } }
+        Hint(
+            "To change it: tap \u270E in the bottom corner of the main screen, or press and hold an empty spot " +
+                "(asks for the Settings PIN if you set one). Drag a tile to move it, drag its round corner to resize, " +
+                "\u2715 removes it and + Add brings cards back. Layouts has ready-made arrangements. Done saves; " +
+                "if nobody touches the screen, it saves and leaves edit mode by itself."
+        )
+        if (x.homeTiles.isNotEmpty()) {
+            OutlinedButton(onClick = { ExtraPrefs.update { it.copy(homeTiles = emptyList()) } }) {
+                Text("Rebuild the grid from the classic layout")
+            }
+        }
+    }
+
     fun name(key: String): String = when (key) {
         "weather" -> "Weather"
         "month" -> "Month calendar"
@@ -83,7 +105,10 @@ fun CardOrderSettings(s: AppSettings) {
             }?.let { "Widget: $it" } ?: "Widget #$id"
         } ?: key
     }
-    SectionHeader("Card order", "Move cards up or down. The side panel scrolls when they don't all fit.")
+    SectionHeader(
+        "Card order",
+        if (x.homeGrid) "For the classic layout (and the first grid built from it)." else "Move cards up or down. The side panel scrolls when they don't all fit."
+    )
     var any = false
     PLACES.forEach { (place, title) ->
         val keys = panelItems(s, place).map { it.sizeKey }
