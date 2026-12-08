@@ -20,18 +20,14 @@ import app.camdeck.data.CameraConfig
 import app.camdeck.data.ScaleMode
 import app.camdeck.util.NetUtil
 
-/**
- * Media3 ExoPlayer engine (Google's open-source player) as an alternative to VLC.
- * ExoPlayer must be used from the thread that created it (the main thread); its own calls don't block.
- */
+/** Media3 ExoPlayer engine. Player operations must run on its creating (main) thread. */
 @OptIn(UnstableApi::class)
 class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamPlayer {
     private val playerView = PlayerView(context)
     private val player: ExoPlayer
-    private var frames = 0L
+    private var firstFrames = 0L
     private var released = false
 
-    /** Read by the codec selector each time a decoder is created (on every prepare). */
     @Volatile private var preferSoftware = false
 
     override var listener: StreamPlayer.Listener? = null
@@ -47,7 +43,7 @@ class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
             if (preferSoftware) all.sortedBy { if (it.softwareOnly) 0 else 1 } else all
         }
         val renderers = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)   // try the next decoder if the first one fails to start
+            .setEnableDecoderFallback(true)
             .setMediaCodecSelector(selector)
         player = ExoPlayer.Builder(context, renderers).setLoadControl(loadControl).build()
         player.volume = if (cfg.audio) 1f else 0f
@@ -74,7 +70,7 @@ class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
             }
 
             override fun onRenderedFirstFrame() {
-                frames++
+                firstFrames++
                 listener?.onFirstFrame()
             }
         })
@@ -83,7 +79,6 @@ class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
     override fun play(url: String, hwDecode: Boolean) {
         if (released) return
         preferSoftware = !hwDecode
-        // Camera login (Settings -> camera -> Username / Password) goes into the address.
         val source = RtspMediaSource.Factory()
             .setForceUseRtpTcp(cfg.tcp)
             .setTimeoutMs(8_000)
@@ -105,8 +100,7 @@ class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         try {
             playerView.player = null
             player.release()
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     private fun renderedCount(): Long {
@@ -119,18 +113,13 @@ class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         }
     }
 
-    override fun progressMarker(): Long {
-        if (released) return frames
-        var marker = frames
-        try {
-            marker += player.totalBufferedDuration
-            marker += renderedCount()
-        } catch (_: Throwable) {
-        }
-        return marker
-    }
+    /**
+     * Only visible-frame evidence belongs in the freshness marker. Buffered duration can
+     * change while the decoder is frozen and must never make a stalled picture look LIVE.
+     * The first-frame callback remains a fallback for devices without decoder counters.
+     */
+    override fun progressMarker(): Long = if (released) firstFrames else firstFrames + renderedCount()
 
-    /** Rendered output buffers of the current decoder. Only changes matter, so a reset to 0 is fine. */
     override fun framesRendered(): Long = if (released) -1L else renderedCount()
 
     override fun bytesReceived(): Long = -1L
