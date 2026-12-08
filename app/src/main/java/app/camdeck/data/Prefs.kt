@@ -16,7 +16,7 @@ import org.json.JSONObject
  *  - "camdeck_cache": downloaded data and small app state (weather, zmanim, Immich list, backup
  *    status, newer settings). Before, these lived in the settings file, so every weather refresh
  *    rewrote the settings, and every settings change rewrote all the cached data;
- *  - "camdeck_music": the music queue and position, saved every 15 s while music plays.
+ *  - "camdeck_music": the music queue and position, saved while music plays.
  * Old cache entries are moved out of the settings file once, the first time this version runs.
  */
 object Prefs {
@@ -35,7 +35,7 @@ object Prefs {
     const val UPDATE_REPO = "MenachemErps/CamDeck"
 
     /** Cache keys written often enough to get a file of their own. */
-    private val OWN_FILE = setOf("music_resume")
+    private val OWN_FILE = setOf("music_resume", "music_pos")
 
     fun init(context: Context) {
         val main = context.getSharedPreferences("camdeck", Context.MODE_PRIVATE)

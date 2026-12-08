@@ -30,6 +30,7 @@ import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Prefs
 import app.camdeck.info.HebcalMonth
 import app.camdeck.util.EventLog
+import app.camdeck.util.NetBudget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +49,8 @@ import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * Music saved on the tablet or on a network share ([NetShares]), played with Media3 ExoPlayer.
@@ -71,9 +74,20 @@ import java.util.Locale
  *  - sleep timer: stops after 15-90 minutes (fading out over the last 10 seconds) or at the end
  *    of the track.
  *
- * Crash safety: everything the player does in the background (the half-second loop, player
- * callbacks) is wrapped, so an unexpected error is written to Settings → Diagnostics instead of
- * closing the app. If the Shabbos check itself ever fails, it locks on Friday and Saturday.
+ * Keeping it light (it runs next to the live cameras for hours):
+ *  - [state] only changes when something the screen shows changes (track, play/pause, lock,
+ *    shuffle, a message). The moving position is a separate [position] stream, updated once a
+ *    second, so only the progress bar redraws. Before, the whole tile, the big player and every
+ *    row of the library list redrew twice a second while music played.
+ *  - The queue (up to 400 tracks) is written only when it changes; the position every 15 s is a
+ *    few bytes in its own entry. Both are written on a background thread.
+ *  - The watcher loop runs twice a second only while music is playing or about to; otherwise
+ *    every 5 s. The Hebcal download it needs runs in its own loop, so a slow server can never
+ *    delay the Shabbos lock.
+ *
+ * Crash safety: everything the player does in the background (the loop, player callbacks) is
+ * wrapped, so an unexpected error is written to Settings → Diagnostics instead of closing the
+ * app. If the Shabbos check itself ever fails, it locks on Friday and Saturday.
  */
 object MusicPlayer {
     data class Track(
@@ -99,6 +113,7 @@ object MusicPlayer {
     data class State(
         val current: Track? = null,
         val playing: Boolean = false,
+        /** Position when the state last changed. For a live position use [position]. */
         val positionMs: Long = 0,
         val durationMs: Long = 0,
         val shuffle: Boolean = false,
@@ -114,9 +129,13 @@ object MusicPlayer {
 
     const val TABLET_ROOT = "This tablet"
     private const val RESUME_KEY = "music_resume"
+    private const val POS_KEY = "music_pos"
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
+    private val _position = MutableStateFlow(0L)
+    /** Playback position in ms, updated about once a second while playing (and on every seek or track change). */
+    val position: StateFlow<Long> = _position
     private val _library = MutableStateFlow<List<Track>>(emptyList())
     val library: StateFlow<List<Track>> = _library
     private val _libraryStatus = MutableStateFlow("")
@@ -133,6 +152,14 @@ object MusicPlayer {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + errors)
     private var loopStarted = false
+
+    /** Writes the saved queue and position in order, off the main thread. */
+    private val saver: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "music-save").apply { isDaemon = true } }
+
+    /** The queue last written to [RESUME_KEY] (by identity), and which part of it was written. */
+    private var savedQueue: List<Track>? = null
+    private var savedFrom = 0
+    private var savedSize = 0
 
     /** Files that failed in a row; reset when something plays. */
     private var errorRun = 0
@@ -153,6 +180,7 @@ object MusicPlayer {
             safely("start") { updateLock() }
             safely("restore") { restore() }
             scope.launch { guardLoop() }
+            scope.launch { hebcalLoop() }
         }
     }
 
@@ -256,7 +284,8 @@ object MusicPlayer {
                 emptyList()
             }
             // distinctBy: never two rows with the same id (the library list uses ids as keys).
-            val list = (local + network).distinctBy { it.id }.sortedBy { it.title.lowercase() }
+            // Sorted off the main thread: a big library takes a moment to sort.
+            val list = withContext(Dispatchers.Default) { (local + network).distinctBy { it.id }.sortedBy { it.title.lowercase() } }
             _library.value = list
             val problems = listOfNotNull(err?.let { "Couldn't read the tablet's music: $it" }, NetShares.status.value.ifBlank { null })
             _libraryStatus.value = when {
@@ -425,6 +454,9 @@ object MusicPlayer {
                 prefetchNext()
             }
 
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) =
+                safely("seek") { _position.value = p.currentPosition.coerceAtLeast(0) }
+
             // The picture inside a network track, read by the player as it plays: saved as its album art.
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = safely("metadata") {
                 val t = queue.getOrNull(p.currentMediaItemIndex) ?: return@safely
@@ -576,8 +608,12 @@ object MusicPlayer {
 
     fun setShuffle(on: Boolean) = safely("shuffle") {
         if (appContext == null) return@safely
-        ensurePlayer().shuffleModeEnabled = on
+        val p = ensurePlayer()
+        if (p.shuffleModeEnabled == on) return@safely
+        p.shuffleModeEnabled = on
         publish()
+        saveResume()
+        prefetchNext()   // the next track depends on the play order
     }
 
     fun cycleRepeat() = safely("repeat") {
@@ -589,6 +625,7 @@ object MusicPlayer {
             else -> Player.REPEAT_MODE_OFF
         }
         publish()
+        saveResume()
     }
 
     // ------------------------------------------------------------ sleep timer
@@ -640,19 +677,47 @@ object MusicPlayer {
         .put("id", t.id).put("t", t.title).put("a", t.artist).put("al", t.album).put("ai", t.albumId)
         .put("d", t.durationMs).put("r", t.remote).put("f", t.folder)
 
-    /** Saves the queue (up to 400 tracks around the current one), the track and the position. */
+    /**
+     * Saves where the music is. Two entries:
+     *  - [RESUME_KEY]: up to 400 tracks of the queue around the current one. Written only when the
+     *    queue changes, or when playback moves outside the part that was written.
+     *  - [POS_KEY]: the track, position, shuffle and repeat: a few bytes, written every 15 s while
+     *    playing, on pause and on every track change.
+     * Before, all 400 tracks were turned into text and written every 15 seconds. Both writes now
+     * happen on a background thread, in order.
+     */
     private fun saveResume() {
         val p = player ?: return
-        if (queue.isEmpty() || !Prefs.ready) return
+        val q = queue
+        if (q.isEmpty() || !Prefs.ready) return
         try {
-            val idx = p.currentMediaItemIndex.coerceIn(0, queue.size - 1)
-            val from = (idx - 200).coerceAtLeast(0)
-            val part = queue.subList(from, minOf(queue.size, from + 400))
-            val a = JSONArray()
-            part.forEach { a.put(trackJson(it)) }
-            val o = JSONObject().put("q", a).put("i", idx - from).put("pos", p.currentPosition.coerceAtLeast(0))
-                .put("sh", p.shuffleModeEnabled).put("rp", p.repeatMode)
-            Prefs.putCache(RESUME_KEY, o.toString())
+            val idx = p.currentMediaItemIndex.coerceIn(0, q.size - 1)
+            val pos = p.currentPosition.coerceAtLeast(0)
+            val sh = p.shuffleModeEnabled
+            val rp = p.repeatMode
+            val id = q[idx].id
+            if (savedQueue !== q || idx < savedFrom || idx >= savedFrom + savedSize) {
+                val from = (idx - 200).coerceAtLeast(0)
+                val part = ArrayList(q.subList(from, minOf(q.size, from + 400)))
+                savedQueue = q
+                savedFrom = from
+                savedSize = part.size
+                saver.execute {
+                    try {
+                        val a = JSONArray()
+                        part.forEach { a.put(trackJson(it)) }
+                        val o = JSONObject().put("q", a).put("from", from).put("i", idx - from).put("pos", pos)
+                            .put("sh", sh).put("rp", rp)
+                        Prefs.putCache(RESUME_KEY, o.toString())
+                    } catch (e: Exception) {
+                        EventLog.log("Music", "Couldn't save the queue: ${e.javaClass.simpleName}")
+                    }
+                }
+            }
+            val small = JSONObject().put("i", idx).put("id", id).put("pos", pos).put("sh", sh).put("rp", rp).toString()
+            saver.execute {
+                try { Prefs.putCache(POS_KEY, small) } catch (_: Exception) {}
+            }
         } catch (e: Exception) {
             EventLog.log("Music", "Couldn't save the queue: ${e.javaClass.simpleName}")
         }
@@ -664,23 +729,34 @@ object MusicPlayer {
         val raw = Prefs.getCache(RESUME_KEY) ?: return
         val o = JSONObject(raw)
         val a = o.optJSONArray("q") ?: return
-        val list = (0 until a.length()).mapNotNull { i ->
-            a.optJSONObject(i)?.let { j ->
-                Track(
-                    id = j.optLong("id"), title = j.optString("t").ifBlank { "Untitled" }, artist = j.optString("a"),
-                    album = j.optString("al"), albumId = j.optLong("ai"), durationMs = j.optLong("d"),
-                    remote = j.optString("r"), folder = j.optString("f"),
-                )
-            }
-        }
+        val list = (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::trackOf) }
         if (list.isEmpty()) return
-        val idx = o.optInt("i").coerceIn(0, list.size - 1)
+        val from = o.optInt("from", 0)
+        var idx = o.optInt("i").coerceIn(0, list.size - 1)
+        var pos = o.optLong("pos").coerceAtLeast(0)
+        var sh = o.optBoolean("sh")
+        var rp = o.optInt("rp")
+        // The newer, smaller position entry, when it belongs to this queue.
+        try {
+            Prefs.getCache(POS_KEY)?.let { r ->
+                val q = JSONObject(r)
+                val li = q.optInt("i", -1) - from
+                if (li in list.indices && list[li].id == q.optLong("id")) {
+                    idx = li
+                    pos = q.optLong("pos").coerceAtLeast(0)
+                    sh = q.optBoolean("sh")
+                    rp = q.optInt("rp")
+                }
+            }
+        } catch (_: Exception) {
+        }
         val p = ensurePlayer()
         queue = list
+        savedQueue = null   // the restored queue starts at 0: the next save writes it again once
         p.setWakeMode(if (list.any { it.isNetwork }) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
-        p.setMediaItems(list.map(::itemOf), idx, o.optLong("pos").coerceAtLeast(0))
-        p.shuffleModeEnabled = o.optBoolean("sh")
-        p.repeatMode = o.optInt("rp").coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
+        p.setMediaItems(list.map(::itemOf), idx, pos)
+        p.shuffleModeEnabled = sh
+        p.repeatMode = rp.coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
         publish()
         EventLog.log("Music", "Restored the last queue (${list.size} tracks), paused at \u201C${list[idx].title}\u201D")
     }
@@ -695,7 +771,7 @@ object MusicPlayer {
     }
 
     private fun note(msg: String) {
-        _state.value = _state.value.copy(message = msg)
+        if (_state.value.message != msg) _state.value = _state.value.copy(message = msg)
     }
 
     /** Publishes when the lock starts and ends; clears the "stopped for Shabbos" note afterwards. */
@@ -721,15 +797,21 @@ object MusicPlayer {
         }
     }
 
+    private fun durationOf(p: ExoPlayer, t: Track?): Long {
+        val d = p.duration
+        return if (d == C.TIME_UNSET || d < 0) (t?.durationMs ?: 0L) else d
+    }
+
     private fun publish() {
         val p = player ?: return
         val t = queue.getOrNull(p.currentMediaItemIndex)
-        val d = p.duration
-        val dur = if (d == C.TIME_UNSET || d < 0) (t?.durationMs ?: 0L) else d
+        val dur = durationOf(p, t)
+        val pos = p.currentPosition.coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)
+        _position.value = pos
         _state.value = _state.value.copy(
             current = t,
             playing = p.isPlaying,
-            positionMs = p.currentPosition.coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE),
+            positionMs = pos,
             durationMs = dur,
             shuffle = p.shuffleModeEnabled,
             repeat = when (p.repeatMode) {
@@ -742,25 +824,33 @@ object MusicPlayer {
         )
     }
 
+    /** Moves the progress bar: only when the second shown changes. */
+    private fun tickPosition(p: ExoPlayer) {
+        val dur = durationOf(p, queue.getOrNull(p.currentMediaItemIndex))
+        val pos = p.currentPosition.coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)
+        if (pos / 1000 != _position.value / 1000) _position.value = pos
+        // A duration that only became known while playing (some network files).
+        if (dur != _state.value.durationMs) publish()
+    }
+
     /**
-     * Every half second while playing (2 s otherwise): enforces the lock, moves the progress bar,
-     * runs the sleep timer, saves the position every 15 s, and keeps Hebcal's candle-lighting /
-     * havdalah times loaded for this month, next month, and (early in the month) last month, so
-     * Yom Tov is known even when the calendar card is hidden.
+     * Twice a second while music plays or is about to (5 s otherwise): enforces the lock, moves
+     * the progress bar, runs the sleep timer and saves the position every 15 s.
      * Each pass is wrapped: one bad pass is logged and the loop carries on.
      */
     private suspend fun guardLoop() {
-        var lastHebcalLoad = 0L
         var lastSave = 0L
         while (true) {
+            var active = false
             safely("loop") {
                 val w = updateLock()
                 val p = player
                 if (p != null) {
-                    if (w != null && (p.playWhenReady || p.isPlaying)) enforceLock(p)
+                    active = p.playWhenReady || p.isPlaying
+                    if (w != null && active) enforceLock(p)
                     tickSleep(p)
                     if (p.isPlaying) {
-                        publish()
+                        tickPosition(p)
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastSave > 15_000) {
                             lastSave = now
@@ -771,25 +861,41 @@ object MusicPlayer {
                             errorNoteAt = 0
                             if (_state.value.message.startsWith("Can't play")) note("")
                         }
-                    } else if (sleepAt > 0) {
-                        publish()   // keeps "Stops in N min" current while paused
                     }
+                    // "Stops in N min" only changes once a minute.
+                    if (sleepText() != _state.value.sleepText) publish()
                 }
             }
-            if (System.currentTimeMillis() - lastHebcalLoad > 3600_000L) {
-                lastHebcalLoad = System.currentTimeMillis()
-                val ym = YearMonth.now()
-                val months = if (LocalDate.now().dayOfMonth <= 3) listOf(ym.minusMonths(1), ym, ym.plusMonths(1)) else listOf(ym, ym.plusMonths(1))
-                for (m in months) {
-                    try {
-                        withContext(Dispatchers.IO) { HebcalMonth.load(m, Prefs.current) }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                    }
+            delay(
+                when {
+                    active -> 500L
+                    sleepAt > 0 -> 2_000L
+                    else -> 5_000L
+                }
+            )
+        }
+    }
+
+    /**
+     * Keeps Hebcal's candle-lighting / havdalah times loaded for this month, next month, and
+     * (early in the month) last month, so Yom Tov is known even when the calendar card is hidden.
+     * Its own loop, so a slow server can't hold up the lock above; it waits for the cameras to
+     * settle first like the rest of CamDeck's downloads.
+     */
+    private suspend fun hebcalLoop() {
+        while (true) {
+            NetBudget.awaitQuiet()
+            val ym = YearMonth.now()
+            val months = if (LocalDate.now().dayOfMonth <= 3) listOf(ym.minusMonths(1), ym, ym.plusMonths(1)) else listOf(ym, ym.plusMonths(1))
+            for (m in months) {
+                try {
+                    withContext(Dispatchers.IO) { HebcalMonth.load(m, Prefs.current) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                 }
             }
-            delay(if (player?.isPlaying == true) 500L else 2_000L)
+            delay(3600_000L)
         }
     }
 }
