@@ -35,6 +35,13 @@ interface StreamPlayer {
     /** Bytes received since the last [play], or -1 when unknown. Separates "network stalled" from "decoder stuck". */
     fun bytesReceived(): Long
 
+    /**
+     * How much further behind the live camera the picture is now than when this connection
+     * started, in ms, or -1 when the engine can't tell. Pictures that keep arriving but fall
+     * further and further behind look LIVE, so this is checked separately.
+     */
+    fun behindLiveMs(): Long = -1L
+
     interface Listener {
         fun onPlaying()
         fun onFirstFrame()
