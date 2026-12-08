@@ -6,6 +6,7 @@ import app.camdeck.data.CameraConfig
 import app.camdeck.data.DecoderMode
 import app.camdeck.data.PlayerEngine
 import app.camdeck.util.EventLog
+import app.camdeck.util.NetBudget
 import app.camdeck.util.NetUtil
 import app.camdeck.util.NetworkMonitor
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +65,10 @@ data class VideoHealth(
  *  - catches up when the picture keeps moving but falls further and further behind live
  *  - plays rtsps:// links as rtsp:// when the camera's auto-convert option is on
  *
+ * Network priority ([NetBudget]): the session tells NetBudget whether its picture is healthy, so
+ * everything else CamDeck downloads slows down or waits while this stream starts, reconnects or
+ * freezes. While it runs it also keeps Wi-Fi out of power-save mode.
+ *
  * Retrying (for example while a camera or the NVR installs a 10-minute update):
  *  - waits 2 s, 4 s, 8 s, then 15 s between tries, never longer (before: up to 30 s, plus up to 20 s
  *    for each try to time out);
@@ -71,6 +76,8 @@ data class VideoHealth(
  *    the stream opens the moment it answers again instead of finishing the wait;
  *  - from "Offline" it tries again after 30 s if the network looks up (a missed "network is back"
  *    event), and every minute otherwise. Each try is one quick port check, so it costs nothing.
+ *  - after a few failed tries the camera stops holding back the rest of the app's network use, so a
+ *    camera that is down for a long time doesn't stall the weather, zmanim or music.
  *
  * Threading: every field here is only touched on the main thread. Player callbacks are re-posted to
  * the main thread, and the players move their own blocking work off it.
@@ -85,6 +92,10 @@ class CameraSession(
 ) : StreamPlayer.Listener {
 
     private val url: String = NetUtil.effectiveUrl(rawUrl, camera.autoRtsp)
+    private val appContext: Context = context.applicationContext
+
+    /** This session's name in [NetBudget] (two sessions of one camera, main and sub stream, stay apart). */
+    private val budgetKey = "${camera.id}#${System.identityHashCode(this)}"
 
     val player: StreamPlayer = when (camera.engine) {
         PlayerEngine.VLC -> VlcStreamPlayer(context, camera)
@@ -152,6 +163,13 @@ class CameraSession(
             val h = _health.value
             if (h.live) _health.value = h.copy(live = false)
         }
+        // Offline (no network, bad address) or failing for a while: don't hold the rest of the app back.
+        when {
+            !running -> NetBudget.forget(budgetKey)
+            state == StreamState.OFFLINE -> NetBudget.forget(budgetKey)
+            state == StreamState.RECONNECTING && attempts > 3 -> NetBudget.forget(budgetKey)
+            state != StreamState.PLAYING -> NetBudget.report(budgetKey, false)
+        }
     }
 
     fun start() {
@@ -159,6 +177,8 @@ class CameraSession(
         running = true
         attempts = 0
         EventLog.log(tag, "Starting ${camera.engine} stream ${NetUtil.redact(url)}")
+        NetBudget.holdWifi(appContext, budgetKey)
+        NetBudget.report(budgetKey, false)
         connect()
         watchdogJob = scope.launch { watchdog() }
         freshnessJob = scope.launch { freshnessLoop() }
@@ -176,6 +196,8 @@ class CameraSession(
         player.stop()
         setStatus(StreamState.IDLE, "")
         _health.value = VideoHealth(softwareFallback = !hwDecode && camera.decoder == DecoderMode.AUTO)
+        NetBudget.forget(budgetKey)
+        NetBudget.releaseWifi(budgetKey)
     }
 
     fun release() {
@@ -184,6 +206,8 @@ class CameraSession(
         released = true
         scope.cancel()
         player.release()
+        NetBudget.forget(budgetKey)
+        NetBudget.releaseWifi(budgetKey)
     }
 
     private fun resetFreshness() {
@@ -326,6 +350,7 @@ class CameraSession(
             dataKnown = bytesKnown,
         )
         if (next != _health.value) _health.value = next
+        if (playing) NetBudget.report(budgetKey, live)
     }
 
     /** Reconnects right away, without counting it as a failure (no wait, attempts reset). */

@@ -10,6 +10,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
+import app.camdeck.util.NetBudget
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mssmb2.SMB2CreateDisposition
@@ -27,9 +28,11 @@ import kotlin.math.min
  *
  * Network use:
  *  - a track already saved by [MusicCache] is read from the tablet, with no network at all;
- *  - otherwise it is read from the share in 512 KB pieces (before, every small read of the
+ *  - otherwise it is read from the share in 128 KB pieces (before, every small read of the
  *    player was its own request to the server, thousands per track), and a track that streams from
- *    the start is saved as it arrives, so the next play is local.
+ *    the start is saved as it arrives, so the next play is local;
+ *  - the pieces are paced by [NetBudget.playback]: always faster than the music needs, but never a
+ *    full-speed burst that would crowd out the camera video on the same Wi-Fi.
  */
 class SmbDataSource : BaseDataSource(true) {
     private var file: com.hierynomus.smbj.share.File? = null
@@ -91,6 +94,7 @@ class SmbDataSource : BaseDataSource(true) {
     private fun fill(pos: Long) {
         val f = file ?: throw IOException("File isn't open")
         val want = min(CHUNK.toLong(), size - pos).toInt()
+        NetBudget.playback.acquireBlocking(want)
         var got = 0
         try {
             while (got < want) {
@@ -148,7 +152,7 @@ class SmbDataSource : BaseDataSource(true) {
     }
 
     companion object {
-        private const val CHUNK = 512 * 1024
+        private const val CHUNK = 128 * 1024
 
         /** Opens a network-share file read-only. Returns the open file and its size. Never on the main thread. */
         fun openRemote(uri: Uri): Pair<com.hierynomus.smbj.share.File, Long> {
