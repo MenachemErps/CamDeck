@@ -1,0 +1,64 @@
+name: Apply camera idle recovery
+on:
+  push:
+    branches: [fix/camera-idle-recovery]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply narrowly scoped camera recovery changes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('app/src/main/java/app/camdeck/player/CameraSession.kt')
+          s = p.read_text()
+          anchor = '    fun stop() {\n'
+          assert s.count(anchor) == 1
+          addition = '''    /** Recover a session left idle while its camera tile is visible. */
+    fun ensureRunning() {
+        if (released) return
+        if (!running) {
+            EventLog.log(tag, "Visible camera was stopped; restarting stream")
+            start()
+        } else if (_status.value.state == StreamState.IDLE) {
+            EventLog.log(tag, "Visible camera stuck IDLE; reconnecting")
+            connect()
+        }
+    }
+
+'''
+          s = s.replace(anchor, addition + anchor)
+          p.write_text(s)
+          p = Path('app/src/main/java/app/camdeck/ui/Dashboard.kt')
+          s = p.read_text()
+          anchor = '''    LaunchedEffect(session, started) {
+        if (started) session.start() else session.stop()
+    }
+'''
+          assert s.count(anchor) == 1
+          replacement = '''    LaunchedEffect(session, started) {
+        if (started) {
+            session.ensureRunning()
+            while (true) {
+                delay(3_000L)
+                session.ensureRunning()
+            }
+        } else {
+            session.stop()
+        }
+    }
+'''
+          s = s.replace(anchor, replacement)
+          p.write_text(s)
+          PY
+      - name: Commit patch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add app/src/main/java/app/camdeck/player/CameraSession.kt app/src/main/java/app/camdeck/ui/Dashboard.kt
+          git diff --cached --quiet || (git commit -m 'Recover visible camera sessions that stop or remain idle' && git push)
