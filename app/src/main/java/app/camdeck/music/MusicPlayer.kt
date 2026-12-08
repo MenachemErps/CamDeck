@@ -1,0 +1,322 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package app.camdeck.music
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.util.LruCache
+import android.util.Size
+import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import app.camdeck.data.Prefs
+import app.camdeck.info.HebcalMonth
+import app.camdeck.util.EventLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/**
+ * Music saved on the tablet, played with Media3 ExoPlayer (already in the app for the cameras).
+ * One player for the whole app; it keeps playing while the screen is off because CamDeck's
+ * keep-alive service holds the process. Audio focus is handled, and playback pauses when a
+ * Bluetooth speaker or headphones disconnect.
+ *
+ * Shabbos / Yom Tov lock ([ShabbosGuard]): nothing starts while it is in effect, and anything
+ * still playing is paused the moment it begins, checked twice a second while playing.
+ */
+object MusicPlayer {
+    data class Track(
+        val id: Long,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val albumId: Long,
+        val durationMs: Long,
+    ) {
+        val uri: Uri get() = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+    }
+
+    enum class Repeat(val label: String) { OFF("Repeat: off"), ALL("Repeat: all"), ONE("Repeat: one") }
+
+    data class State(
+        val current: Track? = null,
+        val playing: Boolean = false,
+        val positionMs: Long = 0,
+        val durationMs: Long = 0,
+        val shuffle: Boolean = false,
+        val repeat: Repeat = Repeat.OFF,
+        val message: String = "",
+    )
+
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state
+    private val _library = MutableStateFlow<List<Track>>(emptyList())
+    val library: StateFlow<List<Track>> = _library
+    private val _libraryStatus = MutableStateFlow("")
+    val libraryStatus: StateFlow<String> = _libraryStatus
+
+    private var queue: List<Track> = emptyList()
+    private var player: ExoPlayer? = null
+    private var app: Context? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var loopStarted = false
+
+    fun init(context: Context) {
+        if (app == null) app = context.applicationContext
+        if (!loopStarted) {
+            loopStarted = true
+            scope.launch { guardLoop() }
+        }
+    }
+
+    // ------------------------------------------------------------ library
+
+    fun audioPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    fun hasAudioPermission(ctx: Context): Boolean =
+        ContextCompat.checkSelfPermission(ctx, audioPermission()) == PackageManager.PERMISSION_GRANTED
+
+    /** Everything 20 seconds or longer that isn't a ringtone, alarm or notification sound (so shiurim show too). */
+    suspend fun loadLibrary(ctx: Context) {
+        if (!hasAudioPermission(ctx)) {
+            _libraryStatus.value = "No permission to read music yet."
+            return
+        }
+        _libraryStatus.value = "Loading\u2026"
+        val (list, err) = withContext(Dispatchers.IO) {
+            val out = ArrayList<Track>()
+            // Column names as plain strings: they are the same on every Android version.
+            val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration")
+            val sel = "duration >= 20000 AND is_ringtone = 0 AND is_notification = 0 AND is_alarm = 0"
+            try {
+                ctx.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null, "title COLLATE NOCASE ASC")?.use { c ->
+                    while (c.moveToNext()) {
+                        val artist = (c.getString(2) ?: "").let { if (it == "<unknown>") "" else it }
+                        out += Track(
+                            id = c.getLong(0),
+                            title = (c.getString(1) ?: "").ifBlank { "Untitled" },
+                            artist = artist,
+                            album = c.getString(3) ?: "",
+                            albumId = c.getLong(4),
+                            durationMs = c.getLong(5),
+                        )
+                    }
+                }
+                out to null
+            } catch (e: Exception) {
+                out to (e.message ?: e.javaClass.simpleName)
+            }
+        }
+        _library.value = list
+        _libraryStatus.value = when {
+            err != null -> "Couldn't read the music library: $err"
+            list.isEmpty() -> "No music found on this tablet."
+            else -> ""
+        }
+        EventLog.log("Music", "Library: ${list.size} tracks" + (err?.let { " ($it)" } ?: ""))
+    }
+
+    private val artCache = object : LruCache<Long, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: Long, value: Bitmap): Int = value.byteCount
+    }
+    private val noArt = HashSet<Long>()
+
+    /** Album art for a track, or null. Cached; read off the main thread. */
+    suspend fun art(ctx: Context, t: Track, px: Int): Bitmap? {
+        val key = t.id * 2 + (if (px > 200) 1 else 0)
+        artCache.get(key)?.let { return it }
+        if (synchronized(noArt) { key in noArt }) return null
+        val bmp = withContext(Dispatchers.IO) {
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ctx.contentResolver.loadThumbnail(t.uri, Size(px, px), null)
+                } else {
+                    val u = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), t.albumId)
+                    ctx.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) }
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (bmp != null) artCache.put(key, bmp) else synchronized(noArt) { noArt += key }
+        return bmp
+    }
+
+    // ------------------------------------------------------------ playback
+
+    private fun ensurePlayer(): ExoPlayer {
+        player?.let { return it }
+        val ctx = app ?: throw IllegalStateException("MusicPlayer.init was not called")
+        val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+        val p = ExoPlayer.Builder(ctx)
+            .setAudioAttributes(attrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        p.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // Second line of defence: anything that starts playback during the lock is stopped at once.
+                if (isPlaying) blockReason()?.let { reason ->
+                    p.pause()
+                    note(reason)
+                }
+                publish()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = publish()
+            override fun onPlaybackStateChanged(playbackState: Int) = publish()
+            override fun onPlayerError(error: PlaybackException) {
+                note("Can't play this file (${error.errorCodeName}).")
+                EventLog.log("Music", "Playback error: ${error.errorCodeName}")
+            }
+        })
+        player = p
+        return p
+    }
+
+    fun playQueue(tracks: List<Track>, start: Int): Boolean {
+        if (tracks.isEmpty()) return false
+        blockReason()?.let { note(it); return false }
+        val p = ensurePlayer()
+        queue = tracks
+        val items = tracks.map { MediaItem.Builder().setUri(it.uri).setMediaId(it.id.toString()).build() }
+        p.setMediaItems(items, start.coerceIn(0, tracks.size - 1), 0L)
+        p.prepare()
+        p.play()
+        note("")
+        return true
+    }
+
+    fun toggle() {
+        val p = player ?: return
+        if (p.playWhenReady) {
+            p.pause()
+            publish()
+            return
+        }
+        blockReason()?.let { note(it); return }
+        if (p.playbackState == Player.STATE_ENDED) p.seekTo(0, 0L)
+        if (p.playbackState == Player.STATE_IDLE) p.prepare()
+        p.play()
+        note("")
+    }
+
+    fun next() {
+        val p = player ?: return
+        if (p.hasNextMediaItem()) p.seekToNextMediaItem()
+        publish()
+    }
+
+    fun previous() {
+        player?.seekToPrevious()
+        publish()
+    }
+
+    fun seekTo(ms: Long) {
+        player?.seekTo(ms.coerceAtLeast(0))
+        publish()
+    }
+
+    fun setShuffle(on: Boolean) {
+        if (app == null) return
+        ensurePlayer().shuffleModeEnabled = on
+        publish()
+    }
+
+    fun cycleRepeat() {
+        if (app == null) return
+        val p = ensurePlayer()
+        p.repeatMode = when (p.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        publish()
+    }
+
+    private fun note(msg: String) {
+        _state.value = _state.value.copy(message = msg)
+    }
+
+    private fun blockReason(): String? = ShabbosGuard.blockedNow()?.let { w ->
+        "Music is off for Shabbos / Yom Tov until " + timeText(w.end)
+    }
+
+    private fun timeText(t: LocalDateTime): String {
+        val pattern = if (Prefs.current.use24h) "HH:mm" else "h:mm a"
+        val time = t.format(DateTimeFormatter.ofPattern(pattern, Locale.US))
+        val today = LocalDate.now()
+        return when (t.toLocalDate()) {
+            today -> time
+            today.plusDays(1) -> "tomorrow $time"
+            else -> t.format(DateTimeFormatter.ofPattern("EEE ", Locale.US)) + time
+        }
+    }
+
+    private fun publish() {
+        val p = player ?: return
+        val t = queue.getOrNull(p.currentMediaItemIndex)
+        val d = p.duration
+        val dur = if (d == C.TIME_UNSET || d < 0) (t?.durationMs ?: 0L) else d
+        _state.value = _state.value.copy(
+            current = t,
+            playing = p.isPlaying,
+            positionMs = p.currentPosition.coerceAtLeast(0),
+            durationMs = dur,
+            shuffle = p.shuffleModeEnabled,
+            repeat = when (p.repeatMode) {
+                Player.REPEAT_MODE_ALL -> Repeat.ALL
+                Player.REPEAT_MODE_ONE -> Repeat.ONE
+                else -> Repeat.OFF
+            },
+        )
+    }
+
+    /** Moves the progress bar, enforces the Shabbos lock, and keeps last month's Hebcal times loaded. */
+    private suspend fun guardLoop() {
+        var lastPrevMonthLoad = 0L
+        while (true) {
+            val p = player
+            if (p != null && p.playWhenReady) {
+                blockReason()?.let { reason ->
+                    p.pause()
+                    note(reason)
+                    EventLog.log("Music", "Paused: Shabbos / Yom Tov lock")
+                }
+                publish()
+            }
+            // A Shabbos that starts in the last days of the previous month needs that month's times.
+            val now = LocalDateTime.now()
+            if (now.dayOfMonth <= 3 && System.currentTimeMillis() - lastPrevMonthLoad > 3600_000L) {
+                lastPrevMonthLoad = System.currentTimeMillis()
+                try {
+                    withContext(Dispatchers.IO) { HebcalMonth.load(YearMonth.from(now).minusMonths(1), Prefs.current) }
+                } catch (_: Exception) {
+                }
+            }
+            delay(if (player?.isPlaying == true) 500L else 5_000L)
+        }
+    }
+}
