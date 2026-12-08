@@ -454,7 +454,7 @@ private fun CameraLabel(name: String, status: StreamStatus, health: VideoHealth,
         status.state == StreamState.CONNECTING -> Palette.Warn to "CONNECTING"
         status.state == StreamState.RECONNECTING -> Palette.Bad to "NOT LIVE \u00B7 RECONNECTING"
         status.state == StreamState.OFFLINE -> Palette.Bad to "OFFLINE"
-        else -> Palette.TextDim to "PAUSED"
+        else -> Palette.Warn to "CONNECTING"
     }
     val pulse = rememberInfiniteTransition()
     val dotAlpha by pulse.animateFloat(
