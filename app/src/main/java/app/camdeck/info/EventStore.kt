@@ -86,21 +86,26 @@ object EventStore {
 
     fun save(context: Context, ev: CustomEvent) {
         Prefs.update { s ->
-            s.copy(customEvents = if (s.customEvents.any { it.id == ev.id })
-                s.customEvents.map { if (it.id == ev.id) ev else it } else s.customEvents + ev)
+            val stored = s.customEvents.firstOrNull { it.id == ev.id }
+            // The editor holds a copy made when it opened. If the calendar copy was created after
+            // that, its ID is only in the stored event: keep it, or the next sync would add a second copy.
+            val merged = if (stored != null && ev.phoneEventId <= 0 && stored.phoneEventId > 0) ev.copy(phoneEventId = stored.phoneEventId) else ev
+            s.copy(customEvents = if (stored != null) s.customEvents.map { if (it.id == ev.id) merged else it } else s.customEvents + merged)
         }
         val app = context.applicationContext
         scope.launch { mutex.withLock { mirror(app, ev.id) } }
     }
 
     fun delete(context: Context, ev: CustomEvent) {
+        // The stored event has the up-to-date calendar copy ID (the editor's copy may not).
+        val phoneId = maxOf(ev.phoneEventId, Prefs.current.customEvents.firstOrNull { it.id == ev.id }?.phoneEventId ?: -1L)
         Prefs.update { it.copy(customEvents = it.customEvents.filterNot { item -> item.id == ev.id }) }
         if (ev.imagePath.isNotBlank()) try { java.io.File(ev.imagePath).delete() } catch (_: Exception) {}
-        if (!AutoBackup.calendarSyncOn() || ev.phoneEventId <= 0) return
+        if (!AutoBackup.calendarSyncOn() || phoneId <= 0) return
         val app = context.applicationContext
         scope.launch { mutex.withLock {
             if (canWrite(app)) try {
-                app.contentResolver.delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, ev.phoneEventId), null, null)
+                app.contentResolver.delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, phoneId), null, null)
             } catch (e: Exception) { EventLog.log("Events", "Could not remove calendar copy: ${e.message}") }
         } }
     }
@@ -148,6 +153,32 @@ object EventStore {
         return out
     }
 
+    /**
+     * Copies of [ev] already in calendar [calId]: same title, same start, same place and notes, not
+     * deleted. Used to re-link an existing copy instead of adding another one, and to remove extra
+     * identical copies left by older versions.
+     */
+    private fun findCopies(context: Context, ev: CustomEvent, calId: Long, start: Long): List<Long> {
+        val out = mutableListOf<Long>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(CalendarContract.Events._ID, CalendarContract.Events.EVENT_LOCATION, CalendarContract.Events.DESCRIPTION),
+                "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.TITLE} = ? AND " +
+                    "${CalendarContract.Events.DTSTART} = ? AND ${CalendarContract.Events.DELETED} = 0",
+                arrayOf(calId.toString(), ev.title.ifBlank { "(No title)" }, start.toString()),
+                "${CalendarContract.Events._ID} ASC"
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    if (c.getString(1).orEmpty() == ev.location && c.getString(2).orEmpty() == ev.notes) out += c.getLong(0)
+                }
+            }
+        } catch (e: Exception) {
+            EventLog.log("Events", "Copy look-up failed: ${e.javaClass.simpleName}")
+        }
+        return out
+    }
+
     /** Returns false on any failure so daily sync cannot be marked complete. */
     private fun mirror(context: Context, id: String): Boolean {
         val ev = Prefs.current.customEvents.firstOrNull { it.id == id } ?: return true
@@ -163,13 +194,15 @@ object EventStore {
                 false
             } else {
                 val v = values(ev, calId)
+                val start = v.getAsLong(CalendarContract.Events.DTSTART)
                 val existingId = ev.phoneEventId
                 val newId: Long
                 if (existingId > 0) {
                     // A missing record may have been intentionally deleted. Never silently recreate it.
                     val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, existingId)
-                    val exists = context.contentResolver.query(uri, arrayOf(CalendarContract.Events._ID), null, null, null)
-                        ?.use { it.moveToFirst() } ?: false
+                    val exists = context.contentResolver.query(
+                        uri, arrayOf(CalendarContract.Events._ID, CalendarContract.Events.DELETED), null, null, null
+                    )?.use { it.moveToFirst() && it.getInt(1) == 0 } ?: false
                     if (!exists) {
                         _status.value = "A calendar copy was removed. It was not recreated; review the event in CamDeck."
                         EventLog.log("Events", "Calendar copy missing for event ID $id; no duplicate created")
@@ -182,16 +215,34 @@ object EventStore {
                     }
                     newId = existingId
                 } else {
-                    val inserted = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, v)
-                    newId = inserted?.let { ContentUris.parseId(it) } ?: -1L
-                    if (newId <= 0) {
-                        _status.value = "Calendar insert failed."
-                        return false
+                    // No saved link (new event, restored backup, reinstall): re-use a copy that's
+                    // already there instead of adding a second one.
+                    val found = findCopies(context, ev, calId, start).firstOrNull()
+                    if (found != null) {
+                        context.contentResolver.update(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, found), v, null, null)
+                        newId = found
+                        EventLog.log("Events", "Re-linked existing calendar copy for event ID $id")
+                    } else {
+                        val inserted = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, v)
+                        newId = inserted?.let { ContentUris.parseId(it) } ?: -1L
+                        if (newId <= 0) {
+                            _status.value = "Calendar insert failed."
+                            return false
+                        }
                     }
                 }
                 if (newId != existingId) Prefs.update { s ->
                     s.copy(customEvents = s.customEvents.map { if (it.id == id) it.copy(phoneEventId = newId) else it })
                 }
+                // Clean up identical extra copies made by older versions (same calendar, title,
+                // start, place and notes). The linked copy is kept.
+                val extras = findCopies(context, ev, calId, start).filter { it != newId }
+                extras.forEach { dup ->
+                    try {
+                        context.contentResolver.delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, dup), null, null)
+                    } catch (_: Exception) {}
+                }
+                if (extras.isNotEmpty()) EventLog.log("Events", "Removed ${extras.size} duplicate calendar copy(ies) for event ID $id")
                 _status.value = "Calendar copy updated."
                 true
             }
