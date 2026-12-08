@@ -236,8 +236,8 @@ internal fun hebRolled(s: AppSettings, day: DailyZmanim.Day? = DailyZmanim.state
 
 // ------------------------------------------------------------------ clock
 
-/** Today's holiday / Rosh Chodesh and this week's parsha, e.g. "Chanukah · Parshas Vayeshev". */
-private fun todayExtras(all: Map<String, List<HolidayItem>>, hebrew: Boolean): String {
+/** Today's holiday / Rosh Chodesh and this week's parsha, e.g. ["Chanukah", "Parshas Vayeshev"]. */
+private fun todayExtras(all: Map<String, List<HolidayItem>>, hebrew: Boolean): List<String> {
     val today = LocalDate.now()
     val ym = YearMonth.from(today)
     val items = all[ym.toString()].orEmpty() + all[ym.plusMonths(1).toString()].orEmpty()
@@ -248,7 +248,7 @@ private fun todayExtras(all: Map<String, List<HolidayItem>>, hebrew: Boolean): S
     items.firstOrNull { it.category == "parashat" && !it.date.isBefore(today) && it.date.isBefore(today.plusDays(7)) }?.let { p ->
         out += if (hebrew && p.hebrew.isNotBlank()) p.hebrew else "Parshas " + p.title.removePrefix("Parashat ")
     }
-    return out.distinct().joinToString(" \u00B7 ")
+    return out.distinct()
 }
 
 @Composable
@@ -256,6 +256,11 @@ private fun VBar() {
     Box(Modifier.padding(horizontal = 10.dp).width(1.dp).height(34.dp).background(Palette.Stroke))
 }
 
+/**
+ * "Tomorrow 7:30pm Title". Always laid out left to right with the title as its own piece, so a
+ * Hebrew title can't pull the time to the other side (that happened in 24-hour mode, where the
+ * line has no English letter before the title) or turn "+2" into "2+".
+ */
 private fun eventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean): String {
     val today = LocalDate.now()
     val d = when (day) {
@@ -264,14 +269,16 @@ private fun eventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean): String 
         else -> day.format(DateTimeFormatter.ofPattern("EEE ", Locale.getDefault()))
     }
     val t = ev.start?.format(DateTimeFormatter.ofPattern(if (use24h) "HH:mm " else "h:mma ", Locale.US))?.lowercase() ?: ""
-    return d + t + ev.title
+    return Bidi.LRM + d + t + Bidi.inLtr(ev.title)
 }
 
 /**
  * Clock bar above or below the camera, left to right:
  * time | date + Hebrew date (+ parsha / holiday) | your events in red | zmanim | weather | settings.
  * Every part is its own column in one row, so nothing can draw over anything else; zmanim wrap to
- * a second line when space runs out.
+ * a second line when space runs out. The date and event columns get at most a share of the bar's
+ * width, so on a narrow (portrait) screen they shorten with … instead of pushing the settings
+ * button off the end.
  */
 @Composable
 fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit) {
@@ -294,86 +301,94 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
     torah?.let { k ->
         TorahBitDialog(k, if (rolled) today.plusDays(1) else today, rolled) { torah = null }
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Palette.Card)
-            .padding(start = 14.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                SimpleDateFormat(timePattern(s), Locale.getDefault()).format(date),
-                color = Palette.Text, fontSize = 32.sp, lineHeight = 34.sp, fontWeight = FontWeight.Light, maxLines = 1
-            )
-            if (!s.use24h) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val dateMax = minOf(360.dp, maxWidth * 0.34f)
+        val eventsMax = minOf(280.dp, maxWidth * 0.24f)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Palette.Card)
+                .padding(start = 14.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    SimpleDateFormat("a", Locale.US).format(date),
-                    color = Palette.TextDim, fontSize = 13.sp, modifier = Modifier.padding(start = 3.dp, bottom = 5.dp)
+                    SimpleDateFormat(timePattern(s), Locale.getDefault()).format(date),
+                    color = Palette.Text, fontSize = 32.sp, lineHeight = 34.sp, fontWeight = FontWeight.Light, maxLines = 1
                 )
+                if (!s.use24h) {
+                    Text(
+                        SimpleDateFormat("a", Locale.US).format(date),
+                        color = Palette.TextDim, fontSize = 13.sp, modifier = Modifier.padding(start = 3.dp, bottom = 5.dp)
+                    )
+                }
             }
-        }
-        VBar()
-        Column(Modifier.widthIn(max = 360.dp)) {
-            Text(
-                SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(date),
-                color = Palette.Text, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-            if (s.showHebrewDate) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(hebDate, color = Palette.Accent, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1)
-                    TorahChip("\uD83D\uDCA1", { torah = TorahBits.Kind.FACT }, Modifier.padding(start = 6.dp))
-                    if (isVortDay(today)) TorahChip("\uD83D\uDCDC Vort", { torah = TorahBits.Kind.VORT }, Modifier.padding(start = 4.dp))
-                    if (s.clockShowParsha && extras.isNotBlank()) {
+            VBar()
+            Column(Modifier.widthIn(max = dateMax)) {
+                Text(
+                    SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(date),
+                    color = Palette.Text, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                if (s.showHebrewDate) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(hebDate, color = Palette.Accent, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1)
+                        TorahChip("\uD83D\uDCA1", { torah = TorahBits.Kind.FACT }, Modifier.padding(start = 6.dp))
+                        if (isVortDay(today)) TorahChip("\uD83D\uDCDC Vort", { torah = TorahBits.Kind.VORT }, Modifier.padding(start = 4.dp))
+                        if (s.clockShowParsha && extras.isNotEmpty()) {
+                            // The dot is its own piece so it stays next to the date; before, with Hebrew
+                            // names, it jumped to the far (right) end of the parsha / holiday text.
+                            Text("\u00B7", color = Palette.TextDim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 6.dp))
+                            Text(
+                                Bidi.join(extras, " \u00B7 ", rtl = s.hebrewDateHebrew),
+                                color = Palette.TextDim, fontSize = 13.sp, lineHeight = 18.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            if (events.isNotEmpty()) {
+                VBar()
+                // At most two lines, like the date block; the rest are counted, never drawn on top.
+                Column(Modifier.widthIn(max = eventsMax)) {
+                    events.take(2).forEachIndexed { i, (day, ev) ->
+                        val more = if (i == 1 && events.size > 2) "  +${events.size - 2}" else ""
                         Text(
-                            "  \u00B7  $extras", color = Palette.TextDim, fontSize = 13.sp, lineHeight = 18.sp,
+                            eventLine(day, ev, s.use24h) + more, color = Color(EventStore.RED), fontSize = 14.sp, lineHeight = 18.sp,
+                            fontWeight = if (day == LocalDate.now()) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
-        }
-        if (events.isNotEmpty()) {
-            VBar()
-            // At most two lines, like the date block; the rest are counted, never drawn on top.
-            Column(Modifier.widthIn(max = 280.dp)) {
-                events.take(2).forEachIndexed { i, (day, ev) ->
-                    val more = if (i == 1 && events.size > 2) "  +${events.size - 2}" else ""
-                    Text(
-                        eventLine(day, ev, s.use24h) + more, color = Color(EventStore.RED), fontSize = 14.sp, lineHeight = 18.sp,
-                        fontWeight = if (day == LocalDate.now()) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
+            if (s.zFields.any { it.spot == ZSpot.CLOCK }) {
+                VBar()
+                ZmanimClockItems(s, Modifier.weight(1f))
+            } else {
+                Spacer(Modifier.weight(1f))
             }
+            val w = weather
+            if (s.weatherPlacement == Placement.OFF && w != null) {
+                Text(
+                    "${WeatherRepository.describe(w.code, w.isDay).first} ${w.temp.roundToInt()}\u00B0",
+                    color = Palette.Text, fontSize = 18.sp, modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+            if (updateReady) {
+                Text(
+                    "Update",
+                    color = Palette.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Palette.Good)
+                        .clickable { onOpenSettings() }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            GearButton(setupIncomplete, onOpenSettings)
         }
-        if (s.zFields.any { it.spot == ZSpot.CLOCK }) {
-            VBar()
-            ZmanimClockItems(s, Modifier.weight(1f))
-        } else {
-            Spacer(Modifier.weight(1f))
-        }
-        val w = weather
-        if (s.weatherPlacement == Placement.OFF && w != null) {
-            Text(
-                "${WeatherRepository.describe(w.code, w.isDay).first} ${w.temp.roundToInt()}\u00B0",
-                color = Palette.Text, fontSize = 18.sp, modifier = Modifier.padding(start = 8.dp)
-            )
-        }
-        if (updateReady) {
-            Text(
-                "Update",
-                color = Color(0xFF00131F), fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .padding(start = 8.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Palette.Good)
-                    .clickable { onOpenSettings() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            )
-        }
-        GearButton(setupIncomplete, onOpenSettings)
     }
 }
 
@@ -710,25 +725,25 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
         val weeks = cells.size / 7
         BoxWithConstraints(Modifier.fillMaxWidth().then(if (compact) Modifier.weight(1f) else Modifier)) {
             val rowH = if (compact && constraints.hasBoundedHeight) maxOf(34.dp, maxHeight / weeks) else 42.dp
-          Column(Modifier.fillMaxWidth().then(if (compact) Modifier.fillMaxHeight().verticalScroll(rememberScrollState()) else Modifier)) {
-            cells.chunked(7).forEach { week ->
-                Row(Modifier.fillMaxWidth().height(rowH)) {
-                    week.forEachIndexed { col, cell ->
-                        DayCell(
-                            cell = cell,
-                            shabbos = col == 6,
-                            today = today,
-                            holidays = if (cell != null) byDate[cell.date] else null,
-                            hasEvent = cell != null && cell.date in eventDays,
-                            hasCustom = cell != null && cell.date in customDays,
-                            hebrewLetters = s.hebrewLetters,
-                            modifier = Modifier.weight(1f).fillMaxHeight()
-                        )
+            Column(Modifier.fillMaxWidth().then(if (compact) Modifier.fillMaxHeight().verticalScroll(rememberScrollState()) else Modifier)) {
+                cells.chunked(7).forEach { week ->
+                    Row(Modifier.fillMaxWidth().height(rowH)) {
+                        week.forEachIndexed { col, cell ->
+                            DayCell(
+                                cell = cell,
+                                shabbos = col == 6,
+                                today = today,
+                                holidays = if (cell != null) byDate[cell.date] else null,
+                                hasEvent = cell != null && cell.date in eventDays,
+                                hasCustom = cell != null && cell.date in customDays,
+                                hebrewLetters = s.hebrewLetters,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
                     }
                 }
+                if (compact) Bottom()
             }
-            if (compact) Bottom()
-          }
         }
         if (!compact) Bottom()
     }
@@ -840,8 +855,10 @@ private fun HolidayList(items: List<HolidayItem>, today: LocalDate, s: AppSettin
     shown.forEach { h ->
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
             Text(h.date.format(fmt), color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.width(52.dp))
+            // ltrLine: a Hebrew name starts right next to the date, like an English one, instead
+            // of jumping to the far right edge of the card.
             Text(
-                if (s.hebrewDateHebrew && h.hebrew.isNotBlank()) h.hebrew else h.title,
+                Bidi.ltrLine(if (s.hebrewDateHebrew && h.hebrew.isNotBlank()) h.hebrew else h.title),
                 color = if (h.major) Palette.Accent2 else Palette.Text, fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
@@ -920,7 +937,7 @@ private fun EventRow(ev: CalEvent, onClick: () -> Unit) {
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                ev.title, color = if (ev.customId.isNotEmpty()) Color(EventStore.RED) else Palette.Text,
+                Bidi.ltrLine(ev.title), color = if (ev.customId.isNotEmpty()) Color(EventStore.RED) else Palette.Text,
                 fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             Text(
