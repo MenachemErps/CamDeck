@@ -8,7 +8,7 @@ import org.json.JSONObject
 /**
  * Settings added after the main settings format: the music tile, the Shabbos music lock, when the
  * Shabbos zmanim show, the vort test mode, the invitation-scan limits, the network-music cache and
- * the Immich photo card. Kept in their own small store so the main settings format didn't change.
+ * the Immich photo card and the order of the dashboard cards. Kept in their own small store so the main settings format didn't change.
  * Backed by Compose state, so every screen that reads [ExtraPrefs.current] redraws as soon as one
  * changes. Included in the automatic backup file (under "extras"), not in Settings → Backup → Export.
  * The Immich API key is NOT here: it is kept encrypted by [app.camdeck.info.ImmichMemories].
@@ -28,6 +28,8 @@ data class Extras(
     val immichRange: Int = 0,           // 0 = today's memories, 1 = the last 7 days
     val immichSlideSec: Int = 10,
     val immichCardDp: Int = 240,        // card height in the side panel
+    /** Order of the cards on the dashboard, by card key ("weather", "month", "photos", "w12"…). Missing keys go last. */
+    val cardOrder: List<String> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
@@ -37,6 +39,7 @@ data class Extras(
         .put("musicCacheMb", musicCacheMb)
         .put("immichPlacement", immichPlacement.name).put("immichUrl", immichUrl)
         .put("immichRange", immichRange).put("immichSlideSec", immichSlideSec).put("immichCardDp", immichCardDp)
+        .put("cardOrder", org.json.JSONArray(cardOrder))
 
     companion object {
         fun fromJson(o: JSONObject): Extras {
@@ -56,6 +59,7 @@ data class Extras(
                 immichRange = o.optInt("immichRange", d.immichRange).coerceIn(0, 1),
                 immichSlideSec = o.optInt("immichSlideSec", d.immichSlideSec).coerceIn(4, 60),
                 immichCardDp = o.optInt("immichCardDp", d.immichCardDp).coerceIn(140, 600),
+                cardOrder = o.optJSONArray("cardOrder")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.distinct() } ?: d.cardOrder,
             )
         }
     }
