@@ -27,8 +27,11 @@ import java.net.URL
 import java.security.KeyStore
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -175,6 +178,7 @@ object ImmichMemories {
     private fun friendly(e: Throwable): String {
         val m = generateSequence(e) { it.cause }.mapNotNull { it.message }.joinToString(" ").lowercase()
         return when {
+            e is HttpException && e.code == 400 -> "Immich rejected the request (400" + validationDetail(e).let { if (it.isBlank()) "" else ": $it" } + "). Update CamDeck or Immich if this keeps happening."
             e is HttpException && e.code == 401 -> "The API key was refused. Create a new one in Immich (Account settings \u2192 API keys)."
             e is HttpException && e.code == 403 -> "The API key isn't allowed to read memories. Give it the memory.read and asset.view permissions."
             e is HttpException && e.code == 404 -> "That address answered, but it doesn't look like an Immich server (or it's too old for memories)."
@@ -185,6 +189,25 @@ object ImmichMemories {
             "certificate" in m || "trust anchor" in m || "ssl" in m -> "The server's HTTPS certificate isn't trusted by this tablet."
             else -> e.message ?: e.javaClass.simpleName
         }
+    }
+
+    /** Which field Immich's "Validation failed" answer complains about, e.g. "for: Invalid input". */
+    private fun validationDetail(e: HttpException): String = try {
+        val o = JSONObject(e.body)
+        val errs = o.optJSONArray("errors")
+        val list = (0 until (errs?.length() ?: 0)).mapNotNull { i ->
+            val x = errs!!.optJSONObject(i) ?: return@mapNotNull null
+            val path = x.optJSONArray("path")?.let { p -> (0 until p.length()).joinToString(".") { p.optString(it) } }.orEmpty()
+            listOf(path, x.optString("message")).filter { it.isNotBlank() }.joinToString(": ")
+        }
+        val msg = o.opt("message")
+        when {
+            list.isNotEmpty() -> list.joinToString("; ")
+            msg is JSONArray -> (0 until msg.length()).joinToString("; ") { msg.optString(it) }
+            else -> o.optString("message")
+        }.take(200)
+    } catch (_: Exception) {
+        ""
     }
 
     private fun open(url: String, key: String, timeoutMs: Int): HttpURLConnection {
@@ -205,7 +228,7 @@ object ImmichMemories {
             if (code !in 200..299) {
                 val body = try { c.errorStream?.bufferedReader()?.use { it.readText() } } catch (_: Exception) { null }
                 val reason = body?.let { Regex("\"message\"\\s*:\\s*\"([^\"]+)").find(it)?.groupValues?.get(1) }.orEmpty().take(200)
-                throw HttpException(code, reason, body.orEmpty().take(400))
+                throw HttpException(code, reason, body.orEmpty().take(4000))
             }
             return c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
@@ -236,12 +259,42 @@ object ImmichMemories {
 
     // ------------------------------------------------------------ memories
 
-    /** Noon local time of [d], as the UTC instant Immich expects for "for". */
+    /** Noon local time of [d] as a UTC time with milliseconds (2026-12-08T17:00:00.000Z), the form Immich documents for "for". */
     private fun forParam(d: LocalDate): String =
-        ZonedDateTime.of(d, LocalTime.NOON, ZoneId.systemDefault()).toInstant().toString()
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
+            .format(ZonedDateTime.of(d, LocalTime.NOON, ZoneId.systemDefault()).withZoneSameInstant(ZoneOffset.UTC))
 
-    private fun parseMemories(raw: String, day: LocalDate, out: MutableList<Photo>, seen: MutableSet<String>) {
-        val a = JSONArray(raw)
+    private fun memoriesUrl(base: String, d: LocalDate): String =
+        "$base/api/memories?type=on_this_day&for=" + java.net.URLEncoder.encode(forParam(d), "UTF-8")
+
+    /** The local day of an ISO date-time from Immich ("…Z", "…+02:00", with or without milliseconds). */
+    private fun localDay(iso: String): LocalDate? = try {
+        if (iso.isBlank() || iso == "null") null
+        else OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).toLocalDate()
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Memories from the full list that belong to [d]: the memory is for that calendar day, or Immich
+     * set it to show on that day. Used when the server rejects the "for" date (some Immich 3.0
+     * releases did), so it is still only Immich's own memories.
+     */
+    private fun memoriesFor(all: JSONArray, d: LocalDate): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until all.length()) {
+            val m = all.optJSONObject(i) ?: continue
+            val at = localDay(m.optString("memoryAt"))
+            val show = localDay(m.optString("showAt"))
+            val hide = localDay(m.optString("hideAt"))
+            val sameDay = at != null && at.monthValue == d.monthValue && at.dayOfMonth == d.dayOfMonth
+            val shownThen = show != null && !d.isBefore(show) && (hide == null || d.isBefore(hide))
+            if (sameDay || shownThen) out.put(m)
+        }
+        return out
+    }
+
+    private fun parseMemories(a: JSONArray, day: LocalDate, out: MutableList<Photo>, seen: MutableSet<String>) {
         for (i in 0 until a.length()) {
             val m = a.optJSONObject(i) ?: continue
             val type = m.optString("type")
@@ -361,20 +414,34 @@ object ImmichMemories {
         val days = if (week) (0L..6L).map { today.minusDays(it) } else listOf(today)
         val out = ArrayList<Photo>()
         val seen = HashSet<String>()
-        var legacy = false
+        // 0: ask per day with "for"; 1: server rejected the date (400), so fetch the memory list once
+        // and pick the days here; 2: server too old for /memories (404), use memory-lane.
+        var mode = 0
         for (d in days) {
-            if (!legacy) {
+            if (mode == 0) {
                 try {
-                    val raw = getText("$base/api/memories?type=on_this_day&for=" + java.net.URLEncoder.encode(forParam(d), "UTF-8"), key)
-                    parseMemories(raw, d, out, seen)
+                    parseMemories(JSONArray(getText(memoriesUrl(base, d), key)), d, out, seen)
                     continue
                 } catch (e: HttpException) {
-                    if (e.code != 404) throw e
-                    legacy = true
+                    when (e.code) {
+                        400 -> {
+                            EventLog.log("Photos", "Immich rejected the date filter (" + validationDetail(e).ifBlank { "400" } + "); reading the memory list instead")
+                            mode = 1
+                        }
+                        404 -> mode = 2
+                        else -> throw e
+                    }
                 }
             }
+            if (mode == 1) break
             val raw = getText("$base/api/assets/memory-lane?day=${d.dayOfMonth}&month=${d.monthValue}", key)
             parseMemoryLane(raw, d, out, seen)
+        }
+        if (mode == 1) {
+            out.clear()
+            seen.clear()
+            val all = JSONArray(getText("$base/api/memories", key))
+            for (d in days) parseMemories(memoriesFor(all, d), d, out, seen)
         }
         // Today first, then newer memories before older ones.
         return out.sortedWith(compareByDescending<Photo> { it.forDate }.thenBy { it.yearsAgo }.thenBy { it.takenAt }).take(MAX_PHOTOS)
@@ -387,8 +454,7 @@ object ImmichMemories {
         val key = typedKey.trim().ifEmpty { apiKey() ?: "" }
         if (key.isEmpty()) return@withContext "Enter the API key."
         try {
-            val raw = getText("$base/api/memories?type=on_this_day&for=" + java.net.URLEncoder.encode(forParam(LocalDate.now()), "UTF-8"), key)
-            val n = JSONArray(raw).length()
+            val n = download(base, key, LocalDate.now(), false).size
             var warn = ""
             try {
                 val me = JSONObject(getText("$base/api/api-keys/me", key))
@@ -399,7 +465,7 @@ object ImmichMemories {
                 }
             } catch (_: Exception) {
             }
-            "\u2705 Connected. Immich has $n ${if (n == 1) "memory" else "memories"} for today.$warn"
+            "\u2705 Connected. Immich features $n ${if (n == 1) "photo" else "photos"} for today.$warn"
         } catch (e: Exception) {
             "\u274C " + friendly(e)
         }
