@@ -204,6 +204,9 @@ private fun mpTime(ms: Long): String {
     else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
 }
 
+private fun mpFrac(pos: Long, dur: Long): Float =
+    if (dur <= 0) 0f else (pos.toFloat() / dur).let { if (it.isNaN()) 0f else it.coerceIn(0f, 1f) }
+
 private fun mpWhen(t: LocalDateTime): String {
     val time = t.format(DateTimeFormatter.ofPattern(if (Prefs.current.use24h) "HH:mm" else "h:mm a", Locale.US))
     val today = LocalDate.now()
@@ -242,6 +245,8 @@ private fun trackSub(t: MusicPlayer.Track): String =
  * Music tile for the side panel or above/below the camera: art, title, progress and
  * previous / play / next. During the Shabbos / Yom Tov lock all three buttons are disabled
  * (playback is stopped by the player itself). Tap anywhere else for the big player.
+ * While music plays only [MpTileProgress] redraws (once a second); the rest only when the track,
+ * play/pause or the lock changes.
  */
 @Composable
 fun MusicCard(compact: Boolean, modifier: Modifier) {
@@ -283,19 +288,7 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
                 ) { MpIcon(MpGlyph.BT, cs.onPrimaryContainer, Modifier.size(18.dp)) }
             }
         }
-        if (st.durationMs > 0 && !locked) {
-            val frac = (st.positionMs.toFloat() / st.durationMs).let { if (it.isNaN()) 0f else it.coerceIn(0f, 1f) }
-            LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
-            if (!compact) {
-                Row(Modifier.fillMaxWidth().padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(mpTime(st.positionMs), color = cs.onSurfaceVariant, fontSize = 11.sp)
-                    Spacer(Modifier.weight(1f))
-                    if (st.sleepText.isNotBlank()) Text("\uD83C\uDF19 " + st.sleepText, color = cs.primary, fontSize = 11.sp, maxLines = 1)
-                    Spacer(Modifier.weight(1f))
-                    Text("-" + mpTime(st.durationMs - st.positionMs), color = cs.onSurfaceVariant, fontSize = 11.sp)
-                }
-            }
-        }
+        if (st.durationMs > 0 && !locked) MpTileProgress(st.durationMs, st.sleepText, compact)
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -314,6 +307,24 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
             IconButton(onClick = { MusicPlayer.next() }, enabled = !locked && st.current != null) {
                 MpIcon(MpGlyph.NEXT, LocalContentColor.current)
             }
+        }
+    }
+}
+
+/** The tile's progress bar and times: the only part of the tile that follows the playing position. */
+@Composable
+private fun MpTileProgress(durationMs: Long, sleepText: String, compact: Boolean) {
+    val pos by MusicPlayer.position.collectAsState()
+    val cs = MaterialTheme.colorScheme
+    val frac = mpFrac(pos, durationMs)
+    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+    if (!compact) {
+        Row(Modifier.fillMaxWidth().padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(mpTime(pos), color = cs.onSurfaceVariant, fontSize = 11.sp)
+            Spacer(Modifier.weight(1f))
+            if (sleepText.isNotBlank()) Text("\uD83C\uDF19 " + sleepText, color = cs.primary, fontSize = 11.sp, maxLines = 1)
+            Spacer(Modifier.weight(1f))
+            Text("-" + mpTime(durationMs - pos), color = cs.onSurfaceVariant, fontSize = 11.sp)
         }
     }
 }
@@ -430,23 +441,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
         } else if (st.message.isNotBlank()) {
             Text(st.message, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         }
-        var dragging by remember { mutableStateOf<Float?>(null) }
-        val frac = if (st.durationMs > 0) (st.positionMs.toFloat() / st.durationMs).let { if (it.isNaN()) 0f else it.coerceIn(0f, 1f) } else 0f
-        Slider(
-            value = (dragging ?: frac).coerceIn(0f, 1f),
-            onValueChange = { dragging = it },
-            onValueChangeFinished = {
-                dragging?.let { MusicPlayer.seekTo((it * st.durationMs).toLong()) }
-                dragging = null
-            },
-            enabled = !locked && st.durationMs > 0,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-        )
-        Row(Modifier.fillMaxWidth()) {
-            Text(mpTime(((dragging ?: frac) * st.durationMs).toLong()), color = cs.onSurfaceVariant, fontSize = 12.sp)
-            Spacer(Modifier.weight(1f))
-            Text(mpTime(st.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
-        }
+        MpSeekBar(st.durationMs, locked)
         Row(
             Modifier.fillMaxWidth().padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
@@ -489,6 +484,30 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 color = cs.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+/** The seek bar and times of the big player: the only part of it that follows the playing position. */
+@Composable
+private fun MpSeekBar(durationMs: Long, locked: Boolean) {
+    val pos by MusicPlayer.position.collectAsState()
+    val cs = MaterialTheme.colorScheme
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val frac = mpFrac(pos, durationMs)
+    Slider(
+        value = (dragging ?: frac).coerceIn(0f, 1f),
+        onValueChange = { dragging = it },
+        onValueChangeFinished = {
+            dragging?.let { MusicPlayer.seekTo((it * durationMs).toLong()) }
+            dragging = null
+        },
+        enabled = !locked && durationMs > 0,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+    )
+    Row(Modifier.fillMaxWidth()) {
+        Text(mpTime(((dragging ?: frac) * durationMs).toLong()), color = cs.onSurfaceVariant, fontSize = 12.sp)
+        Spacer(Modifier.weight(1f))
+        Text(mpTime(durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
     }
 }
 
@@ -542,6 +561,8 @@ private fun MpLibrary(modifier: Modifier) {
     val loading by MusicPlayer.loading.collectAsState()
     val st by MusicPlayer.state.collectAsState()
     val locked = st.lockUntil != null
+    val currentId = st.current?.id
+    val playingNow = st.playing
     LaunchedEffect(reload) {
         if (MusicPlayer.library.value.isEmpty() || reload > 0) MusicPlayer.loadLibrary(context, force = reload > 0)
     }
@@ -552,11 +573,11 @@ private fun MpLibrary(modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
 
     val searching = query.isNotBlank()
-    val filtered = remember(lib, query) {
+    // Lower-cased once per library, not once per track on every key press.
+    val searchText = remember(lib) { lib.map { "${it.title}\n${it.artist}\n${it.album}\n${it.folder}".lowercase() } }
+    val filtered = remember(lib, searchText, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) lib else lib.filter {
-            q in it.title.lowercase() || q in it.artist.lowercase() || q in it.album.lowercase() || q in it.folder.lowercase()
-        }
+        if (q.isEmpty()) lib else lib.filterIndexed { i, _ -> q in searchText[i] }
     }
     // A folder that no longer exists (after Refresh or removing a share): back to the top.
     val view = remember(lib, path) { folderView(lib, path) }
@@ -619,7 +640,8 @@ private fun MpLibrary(modifier: Modifier) {
             when {
                 searching || mode == LibMode.SONGS -> {
                     itemsIndexed(filtered, key = { i, t -> "s${t.id}_$i" }) { i, t ->
-                        MpTrackRow(t, st.current?.id == t.id, enabled = !locked) { MusicPlayer.playQueue(filtered, i) }
+                        val cur = currentId == t.id
+                        MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(filtered, i) }
                     }
                 }
                 mode == LibMode.ALBUMS -> {
@@ -637,7 +659,8 @@ private fun MpLibrary(modifier: Modifier) {
                         MusicFolderRow(f) { path = f.path; AppState.touch() }
                     }
                     itemsIndexed(view.tracks, key = { i, t -> "t${t.id}_$i" }) { i, t ->
-                        MpTrackRow(t, st.current?.id == t.id, enabled = !locked) { MusicPlayer.playQueue(view.tracks, i) }
+                        val cur = currentId == t.id
+                        MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(view.tracks, i) }
                     }
                 }
             }
@@ -645,8 +668,13 @@ private fun MpLibrary(modifier: Modifier) {
     }
 }
 
+/**
+ * One track in a list. Everything it shows comes in as parameters, so a row only redraws when
+ * its own track becomes (or stops being) the one playing. Before, every row also listened to
+ * the player and redrew twice a second while music played.
+ */
 @Composable
-private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, enabled: Boolean, playing: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
         Modifier
@@ -671,8 +699,7 @@ private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, enabled: Boolean,
             )
         }
         Spacer(Modifier.width(8.dp))
-        val playingNow = MusicPlayer.state.collectAsState().value.playing
-        if (current && playingNow) EqBars(cs.primary)
+        if (current && playing) EqBars(cs.primary)
         else if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
     }
 }
@@ -869,7 +896,7 @@ private fun MpQueue(modifier: Modifier) {
             return@Column
         }
         Text("Now playing", color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
-        MpTrackRow(cur, true, enabled = true) {}
+        MpTrackRow(cur, true, enabled = true, playing = st.playing) {}
         Text(
             when {
                 next.isNotEmpty() -> "Up next \u00B7 ${next.size}${if (next.size >= 200) "+" else ""} " + if (next.size == 1) "track" else "tracks"
@@ -880,7 +907,7 @@ private fun MpQueue(modifier: Modifier) {
         )
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             itemsIndexed(next, key = { i, (qi, _) -> "q${qi}_$i" }) { _, (qi, t) ->
-                MpTrackRow(t, false, enabled = !locked) { MusicPlayer.jumpTo(qi) }
+                MpTrackRow(t, false, enabled = !locked, playing = false) { MusicPlayer.jumpTo(qi) }
             }
         }
     }
