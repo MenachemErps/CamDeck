@@ -28,7 +28,7 @@ Some AI upload tools replace web-address host names with a placeholder. To stay 
 |---|---|
 | `CamDeckApp.kt`, `AppState.kt` | Application start, activity and touch state |
 | `data/Models.kt` | `AppSettings` (one JSON document: `toJson` / `fromJson`) and enums |
-| `data/Prefs.kt` | `Prefs.settings`, `Prefs.update { it.copy(...) }`, migrations, small cache |
+| `data/Prefs.kt` | `Prefs.settings`, `Prefs.update { it.copy(...) }`, migrations; cache in its own file (`getCache`/`putCache`) |
 | `data/Extras.kt` | Newer settings (`ExtraPrefs`): music, Immich, card order, home screen grid |
 | `data/HomeLayout.kt` | Home screen grid model: `HomeTile`, push-down placement, tidy, presets, classic → grid |
 | `data/AutoBackup.kt` | Backup files in Download/CamDeck, restore, calendar-sync switch |
@@ -38,7 +38,7 @@ Some AI upload tools replace web-address host names with a placeholder. To stay 
 | `info/CalendarRepository.kt`, `info/EventStore.kt` | Tablet calendars and CamDeck's own events, calendar copies |
 | `info/InviteScanner.kt`, `info/InviteDates.kt` | Invitation photo → AI → event fields; Hebrew dates parsed locally |
 | `info/TorahBits.kt` | Fact of the day and Friday vort (AI), daily limits, saved answers |
-| `player/` | libVLC / ExoPlayer wrappers, stall detection, LIVE / NOT LIVE |
+| `player/` | libVLC (one shared `VlcEngine`) / ExoPlayer wrappers, stall detection, LIVE / NOT LIVE |
 | `kiosk/` | Device-owner receivers, keep-alive service, watchdog, `CrashGuard` |
 | `update/` | In-app updater from GitHub Releases |
 | `ui/Dashboard.kt`, `ui/Panels.kt` | Main screen (grid or classic), clock bar, cards |
@@ -59,6 +59,8 @@ Some AI upload tools replace web-address host names with a placeholder. To stay 
 - Hebrew text: use `bidiStyle()` for mixed-direction strings.
 - Zmanim keys are the same for every source (`alos`, `shma`, `shkiah`, `candles`, `shabbosEnds`, …). Only the first zman still ahead today is highlighted, plus "Shabbos/Yom Tov ends" while Shabbos/Yom Tov is in progress.
 - The camera video has network priority. Background requests call `NetBudget.awaitQuiet()` first; large transfers read in `NetBudget.CHUNK` pieces through `NetBudget.bulk` (or `NetBudget.playback` for music being played). Never add a full-speed bulk download.
+- Main-thread cost: the display runs for days, so anything drawn on it should only redraw as often as it changes. Clocks without seconds and cards that show "minutes ago" tick once a minute (`rememberNow()` in `ui/Panels.kt`), not once a second. No storage writes on the main thread for routine work (the event log writes on its own thread). There is one shared libVLC engine (`VlcEngine`); never create a `LibVLC` per camera.
+- Settings (`camdeck`), cached data (`camdeck_cache`) and the music queue (`camdeck_music`) are separate preference files, because Android rewrites a whole file on every change. Use `Prefs.putCache` for downloaded data, never the settings document.
 - Downloads go through a mutex; failures keep the last good data on screen and say it's stale.
 - Calendar copies are never duplicated or silently re-created; a missing copy is reported instead. Before inserting a copy, `EventStore.mirror` re-links an identical existing one; tablet events matching a CamDeck event's title and start are hidden from CamDeck's views even when the saved copy ID is missing.
 - Pop-ups use `ReturnWhenIdle` so the camera is never left covered. Home screen edit mode does too (it saves and leaves).

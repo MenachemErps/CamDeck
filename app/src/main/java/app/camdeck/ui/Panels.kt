@@ -209,12 +209,20 @@ fun PanelCard(modifier: Modifier = Modifier, padding: Dp = 16.dp, content: @Comp
     )
 }
 
+/**
+ * The current time, updated on the minute ([everySecond] = false) or every second.
+ * Everything that reads it redraws when it changes, so only a clock that actually shows seconds
+ * asks for every second. Before, the clock bar (with the zmanim inside it), the camera-only clock
+ * and the weather card (all 48 hours of it) redrew every second although nothing on them changed
+ * more than once a minute.
+ */
 @Composable
-private fun rememberNow(): Long {
-    val now by produceState(System.currentTimeMillis()) {
+private fun rememberNow(everySecond: Boolean = false): Long {
+    val now by produceState(System.currentTimeMillis(), everySecond) {
+        val step = if (everySecond) 1_000L else 60_000L
         while (true) {
             value = System.currentTimeMillis()
-            delay(1000 - (value % 1000))
+            delay(step - (value % step) + 5)
         }
     }
     return now
@@ -302,10 +310,11 @@ private fun eventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean): String 
  * Width: when events or zmanim are also in the bar, the Hebrew-date column is capped at about a
  * third of the bar and shortens with …; when it is alone it uses all the free width, so the
  * parsha and holiday are shown in full instead of being cut off next to empty space.
+ * Redraws once a minute, or every second only when seconds are shown.
  */
 @Composable
 fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit) {
-    val now = rememberNow()
+    val now = rememberNow(s.showSeconds)
     val date = Date(now)
     val weather by WeatherRepository.state.collectAsState()
     val months by HebcalMonth.data.collectAsState()
@@ -317,6 +326,8 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
     }
     val extras = remember(months, minute / 10, s.hebrewDateHebrew) { todayExtras(months, s.hebrewDateHebrew) }
     val events = remember(minute, s.customEvents, s.eventsInClock) { EventStore.clockItems(s) }
+    val timeFmt = remember(s.use24h, s.showSeconds) { SimpleDateFormat(timePattern(s), Locale.getDefault()) }
+    val ampmFmt = remember { SimpleDateFormat("a", Locale.US) }
     // Fact button: about the Hebrew date shown (tomorrow's once it has rolled over at shkiah /
     // tzeis). Vort button: Fridays (every day in test mode), for the coming Shabbos's parsha.
     var torah by remember { mutableStateOf<TorahBits.Kind?>(null) }
@@ -331,6 +342,7 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
         val hebMax = maxWidth * 0.36f
         val eventsMax = maxWidth * (if (hasZmanim) 0.26f else 0.40f)
         val datePattern = if (maxWidth < 520.dp) "EEE, MMM d" else "EEEE, MMM d"
+        val dateFmt = remember(datePattern) { SimpleDateFormat(datePattern, Locale.getDefault()) }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -345,20 +357,20 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
             Column(Modifier.padding(start = 2.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        SimpleDateFormat(timePattern(s), Locale.getDefault()).format(date),
+                        timeFmt.format(date),
                         color = Palette.Text, fontSize = 40.sp, lineHeight = 42.sp, fontWeight = FontWeight.Light,
                         maxLines = 1, softWrap = false
                     )
                     if (!s.use24h) {
                         Text(
-                            SimpleDateFormat("a", Locale.US).format(date).lowercase(),
+                            ampmFmt.format(date).lowercase(),
                             color = Palette.TextDim, fontSize = 14.sp, maxLines = 1, softWrap = false,
                             modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
                         )
                     }
                 }
                 Text(
-                    SimpleDateFormat(datePattern, Locale.getDefault()).format(date),
+                    dateFmt.format(date),
                     color = Palette.TextDim, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1, softWrap = false
                 )
             }
@@ -441,6 +453,7 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
 /**
  * Clock pill floating over the video in camera-only layout: time, Hebrew date (rolling over at
  * shkiah / tzeis like the clock bar), the next of your events in red, and the temperature.
+ * No seconds, so it redraws once a minute.
  */
 @Composable
 fun MiniClockOverlay(s: AppSettings, modifier: Modifier) {
@@ -504,7 +517,8 @@ internal val RainBlue = Color(0xFFBFE3FF)
  *  - always: icon, temperature, condition, high/low, feels-like, rain chance (next 12 h), sunset
  *  - from ~110 dp tall: the hours (swipe sideways for 48 h)
  *  - from ~190 dp tall: the days (swipe sideways for 10 days)
- * Tap it for the full forecast.
+ * Tap it for the full forecast. Redraws once a minute (for the "updated … ago" note) and when
+ * new weather arrives.
  */
 @Composable
 fun WeatherCard(s: AppSettings, modifier: Modifier) {
