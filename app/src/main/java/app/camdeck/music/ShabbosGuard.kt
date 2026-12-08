@@ -24,20 +24,47 @@ import java.time.YearMonth
  *    location at all, Friday noon to Saturday 11:59 PM is locked.
  *
  * When in doubt it locks: a wrong lock costs a song; a missed one is exactly what this prevents.
+ *
+ * The windows only change with the date, the settings or newly loaded Hebcal data, so they are
+ * worked out once and reused (the player asks twice a second while music plays).
  */
 object ShabbosGuard {
     data class Window(val start: LocalDateTime, val end: LocalDateTime, val estimated: Boolean)
+
+    private class CacheKey(
+        val day: LocalDate,
+        val lat: Double?,
+        val lon: Double?,
+        val candleMinutes: Int,
+        val extras: Extras,
+        val data: Any?,
+    ) {
+        fun same(o: CacheKey?): Boolean = o != null && o.day == day && o.lat == lat && o.lon == lon &&
+            o.candleMinutes == candleMinutes && o.extras == extras && o.data === data
+    }
+
+    @Volatile private var cacheKey: CacheKey? = null
+    @Volatile private var cache: List<Window> = emptyList()
 
     fun windows(
         now: LocalDateTime = LocalDateTime.now(),
         s: AppSettings = Prefs.current,
         x: Extras = ExtraPrefs.current,
     ): List<Window> {
+        val data = HebcalMonth.data.value
+        val key = CacheKey(now.toLocalDate(), s.weatherLat, s.weatherLon, s.candleMinutes, x, data)
+        if (key.same(cacheKey)) return cache
+        val w = compute(now, s, x, data)
+        cache = w
+        cacheKey = key
+        return w
+    }
+
+    private fun compute(now: LocalDateTime, s: AppSettings, x: Extras, data: Map<String, List<app.camdeck.info.HolidayItem>>): List<Window> {
         val before = x.musicBlockBeforeMin.coerceIn(0, 120).toLong()
         val after = x.musicBlockAfterMin.coerceIn(0, 120).toLong()
         val out = mutableListOf<Window>()
 
-        val data = HebcalMonth.data.value
         val ym = YearMonth.from(now)
         val items = listOf(ym.minusMonths(1), ym, ym.plusMonths(1)).flatMap { data[it.toString()].orEmpty() }
         val candles = items.filter { it.category == "candles" }.mapNotNull { it.time }.distinct().sorted()

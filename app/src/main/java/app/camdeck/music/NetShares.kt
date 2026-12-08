@@ -23,6 +23,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.security.KeyStore
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -77,6 +78,11 @@ data class NetShare(
  *    secure hardware), never logged, never in backups or exports, and wiped from memory after use;
  *  - CamDeck only opens files for reading: it never writes, renames or deletes anything on the share;
  *  - a login is required (guest access can't be signed, so it isn't offered).
+ *
+ * Threading: the saved list and the open connections have separate locks. Before, one lock covered
+ * both, so while a slow or unreachable server was connecting (up to 20 s) the screen froze if it
+ * opened Settings → Music or saved a share at the same moment, and Android could close the app as
+ * "not responding". Closing a connection now happens in the background.
  */
 object NetShares {
     private const val KEY_ALIAS = "camdeck_smb"
@@ -89,19 +95,23 @@ object NetShares {
     private val _status = MutableStateFlow("")
     val status: StateFlow<String> = _status
     @Volatile private var loaded = false
+    private val listLock = Any()
+    private val connLock = Any()
 
     // ------------------------------------------------------------ saved list
 
-    @Synchronized
     fun load() {
         if (loaded || !Prefs.ready) return
-        loaded = true
-        val raw = Prefs.getCache("smb_shares") ?: return
-        _shares.value = try {
-            val a = JSONArray(raw)
-            (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(NetShare::fromJson) }
-        } catch (_: Exception) {
-            emptyList()
+        synchronized(listLock) {
+            if (loaded) return
+            loaded = true
+            val raw = Prefs.getCache("smb_shares") ?: return
+            _shares.value = try {
+                val a = JSONArray(raw)
+                (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(NetShare::fromJson) }
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
     }
 
@@ -111,25 +121,26 @@ object NetShares {
     }
 
     /** [password] null or empty keeps the saved one. */
-    @Synchronized
     fun save(s: NetShare, password: CharArray?) {
         load()
         val clean = s.copy(host = NetShare.cleanHost(s.host), share = NetShare.cleanPath(s.share), folder = NetShare.cleanPath(s.folder), user = s.user.trim(), domain = s.domain.trim())
-        if (password != null && password.isNotEmpty()) {
-            Prefs.putCache("smbpw_${clean.id}", encrypt(password))
-            password.fill('\u0000')
+        synchronized(listLock) {
+            if (password != null && password.isNotEmpty()) {
+                Prefs.putCache("smbpw_${clean.id}", encrypt(password))
+                password.fill('\u0000')
+            }
+            persist(_shares.value.filter { it.id != clean.id } + clean)
         }
-        val list = _shares.value.filter { it.id != clean.id } + clean
-        persist(list)
         invalidate(clean.id)
         EventLog.log("Music", "Saved network share ${clean.label}")
     }
 
-    @Synchronized
     fun remove(id: String) {
         load()
-        persist(_shares.value.filter { it.id != id })
-        Prefs.removeCache("smbpw_$id")
+        synchronized(listLock) {
+            persist(_shares.value.filter { it.id != id })
+            Prefs.removeCache("smbpw_$id")
+        }
         invalidate(id)
     }
 
@@ -195,7 +206,7 @@ object NetShares {
     private fun client(encrypt: Boolean) = if (encrypt) encClient else plainClient
 
     private class Open(val conn: Connection, val session: Session, val disk: DiskShare)
-    private val opens = HashMap<String, Open>()
+    private val opens = ConcurrentHashMap<String, Open>()
 
     private fun connectTo(s: NetShare, pw: CharArray): Open {
         if (s.host.isBlank() || s.share.isBlank()) throw IOException("Server and share name are both needed.")
@@ -211,31 +222,38 @@ object NetShares {
         }
     }
 
-    /** An open, connected share; reconnects when the old connection dropped. */
-    @Synchronized
+    /** An open, connected share; reconnects when the old connection dropped. Never call on the main thread. */
     fun disk(id: String): DiskShare {
         load()
-        opens[id]?.let { o ->
-            if (o.conn.isConnected && o.disk.isConnected) return o.disk
-            closeQuiet(o)
-            opens.remove(id)
-        }
-        val s = _shares.value.firstOrNull { it.id == id } ?: throw IOException("That network share was removed.")
-        val pw = password(id) ?: throw IOException("No password saved for ${s.label}. Open Settings \u2192 Music and enter it again.")
-        try {
-            val o = connectTo(s, pw)
-            opens[id] = o
-            return o.disk
-        } catch (e: Exception) {
-            throw IOException(friendly(e), e)
-        } finally {
-            pw.fill('\u0000')
+        opens[id]?.let { o -> if (o.conn.isConnected && o.disk.isConnected) return o.disk }
+        synchronized(connLock) {
+            // Another thread may have connected while this one waited.
+            opens[id]?.let { o ->
+                if (o.conn.isConnected && o.disk.isConnected) return o.disk
+                opens.remove(id)
+                closeLater(o)
+            }
+            val s = _shares.value.firstOrNull { it.id == id } ?: throw IOException("That network share was removed.")
+            val pw = password(id) ?: throw IOException("No password saved for ${s.label}. Open Settings \u2192 Music and enter it again.")
+            try {
+                val o = connectTo(s, pw)
+                opens[id] = o
+                return o.disk
+            } catch (e: Exception) {
+                throw IOException(friendly(e), e)
+            } finally {
+                pw.fill('\u0000')
+            }
         }
     }
 
-    @Synchronized
+    /** Forgets the connection to a share; it is closed in the background, so this never blocks. */
     fun invalidate(id: String) {
-        opens.remove(id)?.let { closeQuiet(it) }
+        opens.remove(id)?.let { closeLater(it) }
+    }
+
+    private fun closeLater(o: Open) {
+        Thread({ closeQuiet(o) }, "smb-close").apply { isDaemon = true }.start()
     }
 
     private fun closeQuiet(o: Open) {
