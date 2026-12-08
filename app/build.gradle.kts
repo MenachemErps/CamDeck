@@ -1,0 +1,101 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val keystoreFile = rootProject.file(System.getenv("CAMDECK_KEYSTORE") ?: "keystore/camdeck.jks")
+
+android {
+    namespace = "app.camdeck"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "app.camdeck"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
+        versionName = System.getenv("VERSION_NAME") ?: "1.0.0-dev"
+        ndk {
+            // Galaxy Tab A7 Lite ships a 32-bit or 64-bit userspace depending on build; include both.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    signingConfigs {
+        create("camdeck") {
+            if (keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = System.getenv("CAMDECK_STORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("CAMDECK_KEY_ALIAS") ?: "camdeck"
+                keyPassword = System.getenv("CAMDECK_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = if (keystoreFile.exists()) signingConfigs.getByName("camdeck") else signingConfigs.getByName("debug")
+        }
+        debug {
+            if (keystoreFile.exists()) signingConfig = signingConfigs.getByName("camdeck")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+
+    packaging {
+        jniLibs {
+            // Store native libs compressed: smaller APK download for the large libVLC binaries.
+            useLegacyPackaging = true
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    val composeBom = platform("androidx.compose:compose-bom:2025.06.01")
+    implementation(composeBom)
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+
+    // Invitation scanner: reads camera/gallery EXIF orientation (JPEG and HEIC) to turn photos upright
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // Invitation scanner: camera inside the app (front camera first)
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+
+    // Video engines (open source, not rebuilt here)
+    implementation("org.videolan.android:libvlc-all:3.6.0")          // LGPL-2.1
+    implementation("androidx.media3:media3-exoplayer:1.8.0")         // Apache-2.0
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
+}

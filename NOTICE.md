@@ -1,0 +1,31 @@
+# Notices
+
+CamDeck
+Copyright CamDeck contributors.
+Licensed under the Apache License, Version 2.0 (see `LICENSE`).
+
+## Libraries
+
+CamDeck uses these published libraries without modifying them:
+
+| Library | License |
+|---|---|
+| libVLC for Android (VideoLAN), `org.videolan.android:libvlc-all` | LGPL-2.1-or-later |
+| AndroidX Media3 ExoPlayer, RTSP and UI | Apache-2.0 |
+| AndroidX Jetpack Compose, Activity, Core, Lifecycle, CameraX, ExifInterface | Apache-2.0 |
+| Kotlin standard library and kotlinx.coroutines | Apache-2.0 |
+
+libVLC is dynamically linked as a separate library inside the APK, as published by VideoLAN. Under the LGPL you may replace it with a modified version: change the `libvlc-all` dependency in `app/build.gradle.kts` and rebuild. The complete source of libVLC is available from the VideoLAN project.
+
+## Data sources
+
+| Source | Used for | Terms |
+|---|---|---|
+| Hebcal.com | Jewish calendar, holidays, parsha, zmanim | Data under CC BY 4.0 |
+| Chabad.org | Optional zmanim source | Unofficial use of the public website's service; may change or stop |
+| Open-Meteo.com | Weather (optional) | Data under CC BY 4.0 |
+| US National Weather Service | Weather (default) | US government public data |
+| Google Weather API | Weather (optional, user's own key) | Google's terms |
+| OpenAI, Google Gemini, Anthropic, OpenRouter | Optional AI features with the user's own key | Each provider's terms |
+
+The sunrise and sunset fallback uses the public-domain US Naval Observatory "Almanac for Computers" algorithm.
