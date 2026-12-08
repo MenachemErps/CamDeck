@@ -1,5 +1,8 @@
 package app.camdeck.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,8 +21,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.data.AutoBackup
+import app.camdeck.data.ExtraPrefs
+import app.camdeck.data.Prefs
 import app.camdeck.info.EventStore
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/**
+ * Portable settings export including the newer Extras. Deliberately excludes API keys, tokens,
+ * Android widgets and SMB passwords. Camera stream URLs can contain logins, so the user is warned
+ * before sharing the text. The same format can be restored using Restore from a backup file.
+ */
+private fun portableSettings(): String = JSONObject()
+    .put("app", "CamDeck")
+    .put("schema", 3)
+    .put("settings", Prefs.current.copy(
+        widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = ""
+    ).toJson())
+    .put("extras", ExtraPrefs.current.toJson())
+    .toString(2)
 
 /** Settings → Backup: automatic backup file on the tablet, back up now, restore from a file. */
 @Composable
@@ -39,7 +59,7 @@ fun AutoBackupSettings(activity: MainActivity) {
     SettingsCard {
         SwitchRow(
             "Automatic backup file on this tablet",
-            "Saves settings and events to Download/CamDeck/ (one file a day, newest 7 kept) whenever they change. " +
+            "Saves settings and events to Download/CamDeck/ (newest 7 kept) whenever they change. " +
                 "The file stays even if CamDeck is uninstalled, and can be copied to a PC over USB.",
             on
         ) { v -> AutoBackup.setFileBackup(activity, v) }
@@ -53,12 +73,21 @@ fun AutoBackupSettings(activity: MainActivity) {
                 }
             }) { Text("Back up now") }
             OutlinedButton(onClick = {
-                // The file picker is another app: don't let CamDeck pull itself back in front meanwhile.
                 AppState.suppressAutoReturn(5 * 60_000L)
                 picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
             }) { Text("Restore from a backup file") }
         }
-        Hint("Like the export below, the file has your stream URLs, camera logins and events, but no API keys or GitHub token. Restoring keeps this tablet's keys and widgets.")
+        OutlinedButton(onClick = {
+            try {
+                val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("CamDeck settings", portableSettings()))
+                Toast.makeText(activity, "Settings copied, including music and Shabbos options", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(activity, "Couldn't copy settings: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }) { Text("Copy full settings (including music)") }
+        Hint("The copied JSON can be saved as a .json file and restored above. It includes your music tile, Shabbos lock, zmanim and vort options. No API keys, GitHub token, widgets or network-share passwords are included.")
+        Hint("Private: camera stream URLs may contain usernames or passwords. Don't paste the export into public chats or issues. Android clipboard contents may be visible to other apps until cleared.")
     }
 }
 
@@ -80,7 +109,7 @@ fun CalendarSyncSettings(activity: MainActivity) {
         if (on && canWrite) {
             OutlinedButton(onClick = {
                 EventStore.syncAll(activity)
-                Toast.makeText(activity, "Syncing all events\u2026", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "Syncing all events…", Toast.LENGTH_SHORT).show()
             }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Sync now") }
         }
     }
