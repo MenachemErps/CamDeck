@@ -63,6 +63,9 @@ data class VideoHealth(
  *  - switches to software decoding when the hardware decoder keeps freezing while data still arrives
  *  - backs off 2s, 4s, 8s, 16s, 30s between attempts and resets after a stable stream
  *  - plays rtsps:// links as rtsp:// when the camera's auto-convert option is on
+ *  - safety net: never sits in "Offline" for good. It tries again after 1 minute if the network
+ *    looks up (a missed "network is back" event), and every 2 minutes otherwise (in case Android's
+ *    network status itself is wrong). Each try is one quick port check, so it costs nothing.
  *
  * Threading: every field here is only touched on the main thread. Player callbacks are re-posted to
  * the main thread, and the players move their own blocking work off it.
@@ -101,6 +104,8 @@ class CameraSession(
     private var reconnects = 0
     private var connectStartedAt = 0L
     private var playingSince = 0L
+    private var offlineSince = 0L
+    private var invalidUrl = false
 
     /** True between player.play() and the next stop/retry. Player callbacks outside this window are stale. */
     private var awaitingPlayer = false
@@ -130,6 +135,9 @@ class CameraSession(
     private fun now() = SystemClock.elapsedRealtime()
 
     private fun setStatus(state: StreamState, message: String) {
+        val prev = _status.value.state
+        if (state == StreamState.OFFLINE && prev != StreamState.OFFLINE) offlineSince = now()
+        if (state != StreamState.OFFLINE) offlineSince = 0L
         _status.value = StreamStatus(state, message, reconnects)
         if (state != StreamState.PLAYING) {
             val h = _health.value
@@ -188,12 +196,14 @@ class CameraSession(
         retryJob = scope.launch {
             connectStartedAt = now()
             playingSince = 0L
-            setStatus(StreamState.CONNECTING, "Connecting…")
+            setStatus(StreamState.CONNECTING, "Connecting\u2026")
             val ep = NetUtil.endpoint(url)
             if (ep == null) {
+                invalidUrl = true
                 setStatus(StreamState.OFFLINE, "The stream address isn't valid. Check it in Settings.")
                 return@launch
             }
+            invalidUrl = false
             val err = NetUtil.tcpProbe(ep, 3000)
             if (!running) return@launch
             if (err != null) {
@@ -214,7 +224,7 @@ class CameraSession(
         player.stop()
         if (!NetworkMonitor.online.value) {
             EventLog.log(tag, "$reason; network is down, waiting")
-            setStatus(StreamState.OFFLINE, "Network is down. Waiting for Wi-Fi…")
+            setStatus(StreamState.OFFLINE, "Network is down. Waiting for Wi-Fi\u2026")
             return
         }
         attempts++
@@ -292,15 +302,17 @@ class CameraSession(
             when (_status.value.state) {
                 StreamState.PLAYING -> {
                     if (playingSince > 0 && t - playingSince > 30_000 && attempts != 0) attempts = 0
+                    // Two freezes a day apart aren't a failing decoder: forget old freezes after
+                    // 10 minutes of good video, so only freezes close together switch to software.
+                    if (decoderFreezes > 0 && hwDecode && playingSince > 0 && t - playingSince > 10 * 60_000L &&
+                        lastFrameAt > 0 && t - lastFrameAt < freezeWarnMs
+                    ) decoderFreezes = 0
                     val noPictureYet = lastFrameAt == 0L
                     val since = if (noPictureYet) playingSince else lastFrameAt
                     if (since > 0 && t - since > stallTimeoutMs) {
                         val flowing = lastBytes != Long.MIN_VALUE && t - lastBytesAt < 3_000
                         val what = if (noPictureYet) "No picture" else "Picture frozen"
                         val detail = if (flowing) " while data was still arriving" else ""
-                        // ExoPlayer can't count bytes. Then a freeze while the network is up is
-                        // counted as a possible decoder problem too; before, it never was, so the
-                        // automatic switch to software decoding could never happen for Exo cameras.
                         noteFreeze(if (bytesKnown) flowing else NetworkMonitor.online.value)
                         scheduleRetry("$what for ${(t - since) / 1000}s$detail")
                     } else if (periodicRestartMs > 0 && playingSince > 0 && t - playingSince > periodicRestartMs) {
@@ -314,6 +326,21 @@ class CameraSession(
                 StreamState.CONNECTING -> {
                     if (connectStartedAt > 0 && t - connectStartedAt > max(stallTimeoutMs, 20_000L)) {
                         scheduleRetry("Timed out opening the stream")
+                    }
+                }
+                StreamState.OFFLINE -> {
+                    if (!invalidUrl && offlineSince > 0) {
+                        val online = NetworkMonitor.online.value
+                        val wait = if (online) 60_000L else 120_000L
+                        if (t - offlineSince > wait) {
+                            EventLog.log(
+                                tag,
+                                if (online) "Still waiting although the network is up; trying again"
+                                else "Network still reported down; checking the camera anyway"
+                            )
+                            attempts = 0
+                            connect()
+                        }
                     }
                 }
                 else -> {}
@@ -338,15 +365,15 @@ class CameraSession(
     private fun onNetwork(online: Boolean) {
         if (!running) return
         val state = _status.value.state
-        if (online && state == StreamState.OFFLINE) {
+        if (online && state == StreamState.OFFLINE && !invalidUrl) {
             EventLog.log(tag, "Network is back, reconnecting")
             attempts = 0
             connect()
-        } else if (!online && state != StreamState.PLAYING) {
+        } else if (!online && state != StreamState.PLAYING && state != StreamState.OFFLINE) {
             retryJob?.cancel()
             awaitingPlayer = false
             player.stop()
-            setStatus(StreamState.OFFLINE, "Network is down. Waiting for Wi-Fi…")
+            setStatus(StreamState.OFFLINE, "Network is down. Waiting for Wi-Fi\u2026")
         }
         // While PLAYING, a network drop shows up as a frozen picture (NOT LIVE) within seconds and
         // the watchdog reconnects after the stall timeout.

@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import app.camdeck.BuildConfig
 import app.camdeck.info.EventStore
+import app.camdeck.music.ShabbosGuard
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +28,10 @@ import java.security.MessageDigest
 import java.time.LocalDate
 import java.util.UUID
 
-/** App settings and events are backed up separately from app-private storage. */
+/**
+ * App settings and events are backed up separately from app-private storage. Backups also hold the
+ * newer settings (music tile, Shabbos music lock, Shabbos zmanim, vort test mode) under "extras".
+ */
 object AutoBackup {
     private const val FOLDER = "CamDeck"
     private const val PREFIX = "CamDeck-backup-"
@@ -83,12 +87,15 @@ object AutoBackup {
         widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = ""
     ).toJson()
 
+    private fun extrasJson(): JSONObject = ExtraPrefs.current.toJson()
+
     private fun backupJson(): String = JSONObject()
         .put("app", "CamDeck")
-        .put("schema", 2)
+        .put("schema", 3)
         .put("version", BuildConfig.VERSION_NAME)
         .put("createdAt", System.currentTimeMillis())
         .put("settings", safeSettings())
+        .put("extras", extrasJson())
         .toString(2)
 
     private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
@@ -96,7 +103,8 @@ object AutoBackup {
 
     suspend fun backupNow(context: Context, force: Boolean = true): String = lock.withLock {
         val bytes = backupJson().toByteArray(Charsets.UTF_8)
-        val checksum = digest(safeSettings().toString().toByteArray(Charsets.UTF_8))
+        // Includes the extras, so changing only music / lock settings also makes a new backup.
+        val checksum = digest((safeSettings().toString() + extrasJson().toString()).toByteArray(Charsets.UTF_8))
         val today = LocalDate.now().toString()
         val name = "$PREFIX$today.json"
         if (!force && Prefs.getCache("autobackup_hash") == checksum &&
@@ -202,8 +210,23 @@ object AutoBackup {
                 eventsCalendarId = current.eventsCalendarId
             )
         }
+        // Newer settings (older backups don't have them; then nothing changes).
+        var extrasNote = ""
+        root.optJSONObject("extras")?.let { ex ->
+            val restored = Extras.fromJson(ex)
+            // Restoring during Shabbos / Yom Tov must not switch the music lock off or shorten it.
+            val locked = ShabbosGuard.blockedNow() != null
+            ExtraPrefs.update { cur ->
+                if (locked) restored.copy(
+                    musicShabbosBlock = cur.musicShabbosBlock,
+                    musicBlockBeforeMin = cur.musicBlockBeforeMin,
+                    musicBlockAfterMin = cur.musicBlockAfterMin,
+                ) else restored
+            }
+            extrasNote = if (locked) " Music lock settings were kept until Shabbos / Yom Tov ends." else ""
+        }
         EventLog.log("Backup", "Backup restored: ${parsed.cameras.size} cameras, ${parsed.customEvents.size} events")
         // Do not automatically insert restored events. User can review then press Sync now.
-        return "Restored ${parsed.cameras.size} camera(s) and ${parsed.customEvents.size} event(s). Review events before syncing."
+        return "Restored ${parsed.cameras.size} camera(s) and ${parsed.customEvents.size} event(s). Review events before syncing.$extrasNote"
     }
 }

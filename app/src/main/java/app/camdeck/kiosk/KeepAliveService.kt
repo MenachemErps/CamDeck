@@ -18,7 +18,8 @@ import app.camdeck.util.EventLog
 /**
  * Foreground service that:
  *  - keeps the process in the highest "in use" priority so One UI doesn't reclaim it
- *  - holds a Wi-Fi lock so the radio doesn't drop into power save
+ *  - holds a Wi-Fi lock so the radio doesn't drop into power save, and takes it again if the
+ *    system dropped it (checked every 10 seconds)
  *  - brings the display back if something else covers it for too long (auto-return)
  */
 class KeepAliveService : Service() {
@@ -27,6 +28,7 @@ class KeepAliveService : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
+            try { ensureWifiLock() } catch (_: Exception) {}
             try { check() } catch (e: Exception) { EventLog.log("KeepAlive", "Check failed: ${e.message}") }
             handler.postDelayed(this, 10_000)
         }
@@ -67,6 +69,14 @@ class KeepAliveService : Service() {
             }
         } catch (e: Exception) {
             EventLog.log("KeepAlive", "Wi-Fi lock failed: ${e.message}")
+        }
+    }
+
+    private fun ensureWifiLock() {
+        val l = wifiLock ?: return
+        if (!l.isHeld) {
+            l.acquire()
+            EventLog.log("KeepAlive", "Wi-Fi lock was dropped; took it again")
         }
     }
 
