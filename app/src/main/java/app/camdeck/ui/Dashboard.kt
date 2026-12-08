@@ -62,6 +62,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.camdeck.AppState
 import app.camdeck.data.AppSettings
 import app.camdeck.data.CameraConfig
+import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.ClockPlacement
 import app.camdeck.data.LayoutMode
 import app.camdeck.data.PanelSide
@@ -199,16 +200,42 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
             val bottom = panelItems(settings, Placement.BOTTOM)
             val clockTop = settings.clockPlacement == ClockPlacement.TOP
             val clockBottom = settings.clockPlacement == ClockPlacement.BOTTOM
-            val hasSide = side.isNotEmpty()
+            // Immich photo card (Settings → Photos): at the end of the side panel or of a strip.
+            val photosAt = ExtraPrefs.current.immichPlacement
+            val photoCardDp = ExtraPrefs.current.immichCardDp
+            val hasSide = side.isNotEmpty() || photosAt == Placement.SIDE
+            val hasTop = top.isNotEmpty() || photosAt == Placement.TOP
+            val hasBottom = bottom.isNotEmpty() || photosAt == Placement.BOTTOM
 
             @Composable
             fun DashSideColumn(modifier: Modifier) {
-                SidePanel(activity, settings, side, modifier)
+                if (photosAt != Placement.SIDE) {
+                    SidePanel(activity, settings, side, modifier)
+                } else {
+                    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (side.isNotEmpty()) SidePanel(activity, settings, side, Modifier.weight(1f).fillMaxWidth())
+                        ImmichCard(
+                            if (side.isEmpty()) Modifier.weight(1f).fillMaxWidth()
+                            else Modifier.fillMaxWidth().height(photoCardDp.coerceIn(140, 600).dp)
+                        )
+                    }
+                }
             }
 
             @Composable
             fun DashStripRow(isTop: Boolean) {
-                Strip(activity, settings, if (isTop) top else bottom, Modifier.fillMaxWidth().heightIn(max = stripHeight))
+                val items = if (isTop) top else bottom
+                if (photosAt != (if (isTop) Placement.TOP else Placement.BOTTOM)) {
+                    Strip(activity, settings, items, Modifier.fillMaxWidth().heightIn(max = stripHeight))
+                } else {
+                    Row(Modifier.fillMaxWidth().height(stripHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (items.isNotEmpty()) Strip(activity, settings, items, Modifier.weight(1f).fillMaxHeight())
+                        ImmichCard(
+                            if (items.isEmpty()) Modifier.weight(1f).fillMaxHeight()
+                            else Modifier.width(stripHeight * 1.6f).fillMaxHeight()
+                        )
+                    }
+                }
             }
 
             @Composable
@@ -239,9 +266,9 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
                     }
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (clockTop) DashClock()
-                        if (top.isNotEmpty()) DashStripRow(true)
+                        if (hasTop) DashStripRow(true)
                         DashCamera(true, Modifier.weight(1f).fillMaxWidth())
-                        if (bottom.isNotEmpty()) DashStripRow(false)
+                        if (hasBottom) DashStripRow(false)
                         if (clockBottom) DashClock()
                     }
                     if (hasSide && settings.panelSide == PanelSide.RIGHT) {
@@ -251,12 +278,12 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
             } else {
                 Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (clockTop) DashClock()
-                    if (top.isNotEmpty()) DashStripRow(true)
+                    if (hasTop) DashStripRow(true)
                     DashCamera(
                         false,
                         if (!hasSide) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(portraitCameraHeight)
                     )
-                    if (bottom.isNotEmpty()) DashStripRow(false)
+                    if (hasBottom) DashStripRow(false)
                     if (clockBottom) DashClock()
                     if (hasSide) DashSideColumn(Modifier.fillMaxWidth().weight(1f))
                 }

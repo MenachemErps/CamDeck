@@ -44,6 +44,8 @@ Some AI upload tools replace web-address host names with a placeholder. To stay 
 | `ui/Details.kt`, `ui/EventDetail.kt` | Big weather and calendar dialogs, event card |
 | `ui/SettingsScreen.kt`, `ui/SettingsComponents.kt` | Settings; reuse `SettingsCard`, `ChoiceRow`, `SliderRow`, `SwitchRow`, `Hint` |
 | `ui/EventEditor.kt`, `ui/InviteScan.kt` | Event editor (review before save), scanner UI |
+| `info/ImmichMemories.kt`, `ui/ImmichViews.kt` | Immich memories photo card, viewer and Settings → Photos (memories only, key encrypted) |
+| `music/MusicCache.kt` | Network music saved on the tablet, next track fetched ahead, album art for network tracks |
 | `util/` | `EventLog` (Diagnostics), `NetUtil`, `NetworkMonitor`, `SunCalc` |
 
 ## Conventions

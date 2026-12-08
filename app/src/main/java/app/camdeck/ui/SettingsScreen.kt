@@ -107,6 +107,7 @@ private enum class Section(val title: String, val icon: String) {
     AI("AI & API keys", "\uD83E\uDD16"),
     WEATHER("Weather", "\u26C5"),
     MUSIC("Music", "\uD83C\uDFB5"),
+    PHOTOS("Photos", "\uD83D\uDDBC\uFE0F"),
     WIDGETS("Widgets", "\uD83E\uDDE9"),
     KIOSK("Always on", "\uD83D\uDD12"),
     UPDATES("Updates", "\u2B06\uFE0F"),
@@ -179,6 +180,7 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                     Section.AI -> AiSettingsSection(settings)
                     Section.WEATHER -> WeatherSection(activity, settings)
                     Section.MUSIC -> MusicSettings()
+                    Section.PHOTOS -> ImmichSettings()
                     Section.WIDGETS -> WidgetsSection(activity, settings)
                     Section.KIOSK -> KioskSection(activity, settings)
                     Section.UPDATES -> UpdatesSection(activity, settings)
@@ -1028,7 +1030,7 @@ private fun AboutSection() {
     SettingsCard {
         Hint("Video and music: libVLC (VideoLAN, LGPL-2.1) and Media3 ExoPlayer (Google, Apache-2.0), used as published libraries.")
         Hint("Weather: US National Weather Service, Google Weather API, or Open-Meteo.com (CC BY 4.0). Jewish calendar and zmanim: Hebcal.com (CC BY 4.0), Chabad.org zmanim, and Android ICU for Hebrew dates.")
-        Hint("No ads, no analytics. Network traffic: your camera streams, the weather source you chose, Hebcal, Chabad.org (zmanim), GitHub when checking for updates, and the AI service only when you scan an invitation or ask for a fact or vort. Music plays from the tablet only.")
+        Hint("No ads, no analytics. Network traffic: your camera streams, the weather source you chose, Hebcal, Chabad.org (zmanim), GitHub when checking for updates, and the AI service only when you scan an invitation or ask for a fact or vort. Music plays from the tablet or your own network shares, and photos come only from your own Immich server.")
     }
     Box(Modifier.fillMaxWidth())
 }

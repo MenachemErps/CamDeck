@@ -22,6 +22,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -146,6 +147,7 @@ object MusicPlayer {
     /** Safe to call often (every time a music screen is drawn); only the first call does anything. */
     fun init(context: Context) {
         if (appContext == null) appContext = context.applicationContext
+        MusicCache.init(context)
         if (!loopStarted) {
             loopStarted = true
             safely("start") { updateLock() }
@@ -232,14 +234,24 @@ object MusicPlayer {
         }
     }
 
-    /** Music on the tablet (when allowed) plus music on every saved network share. */
-    suspend fun loadLibrary(ctx: Context) {
+    /**
+     * Music on the tablet (when allowed) plus music on every saved network share. The list of
+     * network tracks is saved, so opening the player after a restart doesn't walk every folder on
+     * the share again: the shares are scanned on Refresh ([force]), when they change, or when the
+     * saved list is a day old.
+     */
+    suspend fun loadLibrary(ctx: Context, force: Boolean = false) {
         if (_loading.value) return
         _loading.value = true
         _libraryStatus.value = "Loading\u2026"
         try {
             val (local, err) = if (hasAudioPermission(ctx)) loadLocal(ctx) else emptyList<Track>() to null
-            val network = try { NetShares.scanAll() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            val network = (if (force) null else withContext(Dispatchers.IO) { loadIndex(ctx) }) ?: try {
+                NetShares.scanAll().also { found ->
+                    // Only a scan where every share answered is kept.
+                    if (NetShares.status.value.isBlank()) withContext(Dispatchers.IO) { saveIndex(ctx, found) }
+                }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 EventLog.log("Music", "Network scan failed: ${e.javaClass.simpleName}")
                 emptyList()
             }
@@ -263,15 +275,29 @@ object MusicPlayer {
     }
     private val noArt = HashSet<Long>()
 
-    /** Album art for a tablet track, or null (network tracks show the note icon). Cached; read off the main thread. */
+    private val _artVersion = MutableStateFlow(0)
+    /** Goes up when new album art was saved for network music, so the screens load it again. */
+    val artVersion: StateFlow<Int> = _artVersion
+
+    private fun artChanged() {
+        synchronized(noArt) { noArt.clear() }
+        _artVersion.value = _artVersion.value + 1
+    }
+
+    /**
+     * Album art, or null (the note icon shows). Tablet tracks: from Android's media library.
+     * Network tracks: art saved by [MusicCache] (from the file itself, or a cover.jpg / folder.jpg
+     * in its folder, looked up on the share once in the background). Cached; read off the main thread.
+     */
     suspend fun art(ctx: Context, t: Track, px: Int): Bitmap? {
-        if (t.isNetwork) return null
         val key = t.id * 2 + (if (px > 200) 1 else 0)
         artCache.get(key)?.let { return it }
         if (synchronized(noArt) { key in noArt }) return null
         val bmp = withContext(Dispatchers.IO) {
             try {
-                if (Build.VERSION.SDK_INT >= 29) {
+                if (t.isNetwork) {
+                    MusicCache.savedArt(t, if (px > 200) 640 else 200)
+                } else if (Build.VERSION.SDK_INT >= 29) {
                     ctx.contentResolver.loadThumbnail(t.uri, Size(px, px), null)
                 } else {
                     val u = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), t.albumId)
@@ -281,8 +307,66 @@ object MusicPlayer {
                 null
             }
         }
-        if (bmp != null) artCache.put(key, bmp) else synchronized(noArt) { if (noArt.size > 5000) noArt.clear(); noArt += key }
+        if (bmp != null) {
+            artCache.put(key, bmp)
+        } else {
+            synchronized(noArt) { if (noArt.size > 5000) noArt.clear(); noArt += key }
+            if (t.isNetwork) scope.launch(Dispatchers.IO) { if (MusicCache.lookUpFolderArt(t)) artChanged() }
+        }
         return bmp
+    }
+
+    // ------------------------------------------------------------ saved list of network tracks
+
+    private const val INDEX_MAX_AGE = 24 * 3600_000L
+
+    private fun sharesSig(): String =
+        NetShares.shares.value.sortedBy { it.id }.joinToString("|") { "${it.id}:${it.host}:${it.share}:${it.folder}" }
+
+    private fun indexFile(ctx: Context) = java.io.File(ctx.filesDir, "music_network_index.json")
+
+    private fun trackOf(j: JSONObject) = Track(
+        id = j.optLong("id"), title = j.optString("t").ifBlank { "Untitled" }, artist = j.optString("a"),
+        album = j.optString("al"), albumId = j.optLong("ai"), durationMs = j.optLong("d"),
+        remote = j.optString("r"), folder = j.optString("f"),
+    )
+
+    /** The saved network list, or null when there is none, the shares changed, or it is a day old. */
+    private fun loadIndex(ctx: Context): List<Track>? = try {
+        NetShares.load()
+        val f = indexFile(ctx)
+        if (!f.exists() || NetShares.shares.value.isEmpty()) null else {
+            val o = JSONObject(f.readText())
+            if (o.optString("sig") != sharesSig() || System.currentTimeMillis() - o.optLong("at") > INDEX_MAX_AGE) null
+            else {
+                val a = o.getJSONArray("t")
+                (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(::trackOf) }.also {
+                    EventLog.log("Music", "Network music list loaded from the tablet (${it.size} tracks); Refresh scans the shares again")
+                }
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun saveIndex(ctx: Context, list: List<Track>) {
+        try {
+            val a = JSONArray()
+            list.forEach { a.put(trackJson(it)) }
+            val f = indexFile(ctx)
+            val tmp = java.io.File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(JSONObject().put("sig", sharesSig()).put("at", System.currentTimeMillis()).put("t", a).toString())
+            if (!tmp.renameTo(f)) tmp.delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Downloads the next network track ahead while this one plays (see [MusicCache]). */
+    private fun prefetchNext() {
+        try {
+            MusicCache.prefetch(upNext(1).firstOrNull()?.second)
+        } catch (_: Exception) {
+        }
     }
 
     // ------------------------------------------------------------ playback
@@ -308,6 +392,9 @@ object MusicPlayer {
             .setMediaSourceFactory(DefaultMediaSourceFactory(MusicDataSourceFactory(ctx)))
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
+            // Network music: fill up to 4 minutes ahead in one go, then leave the network alone
+            // until less than 30 s are left (before: a steady trickle for the whole track).
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 240_000, 1_500, 3_000).build())
             .build()
         p.addListener(object : Player.Listener {
             // Second line of defence: anything that tries to start during the lock (a tap that
@@ -335,6 +422,14 @@ object MusicPlayer {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = safely("transition") {
                 publish()
                 saveResume()
+                prefetchNext()
+            }
+
+            // The picture inside a network track, read by the player as it plays: saved as its album art.
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = safely("metadata") {
+                val t = queue.getOrNull(p.currentMediaItemIndex) ?: return@safely
+                val bytes = mediaMetadata.artworkData ?: return@safely
+                if (t.isNetwork) scope.launch(Dispatchers.IO) { if (MusicCache.artFromPlayer(t, bytes)) artChanged() }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) = safely("state") { publish() }
@@ -408,6 +503,7 @@ object MusicPlayer {
             note("")
             publish()
             saveResume()
+            prefetchNext()
             true
         } catch (e: Exception) {
             EventLog.log("Music", "Couldn't start playback: ${e.javaClass.simpleName}: ${e.message}")
