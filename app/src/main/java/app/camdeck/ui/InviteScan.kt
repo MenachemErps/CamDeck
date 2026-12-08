@@ -76,6 +76,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import app.camdeck.AppState
+import app.camdeck.data.AiKeys
+import app.camdeck.data.AiUsage
 import app.camdeck.data.AppSettings
 import app.camdeck.data.Prefs
 import app.camdeck.data.VisionProvider
@@ -303,8 +305,11 @@ fun InviteScanDialog(day: LocalDate?, startWithCamera: Boolean = false, onDismis
     val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
     val settings = Prefs.current
-    val hasKey = settings.visionKey.isNotBlank()
-    var stage by remember { mutableStateOf<ScanStage>(if (startWithCamera && hasKey) ScanStage.Camera else ScanStage.Pick) }
+    // Main key or any backup. Before, a scan was only possible with a main key.
+    val hasKey = AiKeys.hasAny(settings)
+    // Checked when the dialog opens; the scan checks again before anything is sent.
+    val limitMsg = remember { AiUsage.blockedReason() }
+    var stage by remember { mutableStateOf<ScanStage>(if (startWithCamera && hasKey && limitMsg == null) ScanStage.Camera else ScanStage.Pick) }
 
     fun hasCameraPermission() =
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -442,9 +447,11 @@ fun InviteScanDialog(day: LocalDate?, startWithCamera: Boolean = false, onDismis
                 else -> {
                     if (!hasKey) {
                         Text(
-                            "Add an API key first: Settings \u2192 Calendar & events \u2192 Invitation scanner.",
+                            "Add an API key first: Settings \u2192 AI & API keys.",
                             color = Palette.Warn, fontSize = 15.sp
                         )
+                    } else if (limitMsg != null) {
+                        Text(limitMsg, color = Palette.Warn, fontSize = 15.sp)
                     } else {
                         Text(
                             "Hebrew, English or both. You'll check everything before it's saved.",
@@ -452,8 +459,8 @@ fun InviteScanDialog(day: LocalDate?, startWithCamera: Boolean = false, onDismis
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(enabled = hasKey, onClick = { openCamera() }) { Text("\uD83D\uDCF7  Take photo") }
-                        OutlinedButton(enabled = hasKey, onClick = {
+                        Button(enabled = hasKey && limitMsg == null, onClick = { openCamera() }) { Text("\uD83D\uDCF7  Take photo") }
+                        OutlinedButton(enabled = hasKey && limitMsg == null, onClick = {
                             leaveApp()
                             try {
                                 pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -475,13 +482,12 @@ fun InviteScanDialog(day: LocalDate?, startWithCamera: Boolean = false, onDismis
 
 // ------------------------------------------------------------------ settings
 
-/** Settings -> Calendar & events: which vision service reads invitations, and its key. */
+/** Settings -> AI & API keys: the main AI service, its model and its key. */
 @Composable
 fun InviteScannerSettings(s: AppSettings) {
     val scope = rememberCoroutineScope()
     var keyDraft by remember { mutableStateOf("") }
     var modelDraft by remember(s.visionModel, s.visionProvider) { mutableStateOf(s.visionModel) }
-    var scanning by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var models by remember(s.visionProvider, s.visionKey) { mutableStateOf<List<InviteScanner.ModelInfo>?>(null) }
@@ -505,7 +511,7 @@ fun InviteScannerSettings(s: AppSettings) {
     // Load the list by itself (OpenRouter's list is public, so it loads even before a key is set).
     LaunchedEffect(s.visionProvider, s.visionKey) { if (canList) load() }
 
-    SectionHeader("Invitation scanner", "Photograph a wedding, bar mitzvah or any invitation; CamDeck fills in the event and you check it before saving.")
+    SectionHeader("Main AI service", "Used first for invitation scans, the fact of the day and the Friday vort. If it fails, the backup keys below are tried in order.")
     SettingsCard {
         ChoiceRow("Service", VisionProvider.entries.map { it to it.label }, s.visionProvider) { v ->
             if (v != s.visionProvider) Prefs.update { it.copy(visionProvider = v, visionModel = "", visionKey = "") }
@@ -605,7 +611,19 @@ fun InviteScannerSettings(s: AppSettings) {
             Spacer(Modifier.width(10.dp))
             Button(onClick = { Prefs.update { it.copy(visionModel = modelDraft) } }, enabled = modelDraft != s.visionModel) { Text("Save") }
         }
-        ThinDivider()
+        Hint("The key is never shown again, never written to the log, and left out of backups and settings exports.")
+    }
+}
+
+/** Settings -> Calendar & events: invitation scanner options and a button to scan one. */
+@Composable
+fun InviteScannerOptions(s: AppSettings) {
+    var scanning by remember { mutableStateOf(false) }
+    SectionHeader(
+        "Invitation scanner",
+        "Photograph a wedding, bar mitzvah or any invitation; CamDeck fills in the event and you check it before saving. The AI service, backup keys and scan limits are in Settings \u2192 AI & API keys."
+    )
+    SettingsCard {
         SwitchRow(
             "Titles: last name first",
             "\u05D7\u05EA\u05D5\u05E0\u05D4: \u05DB\u05D4\u05DF \u05DE\u05E9\u05D4 & \u05DC\u05D5\u05D9 \u05E9\u05E8\u05D4 / Wedding: Cohen Moshe & Levi Sarah. Off: the title as the scanner wrote it.",
@@ -615,12 +633,11 @@ fun InviteScannerSettings(s: AppSettings) {
             Prefs.update { it.copy(calScanIcon = v) }
         }
         Hint(
-            "Privacy: the photo goes only to the service picked above, once per scan. The photo and the event stay in " +
-                "CamDeck's private storage on this tablet (plus the tablet-calendar backup of the event text). " +
-                "The key is never shown again, never written to the log, and left out of settings exports. " +
+            "Privacy: the photo goes only to the AI service that reads it (the main one, or a backup if the main one fails), once per scan. " +
+                "The photo and the event stay in CamDeck's private storage on this tablet (plus the tablet-calendar backup of the event text). " +
                 "Every scan step is written to Settings \u2192 Diagnostics."
         )
-        Button(onClick = { scanning = true }, enabled = s.visionKey.isNotBlank(), modifier = Modifier.padding(top = 4.dp)) {
+        Button(onClick = { scanning = true }, enabled = AiKeys.hasAny(s), modifier = Modifier.padding(top = 4.dp)) {
             Text("\uD83D\uDCF7  Scan an invitation")
         }
     }

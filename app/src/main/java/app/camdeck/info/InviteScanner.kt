@@ -7,6 +7,8 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.util.Base64
 import androidx.exifinterface.media.ExifInterface
+import app.camdeck.data.AiKeys
+import app.camdeck.data.AiUsage
 import app.camdeck.data.AppSettings
 import app.camdeck.data.CustomEvent
 import app.camdeck.data.HebChange
@@ -38,6 +40,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import javax.net.ssl.SSLException
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 
 /**
@@ -77,12 +80,16 @@ object InviteScanner {
     /** Steps of the most recent scan (or model check), shown when a scan fails. */
     val lastLog: StateFlow<List<String>> = _lastLog
     private var started = 0L
-    private var secret = ""
+    @Volatile private var secrets: List<String> = emptyList()
 
-    private fun scrub(text: String, key: String = secret): String = if (key.length >= 6) text.replace(key, "***") else text
+    /**
+     * Removes every key in use (main and backups) from [text]. Before, only the key of the current
+     * request was removed, so an error quoting another key could have reached the log.
+     */
+    private fun scrub(text: String): String = secrets.fold(text) { acc, k -> if (k.length >= 6) acc.replace(k, "***") else acc }
 
-    private fun begin(key: String) {
-        secret = key
+    private fun begin(keys: List<String>) {
+        secrets = keys.map { it.trim() }.filter { it.length >= 6 }.distinct()
         started = System.currentTimeMillis()
         _lastLog.value = emptyList()
     }
@@ -94,7 +101,8 @@ object InviteScanner {
         EventLog.log("Invite", clean)
     }
 
-    private fun modelOf(s: AppSettings) = s.visionModel.trim().ifBlank { s.visionProvider.defaultModel }
+    // A Gemini model name copied as "models/gemini-..." used to become ".../models/models/..." (404).
+    private fun modelOf(s: AppSettings) = s.visionModel.trim().removePrefix("models/").ifBlank { s.visionProvider.defaultModel }
 
     /**
      * Turns a network or server error into a plain explanation. A wrong model name used to show up
@@ -128,44 +136,91 @@ object InviteScanner {
 
     // ------------------------------------------------------------ entry point
 
+    /**
+     * Reads one invitation. The photo is prepared once, then sent to the main AI service and, if
+     * that fails, to each backup key in order (Settings -> AI & API keys) until one answers.
+     *
+     * The scan is taken from the daily / monthly limit before anything is sent and given back when
+     * no service answered. Cancelling (leaving the screen) now stops the scan instead of being
+     * reported as an error, and the stored photo is removed.
+     */
     suspend fun scan(context: Context, uri: Uri, s: AppSettings, defaultDay: LocalDate?): ScanResult {
-        val key = s.visionKey.trim()
-        begin(key)
-        if (key.isEmpty()) throw ScanException("No API key set. Add one in Settings \u2192 Calendar & events \u2192 Invitation scanner.")
-        step("Scan started: ${s.visionProvider.label}, model ${modelOf(s)}")
-        withContext(Dispatchers.IO) { cleanupOrphans(context) }
-        val id = UUID.randomUUID().toString()
-        val (stored, sendBytes) = try {
-            withContext(Dispatchers.IO) { prepareImage(context, uri, id) }
-        } catch (e: Exception) {
-            step("Photo couldn't be prepared: ${e.message ?: e.javaClass.simpleName}")
-            throw if (e is ScanException) e else ScanException("The photo couldn't be read: ${e.message ?: e.javaClass.simpleName}")
+        val routes = AiKeys.routes(s)
+        begin(AiKeys.secrets(s))
+        if (routes.isEmpty()) throw ScanException("No API key set. Add one in Settings \u2192 AI & API keys.")
+        AiUsage.reserve()?.let { why ->
+            step("Not sent: $why")
+            throw ScanException(why)
         }
-        step("Photo ready: ${sendBytes.size / 1024} KB sent, copy kept as ${stored.name}")
+        var answered = false
         try {
-            val text = try {
-                callModel(s, key, sendBytes)
+            step("Scan started. Order: " + routes.joinToString(" \u2192 ") { it.toString() })
+            withContext(Dispatchers.IO) { cleanupOrphans(context) }
+            val id = UUID.randomUUID().toString()
+            val (stored, sendBytes) = try {
+                withContext(Dispatchers.IO) { prepareImage(context, uri, id) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (e is HttpException && e.body.isNotBlank()) step("Server reply: ${e.body.replace(Regex("\\s+"), " ").take(400)}")
-                val msg = friendly(e, s)
+                step("Photo couldn't be prepared: ${e.message ?: e.javaClass.simpleName}")
+                throw if (e is ScanException) e else ScanException("The photo couldn't be read: ${e.message ?: e.javaClass.simpleName}")
+            }
+            step("Photo ready: ${sendBytes.size / 1024} KB sent, copy kept as ${stored.name}")
+            try {
+                val failures = mutableListOf<String>()
+                for ((i, r) in routes.withIndex()) {
+                    val isLast = i == routes.lastIndex
+                    val resting = AiKeys.restingFor(r)
+                    if (resting != null && !isLast) {
+                        step("Skipping ${r.name} ($resting)")
+                        failures += "${r.name}: skipped ($resting)"
+                        continue
+                    }
+                    val rs = r.applyTo(s)
+                    step("Trying $r")
+                    val text = try {
+                        // With backups left, a busy or failing service is skipped at once instead of retried.
+                        callModel(rs, r.key, sendBytes, retrySame = isLast)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (e is HttpException && e.body.isNotBlank()) step("Server reply: ${e.body.replace(Regex("\\s+"), " ").take(400)}")
+                        val msg = friendly(e, rs)
+                        step("${r.name} failed: $msg")
+                        AiKeys.markFailed(r, e)
+                        failures += "${r.name} (${r.provider.label}): $msg"
+                        continue
+                    }
+                    answered = true
+                    step("Answer received from ${r.name}: ${text.length} characters")
+                    val json = extractJson(text)
+                    if (json == null) {
+                        step("Answer wasn't JSON. Start of answer: ${text.replace(Regex("\\s+"), " ").take(300)}")
+                        failures += "${r.name} (${r.provider.label}): the answer couldn't be read"
+                        continue
+                    }
+                    AiKeys.markOk(r)
+                    val result = resolve(json, s, defaultDay, id, stored)
+                    step("Done via ${r.name}: \u201C${result.draft.title}\u201D on ${result.draft.date}, ${result.review.size} item(s) to check")
+                    return result
+                }
+                throw ScanException(
+                    if (routes.size == 1) scrub(failures.firstOrNull()?.substringAfter(": ") ?: "The scan failed.")
+                    else scrub("No AI service could read it:\n" + failures.joinToString("\n") { "\u2022 $it" }) +
+                        "\nTry again, or enter the event by hand."
+                )
+            } catch (e: CancellationException) {
+                stored.delete()
+                throw e
+            } catch (e: Exception) {
+                stored.delete()
+                if (e is ScanException) throw e
+                val msg = scrub(e.message ?: e.javaClass.simpleName)
                 step("Failed: $msg")
-                throw ScanException(scrub(msg, key))
+                throw ScanException(msg)
             }
-            step("Answer received: ${text.length} characters")
-            val json = extractJson(text)
-            if (json == null) {
-                step("Answer wasn't JSON. Start of answer: ${text.replace(Regex("\\s+"), " ").take(300)}")
-                throw ScanException("The scanner's answer couldn't be read. Try again, or enter the event by hand.")
-            }
-            val result = resolve(json, s, defaultDay, id, stored)
-            step("Done: \u201C${result.draft.title}\u201D on ${result.draft.date}, ${result.review.size} item(s) to check")
-            return result
-        } catch (e: Exception) {
-            stored.delete()
-            if (e is ScanException) throw e
-            val msg = scrub(e.message ?: e.javaClass.simpleName, key)
-            step("Failed: $msg")
-            throw ScanException(msg)
+        } finally {
+            if (!answered) AiUsage.refund()
         }
     }
 
@@ -177,7 +232,7 @@ object InviteScanner {
      */
     suspend fun listModels(s: AppSettings): List<ModelInfo> {
         val key = s.visionKey.trim()
-        begin(key)
+        begin(AiKeys.secrets(s))
         if (key.isEmpty() && s.visionProvider != VisionProvider.OPENROUTER) throw ScanException("No API key set.")
         step("Listing models from ${s.visionProvider.label}")
         return try {
@@ -194,7 +249,7 @@ object InviteScanner {
                     val a = o.optJSONArray("data") ?: JSONArray()
                     (0 until a.length()).map { a.getJSONObject(it).optString("id") }
                         .filter { it.startsWith("gpt-4") || it.startsWith("gpt-5") || it.startsWith("o") || it.contains("vision") }
-                        .filter { !it.contains("audio") && !it.contains("realtime") && !it.contains("transcribe") && !it.contains("tts") && !it.contains("search") }
+                        .filter { !it.contains("audio") && !it.contains("realtime") && !it.contains("transcribe") && !it.contains("tts") && !it.contains("search") && !it.contains("moderation") }
                 }
                 VisionProvider.GEMINI -> {
                     val out = mutableListOf<String>()
@@ -234,7 +289,7 @@ object InviteScanner {
             if (e is HttpException && e.body.isNotBlank()) step("Server reply: ${e.body.replace(Regex("\\s+"), " ").take(400)}")
             val msg = friendly(e, s)
             step("Failed: $msg")
-            throw ScanException(scrub(msg, key))
+            throw ScanException(scrub(msg))
         }
     }
 
@@ -425,7 +480,7 @@ legible: boolean (false if most of the card can't be read)
     }
 
     /** One request, retried once after a short wait when the server is busy (429/5xx) or the connection dropped. */
-    private suspend fun callModel(s: AppSettings, key: String, jpeg: ByteArray): String {
+    private suspend fun callModel(s: AppSettings, key: String, jpeg: ByteArray, retrySame: Boolean): String {
         var attempt = 1
         while (true) {
             val t0 = System.currentTimeMillis()
@@ -440,7 +495,7 @@ legible: boolean (false if most of the card can't be read)
                 step("Attempt $attempt failed after $secs s: $what")
                 val retryable = (e is HttpException && (e.code == 429 || e.code >= 500)) ||
                     (e is java.io.IOException && e !is HttpException && e !is SocketTimeoutException && e !is UnknownHostException)
-                if (attempt >= 2 || !retryable) throw e
+                if (attempt >= 2 || !retryable || !retrySame) throw e
                 attempt++
                 delay(4_000)
             }
