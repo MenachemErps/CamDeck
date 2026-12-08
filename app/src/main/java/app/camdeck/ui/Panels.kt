@@ -276,13 +276,13 @@ private fun eventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean): String 
 /**
  * Clock bar above or below the camera, two lines tall, left to right:
  *
- *   ⚙ | 11:42 am            | כ״ח כסלו תשפ״ז              | your events in red | zmanim | weather | Update
- *       Tuesday, December 8  | 💡 📜 Vort · Parshas …      | (up to 3)          |
+ *   ⚙ | 11:42 am            | כ״ח כסלו תשפ״ז                 | your events in red | zmanim | weather | Update
+ *       Tuesday, Dec 8       | 💡 📜 · חנוכה · פרשת וישב      | (up to 3)          |
  *
- * The settings gear is on the left so nothing can push it off the screen. The Hebrew-date and
- * event columns are capped to a share of the width and shorten with …; the zmanim take what's
- * left (and wrap onto a second line inside their space). Before, everything was on one line with
- * the gear last, so with events showing the right end was cut off and the gear disappeared.
+ * The settings gear is on the left so nothing can push it off the screen.
+ * Width: when events or zmanim are also in the bar, the Hebrew-date column is capped at about a
+ * third of the bar and shortens with …; when it is alone it uses all the free width, so the
+ * parsha and holiday are shown in full instead of being cut off next to empty space.
  */
 @Composable
 fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit) {
@@ -307,10 +307,11 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
         TorahBitDialog(k, d, rolled) { torah = null }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val narrow = maxWidth < 760.dp
-        val hebMax = maxWidth * (if (narrow) 0.26f else 0.28f)
-        val eventsMax = maxWidth * (if (narrow) 0.22f else 0.28f)
         val hasZmanim = s.zFields.any { it.spot == ZSpot.CLOCK }
+        val crowded = events.isNotEmpty() || hasZmanim
+        val hebMax = maxWidth * 0.32f
+        val eventsMax = maxWidth * (if (hasZmanim) 0.26f else 0.40f)
+        val datePattern = if (maxWidth < 520.dp) "EEE, MMM d" else "EEEE, MMM d"
         Row(
             Modifier
                 .fillMaxWidth()
@@ -326,27 +327,29 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         SimpleDateFormat(timePattern(s), Locale.getDefault()).format(date),
-                        color = Palette.Text, fontSize = 40.sp, lineHeight = 42.sp, fontWeight = FontWeight.Light, maxLines = 1
+                        color = Palette.Text, fontSize = 40.sp, lineHeight = 42.sp, fontWeight = FontWeight.Light,
+                        maxLines = 1, softWrap = false
                     )
                     if (!s.use24h) {
                         Text(
                             SimpleDateFormat("a", Locale.US).format(date).lowercase(),
-                            color = Palette.TextDim, fontSize = 14.sp, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                            color = Palette.TextDim, fontSize = 14.sp, maxLines = 1, softWrap = false,
+                            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
                         )
                     }
                 }
                 Text(
-                    SimpleDateFormat(if (narrow) "EEE, MMM d" else "EEEE, MMMM d", Locale.getDefault()).format(date),
-                    color = Palette.TextDim, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1
+                    SimpleDateFormat(datePattern, Locale.getDefault()).format(date),
+                    color = Palette.TextDim, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1, softWrap = false
                 )
             }
 
-            // Hebrew date, with the fact / vort buttons and the parsha / holiday under it.
+            // Hebrew date, with the fact / vort buttons and the holiday / parsha under it.
             if (s.showHebrewDate) {
                 VBar()
-                Column(Modifier.widthIn(max = hebMax)) {
+                Column(if (crowded) Modifier.widthIn(max = hebMax) else Modifier.weight(1f)) {
                     Text(
-                        hebDate, color = Palette.Accent, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
+                        hebDate, color = Palette.Accent, fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
@@ -354,10 +357,10 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
                         if (isVortDay(today)) TorahChip("\uD83D\uDCDC Vort", { torah = TorahBits.Kind.VORT }, Modifier.padding(start = 4.dp))
                         if (s.clockShowParsha && extras.isNotEmpty()) {
                             Text(
-                                Bidi.join(extras, " \u00B7 ", rtl = s.hebrewDateHebrew),
-                                color = Palette.TextDim, fontSize = 14.sp, lineHeight = 18.sp,
+                                Bidi.join(extras, "  \u00B7  ", rtl = s.hebrewDateHebrew),
+                                color = Palette.TextDim, fontSize = 15.sp, lineHeight = 18.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 8.dp).weight(1f, fill = false)
+                                modifier = Modifier.padding(start = 10.dp).weight(1f, fill = false)
                             )
                         }
                     }
@@ -367,7 +370,10 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
             // Your events in red: up to three lines, the rest counted.
             if (events.isNotEmpty()) {
                 VBar()
-                Column(Modifier.widthIn(max = eventsMax), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(
+                    if (hasZmanim) Modifier.widthIn(max = eventsMax) else Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
                     val shown = events.take(3)
                     shown.forEachIndexed { i, (day, ev) ->
                         val more = if (i == shown.lastIndex && events.size > 3) "  +${events.size - 3}" else ""
@@ -383,20 +389,20 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
             if (hasZmanim) {
                 VBar()
                 ZmanimClockItems(s, Modifier.weight(1f))
-            } else {
+            } else if (!s.showHebrewDate && events.isEmpty()) {
                 Spacer(Modifier.weight(1f))
             }
             val w = weather
             if (s.weatherPlacement == Placement.OFF && w != null) {
                 Text(
                     "${WeatherRepository.describe(w.code, w.isDay).first} ${w.temp.roundToInt()}\u00B0",
-                    color = Palette.Text, fontSize = 20.sp, modifier = Modifier.padding(start = 8.dp)
+                    color = Palette.Text, fontSize = 20.sp, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 8.dp)
                 )
             }
             if (updateReady) {
                 Text(
                     "Update",
-                    color = Palette.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    color = Palette.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                     modifier = Modifier
                         .padding(start = 8.dp)
                         .clip(RoundedCornerShape(50))
@@ -542,6 +548,10 @@ private fun ageText(min: Int): String = when {
 internal fun hm(t: LocalDateTime, use24h: Boolean): String =
     t.format(DateTimeFormatter.ofPattern(if (use24h) "HH:mm" else "h:mm a", Locale.US)).lowercase()
 
+/**
+ * Icon, temperature, condition and high/low on the left; feels-like, rain and sunset in a column
+ * on the right. Before, "Feels" shared the high/low line and was cut off on narrower cards.
+ */
 @Composable
 private fun WeatherHeader(s: AppSettings, w: Weather) {
     val (icon, desc) = WeatherRepository.describe(w.code, w.isDay)
@@ -551,20 +561,22 @@ private fun WeatherHeader(s: AppSettings, w: Weather) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(icon, fontSize = 30.sp)
         Spacer(Modifier.width(6.dp))
-        Text("${w.temp.roundToInt()}\u00B0", color = OnSky, fontSize = 36.sp, fontWeight = FontWeight.Light, lineHeight = 38.sp)
+        Text("${w.temp.roundToInt()}\u00B0", color = OnSky, fontSize = 36.sp, fontWeight = FontWeight.Light, lineHeight = 38.sp, maxLines = 1, softWrap = false)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(desc, color = OnSky, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val hl = if (today != null) "H ${today.max.roundToInt()}\u00B0  L ${today.min.roundToInt()}\u00B0  \u00B7  " else ""
-            Text(hl + "Feels ${w.feelsLike.roundToInt()}\u00B0", color = OnSkyDim, fontSize = 12.sp, maxLines = 1)
+            if (today != null) {
+                Text("H ${today.max.roundToInt()}\u00B0  L ${today.min.roundToInt()}\u00B0", color = OnSkyDim, fontSize = 12.sp, maxLines = 1, softWrap = false)
+            }
         }
         Column(horizontalAlignment = Alignment.End) {
+            Text("Feels ${w.feelsLike.roundToInt()}\u00B0", color = OnSkyDim, fontSize = 12.sp, maxLines = 1, softWrap = false)
             if (WeatherRepository.rainWorthShowing(rainPct, rainAmt, w.fahrenheit)) {
-                Text("Rain $rainPct%", color = RainBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("Rain $rainPct%", color = RainBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
             }
             w.sunset?.let { ss ->
                 if (ss.toLocalDate() == LocalDate.now()) {
-                    Text("Sunset ${hm(ss, s.use24h)}", color = OnSkyDim, fontSize = 12.sp)
+                    Text("Sunset ${hm(ss, s.use24h)}", color = OnSkyDim, fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -774,6 +786,11 @@ internal fun NavText(label: String, onClick: () -> Unit) {
     }
 }
 
+/**
+ * One day: the regular day number on the left, the Hebrew day on the right. The day number is
+ * measured first and never wraps; the Hebrew day gets what's left. Before, a two-digit day next to
+ * a two-letter Hebrew day ("21" / "י״א") broke onto two lines on narrow cells.
+ */
 @Composable
 private fun DayCell(
     cell: MonthCell?,
@@ -802,15 +819,15 @@ private fun DayCell(
                     .fillMaxSize()
                     .clip(RoundedCornerShape(8.dp))
                     .background(bg)
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .padding(horizontal = 3.dp, vertical = 2.dp)
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
                         "${cell.date.dayOfMonth}",
                         color = if (isToday) Palette.Accent else Palette.Text,
-                        fontSize = 13.sp,
+                        fontSize = 13.sp, lineHeight = 15.sp,
                         fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
-                        modifier = Modifier.weight(1f)
+                        maxLines = 1, softWrap = false
                     )
                     Text(
                         when {
@@ -820,7 +837,9 @@ private fun DayCell(
                             else -> "${cell.hDay}"
                         },
                         color = if (cell.hDay == 1) Palette.Accent2 else Palette.TextDim,
-                        fontSize = 10.sp, maxLines = 1
+                        fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.padding(start = 2.dp).weight(1f, fill = false)
                     )
                 }
                 Spacer(Modifier.weight(1f))
