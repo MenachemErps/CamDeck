@@ -1,0 +1,339 @@
+package app.camdeck.music
+
+import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import app.camdeck.data.Prefs
+import app.camdeck.util.EventLog
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.mssmb2.SMB2Dialect
+import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.SmbConfig
+import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.connection.Connection
+import com.hierynomus.smbj.session.Session
+import com.hierynomus.smbj.share.DiskShare
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.security.KeyStore
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlin.math.abs
+
+/** A shared folder on a PC or NAS (Windows, Samba, Synology, QNAP…). */
+data class NetShare(
+    val id: String = UUID.randomUUID().toString().replace("-", "").take(12),
+    val name: String = "",
+    val host: String = "",
+    val share: String = "",
+    val folder: String = "",
+    val user: String = "",
+    val domain: String = "",
+    /** Only SMB 3 with encryption. Off: SMB 2.0.2–3.1.1, still signed. */
+    val encrypt: Boolean = true,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("name", name).put("host", host).put("share", share)
+        .put("folder", folder).put("user", user).put("domain", domain).put("encrypt", encrypt)
+
+    val label: String get() = name.ifBlank { share.ifBlank { host } }
+    val display: String get() = "\\\\$host\\$share" + if (folder.isNotBlank()) "\\" + folder.replace('/', '\\') else ""
+
+    companion object {
+        fun fromJson(o: JSONObject) = NetShare(
+            id = o.optString("id").ifBlank { UUID.randomUUID().toString().replace("-", "").take(12) },
+            name = o.optString("name"), host = o.optString("host"), share = o.optString("share"),
+            folder = o.optString("folder"), user = o.optString("user"), domain = o.optString("domain"),
+            encrypt = o.optBoolean("encrypt", true),
+        )
+
+        /** Accepts "nas", "192.168.1.5", "\\\\nas", "smb://nas" and drops anything after the host. */
+        fun cleanHost(s: String): String =
+            s.trim().removePrefix("smb://").trim('\\', '/').substringBefore('\\').substringBefore('/')
+
+        fun cleanPath(s: String): String = s.trim().replace('/', '\\').trim('\\')
+    }
+}
+
+/**
+ * Network music over SMB, built on smbj (github.com/hierynomus/smbj, Apache-2.0), the SMB2/SMB3
+ * library used by open-source Android clients such as Material Files and SambaLite. The security
+ * choices follow SambaLite's published design:
+ *  - SMB1 is never used (old and insecure); only SMB 2.0.2 to 3.1.1;
+ *  - every message is signed, so nobody on the network can alter what is sent;
+ *  - with "Require encryption" (on by default) only SMB 3 is allowed and all traffic is encrypted;
+ *    if the server can't do that, the connection fails instead of falling back silently;
+ *  - passwords are encrypted with a key kept in the Android Keystore (it never leaves the tablet's
+ *    secure hardware), never logged, never in backups or exports, and wiped from memory after use;
+ *  - CamDeck only opens files for reading: it never writes, renames or deletes anything on the share;
+ *  - a login is required (guest access can't be signed, so it isn't offered).
+ */
+object NetShares {
+    private const val KEY_ALIAS = "camdeck_smb"
+    private const val MAX_FILES = 5000
+    private const val MAX_DEPTH = 8
+    val AUDIO = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "mka")
+
+    private val _shares = MutableStateFlow<List<NetShare>>(emptyList())
+    val shares: StateFlow<List<NetShare>> = _shares
+    private val _status = MutableStateFlow("")
+    val status: StateFlow<String> = _status
+    @Volatile private var loaded = false
+
+    // ------------------------------------------------------------ saved list
+
+    @Synchronized
+    fun load() {
+        if (loaded || !Prefs.ready) return
+        loaded = true
+        val raw = Prefs.getCache("smb_shares") ?: return
+        _shares.value = try {
+            val a = JSONArray(raw)
+            (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(NetShare::fromJson) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun persist(list: List<NetShare>) {
+        _shares.value = list
+        Prefs.putCache("smb_shares", JSONArray().apply { list.forEach { put(it.toJson()) } }.toString())
+    }
+
+    /** [password] null or empty keeps the saved one. */
+    @Synchronized
+    fun save(s: NetShare, password: CharArray?) {
+        load()
+        val clean = s.copy(host = NetShare.cleanHost(s.host), share = NetShare.cleanPath(s.share), folder = NetShare.cleanPath(s.folder), user = s.user.trim(), domain = s.domain.trim())
+        if (password != null && password.isNotEmpty()) {
+            Prefs.putCache("smbpw_${clean.id}", encrypt(password))
+            password.fill('\u0000')
+        }
+        val list = _shares.value.filter { it.id != clean.id } + clean
+        persist(list)
+        invalidate(clean.id)
+        EventLog.log("Music", "Saved network share ${clean.label}")
+    }
+
+    @Synchronized
+    fun remove(id: String) {
+        load()
+        persist(_shares.value.filter { it.id != id })
+        Prefs.removeCache("smbpw_$id")
+        invalidate(id)
+    }
+
+    fun hasPassword(id: String): Boolean = Prefs.getCache("smbpw_$id") != null
+
+    // ------------------------------------------------------------ password encryption (Android Keystore)
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        g.init(
+            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return g.generateKey()
+    }
+
+    private fun encrypt(pw: CharArray): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, key())
+        val bytes = String(pw).toByteArray(Charsets.UTF_8)
+        val ct = c.doFinal(bytes)
+        bytes.fill(0)
+        return Base64.encodeToString(c.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
+    }
+
+    /** The saved password, or null when there is none or it can't be decrypted (then it must be typed again). */
+    private fun password(id: String): CharArray? {
+        val s = Prefs.getCache("smbpw_$id") ?: return null
+        return try {
+            val (iv, ct) = s.split(":", limit = 2).let { Base64.decode(it[0], Base64.NO_WRAP) to Base64.decode(it[1], Base64.NO_WRAP) }
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+            val bytes = c.doFinal(ct)
+            val chars = String(bytes, Charsets.UTF_8).toCharArray()
+            bytes.fill(0)
+            chars
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // ------------------------------------------------------------ connections
+
+    private fun config(encrypt: Boolean): SmbConfig {
+        val dialects = if (encrypt) arrayOf(SMB2Dialect.SMB_3_1_1, SMB2Dialect.SMB_3_0_2, SMB2Dialect.SMB_3_0)
+        else arrayOf(SMB2Dialect.SMB_3_1_1, SMB2Dialect.SMB_3_0_2, SMB2Dialect.SMB_3_0, SMB2Dialect.SMB_2_1, SMB2Dialect.SMB_2_0_2)
+        return SmbConfig.builder()
+            .withDialects(*dialects)
+            .withSigningRequired(true)
+            .withEncryptData(encrypt)
+            .withTimeout(20, TimeUnit.SECONDS)
+            .withSoTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val encClient by lazy { SMBClient(config(true)) }
+    private val plainClient by lazy { SMBClient(config(false)) }
+    private fun client(encrypt: Boolean) = if (encrypt) encClient else plainClient
+
+    private class Open(val conn: Connection, val session: Session, val disk: DiskShare)
+    private val opens = HashMap<String, Open>()
+
+    private fun connectTo(s: NetShare, pw: CharArray): Open {
+        if (s.host.isBlank() || s.share.isBlank()) throw IOException("Server and share name are both needed.")
+        if (s.user.isBlank()) throw IOException("A username is needed (guest access isn't allowed).")
+        val conn = client(s.encrypt).connect(s.host)
+        try {
+            val session = conn.authenticate(AuthenticationContext(s.user, pw, s.domain.ifBlank { null }))
+            val disk = session.connectShare(s.share) as? DiskShare ?: throw IOException("\"${s.share}\" isn't a shared folder.")
+            return Open(conn, session, disk)
+        } catch (e: Exception) {
+            try { conn.close() } catch (_: Exception) {}
+            throw e
+        }
+    }
+
+    /** An open, connected share; reconnects when the old connection dropped. */
+    @Synchronized
+    fun disk(id: String): DiskShare {
+        load()
+        opens[id]?.let { o ->
+            if (o.conn.isConnected && o.disk.isConnected) return o.disk
+            closeQuiet(o)
+            opens.remove(id)
+        }
+        val s = _shares.value.firstOrNull { it.id == id } ?: throw IOException("That network share was removed.")
+        val pw = password(id) ?: throw IOException("No password saved for ${s.label}. Open Settings \u2192 Music and enter it again.")
+        try {
+            val o = connectTo(s, pw)
+            opens[id] = o
+            return o.disk
+        } catch (e: Exception) {
+            throw IOException(friendly(e), e)
+        } finally {
+            pw.fill('\u0000')
+        }
+    }
+
+    @Synchronized
+    fun invalidate(id: String) {
+        opens.remove(id)?.let { closeQuiet(it) }
+    }
+
+    private fun closeQuiet(o: Open) {
+        try { o.disk.close() } catch (_: Exception) {}
+        try { o.session.close() } catch (_: Exception) {}
+        try { o.conn.close() } catch (_: Exception) {}
+    }
+
+    private fun friendly(e: Throwable): String {
+        val m = generateSequence(e) { it.cause }.mapNotNull { it.message }.joinToString(" ").lowercase()
+        return when {
+            "logon_failure" in m || "logon failure" in m -> "Wrong username or password."
+            "bad_network_name" in m -> "The server has no share with that name."
+            "access_denied" in m -> "This account isn't allowed to open that share."
+            "dialect" in m || "negotiat" in m -> "The server doesn't support SMB 3 encryption. Turn off \"Require encryption\" only if the server is old and on your own network."
+            "encrypt" in m -> "The server didn't agree to encrypt the connection."
+            "timed out" in m || "timeout" in m -> "The server didn't answer. Check the address and that it's switched on."
+            "unknownhost" in m || "unable to resolve" in m || "no address" in m -> "Server name not found. Try its IP address instead."
+            "refused" in m -> "The server refused the connection (is file sharing on?)."
+            else -> e.message ?: e.javaClass.simpleName
+        }
+    }
+
+    // ------------------------------------------------------------ test and scan
+
+    /** Connects with these details without saving them. [password] empty = use the saved one. */
+    suspend fun test(s: NetShare, password: CharArray?): String = withContext(Dispatchers.IO) {
+        val clean = s.copy(host = NetShare.cleanHost(s.host), share = NetShare.cleanPath(s.share), folder = NetShare.cleanPath(s.folder))
+        val pw = if (password != null && password.isNotEmpty()) password.copyOf() else password(clean.id)
+            ?: return@withContext "Enter the password."
+        try {
+            val o = connectTo(clean, pw)
+            try {
+                val items = o.disk.list(clean.folder).filter { it.fileName != "." && it.fileName != ".." }
+                val audio = items.count { it.fileName.substringAfterLast('.', "").lowercase() in AUDIO }
+                "\u2705 Connected (" + (if (clean.encrypt) "SMB 3, encrypted and signed" else "signed") +
+                    "). ${items.size} items in that folder, $audio of them audio files (subfolders are searched too)."
+            } finally {
+                closeQuiet(o)
+            }
+        } catch (e: Exception) {
+            "\u274C " + friendly(e)
+        } finally {
+            pw.fill('\u0000')
+        }
+    }
+
+    private fun trackFor(s: NetShare, path: String, dir: String, name: String): MusicPlayer.Track {
+        val b = Uri.Builder().scheme("smb").authority(s.id)
+        path.split('\\').filter { it.isNotEmpty() }.forEach { b.appendPath(it) }
+        val album = dir.substringAfterLast('\\').ifBlank { s.label }
+        return MusicPlayer.Track(
+            id = -(abs((s.id + "|" + path).hashCode().toLong()) + 1),
+            title = name.substringBeforeLast('.'),
+            artist = s.label,
+            album = album,
+            albumId = -(abs((s.id + "|" + dir).hashCode().toLong()) + 1),
+            durationMs = 0L,
+            remote = b.build().toString(),
+        )
+    }
+
+    private fun walk(disk: DiskShare, s: NetShare, dir: String, depth: Int, out: MutableList<MusicPlayer.Track>) {
+        if (depth > MAX_DEPTH || out.size >= MAX_FILES) return
+        val dirFlag = FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value
+        val hiddenFlag = FileAttributes.FILE_ATTRIBUTE_HIDDEN.value
+        for (f in disk.list(dir)) {
+            val name = f.fileName
+            if (name == "." || name == ".." || name.startsWith(".") || name.startsWith("$")) continue
+            if (f.fileAttributes and hiddenFlag != 0L) continue
+            val path = if (dir.isEmpty()) name else "$dir\\$name"
+            if (f.fileAttributes and dirFlag != 0L) {
+                walk(disk, s, path, depth + 1, out)
+            } else if (name.substringAfterLast('.', "").lowercase() in AUDIO) {
+                out += trackFor(s, path, dir, name)
+            }
+            if (out.size >= MAX_FILES) return
+        }
+    }
+
+    /** Audio files on every saved share. Errors are reported in [status] and don't stop the other shares. */
+    suspend fun scanAll(): List<MusicPlayer.Track> = withContext(Dispatchers.IO) {
+        load()
+        val all = ArrayList<MusicPlayer.Track>()
+        val problems = ArrayList<String>()
+        for (s in _shares.value) {
+            val found = ArrayList<MusicPlayer.Track>()
+            try {
+                walk(disk(s.id), s, s.folder, 0, found)
+                EventLog.log("Music", "Network share ${s.label}: ${found.size} tracks")
+            } catch (e: Exception) {
+                invalidate(s.id)
+                problems += "${s.label}: ${e.message ?: friendly(e)}"
+                EventLog.log("Music", "Network share ${s.label} failed: ${e.javaClass.simpleName}")
+            }
+            all += found
+        }
+        _status.value = problems.joinToString("\n")
+        all
+    }
+}

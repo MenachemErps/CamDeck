@@ -221,6 +221,10 @@ private fun LockBanner(until: LocalDateTime, modifier: Modifier = Modifier) {
     )
 }
 
+/** "Artist · Album", with a globe in front for tracks on a network share. */
+private fun trackSub(t: MusicPlayer.Track): String =
+    (if (t.isNetwork) "\uD83C\uDF10 " else "") + listOf(t.artist, t.album).filter { it.isNotBlank() }.distinct().joinToString(" \u00B7 ")
+
 // ------------------------------------------------------------------ the tile
 
 /**
@@ -253,7 +257,7 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
                 val sub = when {
                     lockUntil != null -> "\uD83D\uDD6F\uFE0F Locked for Shabbos until " + mpWhen(lockUntil)
                     st.message.isNotBlank() -> st.message
-                    cur != null -> listOf(cur.artist, cur.album).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
+                    cur != null -> trackSub(cur)
                     else -> "Tap to pick music"
                 }
                 Text(
@@ -375,8 +379,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val cur = st.current
     val title = cur?.title ?: "Nothing playing"
-    val sub = cur?.let { listOf(it.artist, it.album).filter { s -> s.isNotBlank() }.joinToString(" \u00B7 ") }
-        ?: "Pick something from the library"
+    val sub = cur?.let { trackSub(it) } ?: "Pick something from the library"
     Column(modifier, horizontalAlignment = if (big) Alignment.CenterHorizontally else Alignment.Start) {
         if (big) {
             MpArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
@@ -464,7 +467,7 @@ private fun MpVolume() {
     val am = remember { context.getSystemService(AudioManager::class.java) } ?: return
     val max = remember { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
     var vol by remember { mutableIntStateOf(am.getStreamVolume(AudioManager.STREAM_MUSIC)) }
-    // Follow the tablet's volume buttons too (the slider used to keep its old position).
+    // Follow the tablet's volume buttons too.
     LaunchedEffect(Unit) {
         while (true) {
             delay(1_500)
@@ -488,31 +491,28 @@ private fun MpVolume() {
 
 // ------------------------------------------------------------------ library
 
+/**
+ * Music saved on the tablet plus music on the network shares set up in the Settings tab.
+ * Without permission to read the tablet's music, network music still shows.
+ */
 @Composable
 private fun MpLibrary(modifier: Modifier) {
     val context = LocalContext.current
     var permTick by remember { mutableIntStateOf(0) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permTick++ }
+    var reload by remember { mutableIntStateOf(0) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permTick++; reload++ }
     val granted = remember(permTick) { MusicPlayer.hasAudioPermission(context) }
     val lib by MusicPlayer.library.collectAsState()
     val libStatus by MusicPlayer.libraryStatus.collectAsState()
+    val loading by MusicPlayer.loading.collectAsState()
     val st by MusicPlayer.state.collectAsState()
     val locked = st.lockUntil != null
-    var reload by remember { mutableIntStateOf(0) }
-    LaunchedEffect(granted, reload) {
-        if (granted && (MusicPlayer.library.value.isEmpty() || reload > 0)) MusicPlayer.loadLibrary(context)
+    LaunchedEffect(reload) {
+        if (MusicPlayer.library.value.isEmpty() || reload > 0) MusicPlayer.loadLibrary(context)
     }
     var query by rememberSaveable { mutableStateOf("") }
     var byAlbum by rememberSaveable { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
-    if (!granted) {
-        Column(modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("CamDeck needs permission to see the music saved on this tablet.", color = cs.onSurface, fontSize = 16.sp)
-            Button(onClick = { launcher.launch(MusicPlayer.audioPermission()) }) { Text("Allow access to music") }
-            Hint("Only audio files are read, and nothing is uploaded.")
-        }
-        return
-    }
     val filtered = remember(lib, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) lib else lib.filter { q in it.title.lowercase() || q in it.artist.lowercase() || q in it.album.lowercase() }
@@ -521,6 +521,16 @@ private fun MpLibrary(modifier: Modifier) {
         filtered.groupBy { it.albumId }.values.map { g -> g.sortedBy { it.title.lowercase() } }.sortedBy { it.first().album.lowercase() }
     }
     Column(modifier) {
+        if (!granted) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Allow CamDeck to see music saved on this tablet.", color = cs.onSecondaryContainer, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { launcher.launch(MusicPlayer.audioPermission()) }) { Text("Allow") }
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 query, { query = it; AppState.touch() }, label = { Text("Search") }, singleLine = true,
@@ -540,14 +550,15 @@ private fun MpLibrary(modifier: Modifier) {
                 onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(filtered, filtered.indices.random()) },
                 enabled = !locked && filtered.isNotEmpty()
             ) { Text("Shuffle") }
-            TextButton(onClick = { reload++ }) { Text("Refresh") }
+            TextButton(onClick = { reload++ }, enabled = !loading) { Text(if (loading) "Loading\u2026" else "Refresh") }
             Text("${lib.size} tracks", color = cs.onSurfaceVariant, fontSize = 12.sp)
         }
         if (locked) Hint("Locked for Shabbos / Yom Tov: you can look through the library, but nothing can be played until it ends.")
-        if (lib.isEmpty()) {
+        if (libStatus.isNotBlank() && libStatus != "Loading\u2026") Text(libStatus, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+        if (lib.isEmpty() && !loading) {
             Text(
-                libStatus.ifBlank { "No music found." } +
-                    " Copy audio files to the tablet (USB cable, Google Drive or Samsung My Files, into the Music folder), then tap Refresh.",
+                "No music yet. Copy audio files into the tablet's Music folder (USB cable, Google Drive or My Files), " +
+                    "or add a network share in the Settings tab, then tap Refresh.",
                 color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp)
             )
         }
@@ -586,12 +597,12 @@ private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, enabled: Boolean,
                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             Text(
-                Bidi.ltrLine(listOf(t.artist, t.album).filter { it.isNotBlank() }.joinToString(" \u00B7 ")),
+                Bidi.ltrLine(trackSub(t)),
                 color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
         Spacer(Modifier.width(8.dp))
-        Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
+        if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
     }
 }
 
@@ -610,7 +621,7 @@ private fun MpAlbumRow(tracks: List<MusicPlayer.Track>, enabled: Boolean, onClic
             Text(Bidi.ltrLine(first.album.ifBlank { "Unknown album" }), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
             Text(
-                Bidi.ltrLine("${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
+                Bidi.ltrLine((if (first.isNetwork) "\uD83C\uDF10 " else "") + "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
                 color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
@@ -728,7 +739,7 @@ fun MusicSettings() {
     val st by MusicPlayer.state.collectAsState()
     val block = st.lockUntil
     val next = remember(tick, x) { ShabbosGuard.nextWindow() }
-    SectionHeader("Music player", "A tile for music saved on this tablet. Tap it for the big player, the library and Bluetooth speakers.")
+    SectionHeader("Music player", "A tile for music on this tablet or a network share. Tap it for the big player, the library and Bluetooth speakers.")
     SettingsCard {
         ChoiceRow("Music tile", Placement.entries.map { it to it.label }, x.musicPlacement) { v ->
             ExtraPrefs.update { it.copy(musicPlacement = v) }
@@ -763,7 +774,9 @@ fun MusicSettings() {
         Hint(
             "Uses Hebcal's candle lighting and havdalah for the location in Settings \u2192 Weather, so Yom Tov is included. " +
                 "As a safety net, every Shabbos is also locked using times worked out on the tablet, even with no internet. " +
-                "With no location set, CamDeck can't know Yom Tov and locks Friday noon through Saturday midnight."
+                "With no location set, CamDeck can't know Yom Tov and locks Friday noon through Saturday midnight. " +
+                "The lock covers network music too."
         )
     }
+    NetShareSettings()
 }
