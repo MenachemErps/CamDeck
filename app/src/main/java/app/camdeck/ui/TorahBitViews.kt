@@ -50,8 +50,8 @@ import java.time.LocalDate
 private val Gold = Color(0xFFE0B45A)
 
 /**
- * Small round-cornered button for the clock bar and calendar: "💡" for a fact about the Hebrew
- * date, "📜 Vort" (Fridays only) for a vort on the parsha.
+ * Small round-cornered button for the clock bar and calendar: a light bulb for a fact about the
+ * Hebrew date, a scroll + "Vort" (Fridays only) for a vort on the parsha.
  */
 @Composable
 fun TorahChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -72,6 +72,9 @@ fun isVortDay(today: LocalDate = LocalDate.now()): Boolean = today.dayOfWeek == 
  * The fact / vort card. Shows the saved answer for this date (or this week) if there is one, so
  * reopening costs nothing; otherwise asks for one automatically, if any requests are left today.
  * "Another one" asks again and uses one of today's requests.
+ *
+ * Text direction: each block is laid out by what most of it is written in (see [Bidi.style]), so
+ * an English fact that starts with a Hebrew date no longer comes out right to left and scrambled.
  */
 @Composable
 fun TorahBitDialog(kind: TorahBits.Kind, date: LocalDate, rolledEvening: Boolean, onDismiss: () -> Unit) {
@@ -120,7 +123,7 @@ fun TorahBitDialog(kind: TorahBits.Kind, date: LocalDate, rolledEvening: Boolean
                         if (kind == TorahBits.Kind.FACT) "On this Hebrew date" else "A vort for the Shabbos table",
                         color = Gold, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                     )
-                    bit?.forLabel?.takeIf { it.isNotBlank() }?.let { Text(it, color = Palette.TextDim, fontSize = 12.sp) }
+                    bit?.forLabel?.takeIf { it.isNotBlank() }?.let { Text(Bidi.ltrLine(it), color = Palette.TextDim, fontSize = 12.sp) }
                 }
                 TextButton(onClick = onDismiss) { Text("\u2715", fontSize = 18.sp) }
             }
@@ -133,23 +136,37 @@ fun TorahBitDialog(kind: TorahBits.Kind, date: LocalDate, rolledEvening: Boolean
                         Text(if (kind == TorahBits.Kind.FACT) "Looking for something interesting\u2026" else "Preparing a vort\u2026", color = Palette.TextDim, fontSize = 15.sp)
                     }
                     b != null -> {
-                        Text(b.title, color = Palette.Text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, lineHeight = 30.sp, style = bidiStyle())
+                        Text(
+                            b.title, color = Palette.Text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, lineHeight = 30.sp,
+                            style = Bidi.style(b.title), modifier = Modifier.fillMaxWidth()
+                        )
                         if (kind == TorahBits.Kind.VORT && b.extra.isNotBlank()) {
                             Text(
-                                b.extra, color = Gold, fontSize = 16.sp, lineHeight = 24.sp, style = bidiStyle(),
+                                b.extra, color = Gold, fontSize = 16.sp, lineHeight = 24.sp, style = Bidi.style(b.extra),
                                 modifier = Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
                                     .background(Gold.copy(alpha = 0.10f)).padding(12.dp)
                             )
                         }
-                        Text(b.body, color = Palette.Text, fontSize = 17.sp, lineHeight = 26.sp, style = bidiStyle(), modifier = Modifier.padding(top = 10.dp))
+                        Text(
+                            b.body, color = Palette.Text, fontSize = 17.sp, lineHeight = 26.sp, style = Bidi.style(b.body),
+                            modifier = Modifier.padding(top = 10.dp).fillMaxWidth()
+                        )
                         if (b.takeaway.isNotBlank()) {
-                            Text("\u2192 " + b.takeaway, color = Palette.Accent, fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 24.sp, style = bidiStyle(), modifier = Modifier.padding(top = 10.dp))
+                            // The arrow points along the reading direction.
+                            val arrow = if (Bidi.isRtl(b.takeaway)) "\u2190 " else "\u2192 "
+                            Text(
+                                arrow + b.takeaway, color = Palette.Accent, fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 24.sp,
+                                style = Bidi.style(b.takeaway), modifier = Modifier.padding(top = 10.dp).fillMaxWidth()
+                            )
                         }
-                        val meta = listOf(
-                            if (kind == TorahBits.Kind.FACT) b.extra else "",
-                            if (b.source.isNotBlank()) "Source: ${b.source}" else "",
-                        ).filter { it.isNotBlank() }.joinToString("  \u00B7  ")
-                        if (meta.isNotBlank()) Text(meta, color = Palette.TextDim, fontSize = 13.sp, style = bidiStyle(), modifier = Modifier.padding(top = 10.dp))
+                        val meta = Bidi.join(
+                            listOf(
+                                if (kind == TorahBits.Kind.FACT) b.extra else "",
+                                if (b.source.isNotBlank()) "Source: " + Bidi.inLtr(b.source) else "",
+                            ).filter { it.isNotBlank() },
+                            "  \u00B7  ", rtl = false
+                        )
+                        if (meta.isNotBlank()) Text(meta, color = Palette.TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
                         Text(
                             "Written by AI. It's asked to stick to well-documented facts and real sources, but check before repeating it as fact.",
                             color = Palette.TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp)
