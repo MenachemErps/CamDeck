@@ -298,7 +298,7 @@ data class AppSettings(
     val autoReturnSeconds: Int = 30,
     val autoLockTask: Boolean = true,
 
-    val updateRepo: String = "MenachemTC/camdeck-android",
+    val updateRepo: String = "MenachemErps/CamDeck",
     val updateToken: String = "",
     val autoUpdate: Boolean = false,
 ) {
