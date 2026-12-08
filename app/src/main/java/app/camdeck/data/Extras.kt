@@ -7,9 +7,10 @@ import org.json.JSONObject
 
 /**
  * Settings added after the main settings format: the music tile, the Shabbos music lock, when the
- * Shabbos zmanim show, and the vort test mode. Kept in their own small store so the main settings
- * format didn't change. Backed by Compose state, so every screen that reads [ExtraPrefs.current]
- * redraws as soon as one changes. Not part of Settings → Backup → Export.
+ * Shabbos zmanim show, the vort test mode and the invitation-scan limits. Kept in their own small
+ * store so the main settings format didn't change. Backed by Compose state, so every screen that
+ * reads [ExtraPrefs.current] redraws as soon as one changes. Included in the automatic backup file
+ * (under "extras"), not in Settings → Backup → Export.
  */
 data class Extras(
     val musicPlacement: Placement = Placement.SIDE,
@@ -18,11 +19,14 @@ data class Extras(
     val musicBlockAfterMin: Int = 10,
     val zShabbosDays: Int = 7,          // candle lighting / Shabbos ends shown within this many days (7 = all week)
     val vortTestMode: Boolean = false,
+    val inviteDailyLimit: Int = 0,      // invitation scans per day (0 = no limit)
+    val inviteMonthlyLimit: Int = 0,    // invitation scans per calendar month (0 = no limit)
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
         .put("musicBlockBeforeMin", musicBlockBeforeMin).put("musicBlockAfterMin", musicBlockAfterMin)
         .put("zShabbosDays", zShabbosDays).put("vortTestMode", vortTestMode)
+        .put("inviteDailyLimit", inviteDailyLimit).put("inviteMonthlyLimit", inviteMonthlyLimit)
 
     companion object {
         fun fromJson(o: JSONObject): Extras {
@@ -34,6 +38,8 @@ data class Extras(
                 musicBlockAfterMin = o.optInt("musicBlockAfterMin", d.musicBlockAfterMin),
                 zShabbosDays = o.optInt("zShabbosDays", d.zShabbosDays),
                 vortTestMode = o.optBoolean("vortTestMode", d.vortTestMode),
+                inviteDailyLimit = o.optInt("inviteDailyLimit", d.inviteDailyLimit).coerceAtLeast(0),
+                inviteMonthlyLimit = o.optInt("inviteMonthlyLimit", d.inviteMonthlyLimit).coerceAtLeast(0),
             )
         }
     }
