@@ -1,5 +1,6 @@
 package app.camdeck.info
 
+import app.camdeck.data.AiKeys
 import app.camdeck.data.AppSettings
 import app.camdeck.data.Prefs
 import app.camdeck.data.VisionProvider
@@ -18,6 +19,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Two small AI features that use the same AI service and key as the invitation scanner
@@ -79,11 +81,27 @@ object TorahBits {
 
     fun left(kind: Kind): Int = (DAILY_LIMIT - used(kind)).coerceAtLeast(0)
 
-    private fun countOne(kind: Kind) {
+    /**
+     * Takes one of today's requests before asking. Before, the count was only written after the
+     * answer arrived, so two quick taps could both get past the limit. Returns false when none are
+     * left; [refund] gives the request back when it fails.
+     */
+    @Synchronized
+    private fun reserve(kind: Kind): Boolean {
         val today = LocalDate.now()
-        val n = used(kind, today) + 1
+        val n = used(kind, today)
+        if (n >= DAILY_LIMIT) return false
         Prefs.putCache("tb_${kind.key}_day", today.toString())
-        Prefs.putCache("tb_${kind.key}_n", n.toString())
+        Prefs.putCache("tb_${kind.key}_n", (n + 1).toString())
+        _tick.value++
+        return true
+    }
+
+    @Synchronized
+    private fun refund(kind: Kind) {
+        val n = used(kind)
+        if (n <= 0) return
+        Prefs.putCache("tb_${kind.key}_n", (n - 1).toString())
         _tick.value++
     }
 
@@ -225,26 +243,25 @@ Reply with ONLY one JSON object, no markdown:
 
     /** A new fact for [date]; counts against today's limit only when it succeeds. */
     suspend fun newFact(s: AppSettings, date: LocalDate, rolledEvening: Boolean): Bit {
-        if (left(Kind.FACT) <= 0) throw BitException("You've used today's $DAILY_LIMIT facts. More tomorrow, or reset in Settings \u2192 Zmanim.")
-        val o = ask(s, factSystem(), factUser(date, rolledEvening), "fact")
+        if (!reserve(Kind.FACT)) throw BitException("You've used today's $DAILY_LIMIT facts. More tomorrow, or reset in Settings \u2192 Zmanim.")
+        val o = try { ask(s, factSystem(), factUser(date, rolledEvening), "fact") } catch (e: Throwable) { refund(Kind.FACT); throw e }
         val fact = o.optString("fact").trim()
-        if (fact.isBlank()) throw BitException("The answer was empty. Try again.")
+        if (fact.isBlank()) { refund(Kind.FACT); throw BitException("The answer was empty. Try again.") }
         val bit = Bit(
             Kind.FACT, o.optString("title").trim().ifBlank { "Did you know?" }, fact,
             extra = o.optString("tie").trim(), source = o.optString("source").trim(), forLabel = hebrewLabel(date).first,
         )
         save(factKey(date), bit)
-        countOne(Kind.FACT)
         return bit
     }
 
     /** A new vort on this week's parsha; counts against today's vort limit only when it succeeds. */
     suspend fun newVort(s: AppSettings, date: LocalDate = LocalDate.now()): Bit {
-        if (left(Kind.VORT) <= 0) throw BitException("You've used today's $DAILY_LIMIT vorts. Reset in Settings \u2192 Zmanim for more.")
-        val o = ask(s, vortSystem(), vortUser(date), "vort")
+        if (!reserve(Kind.VORT)) throw BitException("You've used today's $DAILY_LIMIT vorts. Reset in Settings \u2192 Zmanim for more.")
+        val o = try { ask(s, vortSystem(), vortUser(date), "vort") } catch (e: Throwable) { refund(Kind.VORT); throw e }
         val q = o.optString("question").trim()
         val a = o.optString("answer").trim()
-        if (q.isBlank() && a.isBlank()) throw BitException("The answer was empty. Try again.")
+        if (q.isBlank() && a.isBlank()) { refund(Kind.VORT); throw BitException("The answer was empty. Try again.") }
         val parsha = parshaFor(date)
         val pasuk = listOf(o.optString("pasuk").trim(), o.optString("pasuk_ref").trim()).filter { it.isNotBlank() }.joinToString("  \u00B7  ")
         val bit = Bit(
@@ -254,7 +271,6 @@ Reply with ONLY one JSON object, no markdown:
             forLabel = if (parsha != null) "Parshas ${parsha.first}" else "This week's parsha",
         )
         save(vortKey(date), bit)
-        countOne(Kind.VORT)
         return bit
     }
 
@@ -266,31 +282,46 @@ Reply with ONLY one JSON object, no markdown:
     private val ANTHROPIC_HOST = listOf("api", "anthropic", "com").joinToString(".")
     private val OPENROUTER_HOST = listOf("openrouter", "ai").joinToString(".")
 
+    /** Asks the main AI service, then each backup key in order, until one answers. */
     private suspend fun ask(s: AppSettings, system: String, user: String, what: String): JSONObject {
-        val key = s.visionKey.trim()
-        if (key.isEmpty()) throw BitException("Set up an AI key first: Settings \u2192 Calendar & events \u2192 Invitation scanner (the same key is used).")
-        val model = s.visionModel.trim().ifBlank { s.visionProvider.defaultModel }
-        EventLog.log("Torah", "Asking ${s.visionProvider.label} ($model) for a $what")
-        var attempt = 1
-        while (true) {
-            try {
-                val text = callOnce(s, key, model, system, user)
-                val o = InviteScanner.extractJson(text)
-                    ?: throw BitException("The answer couldn't be read. Try again.")
-                EventLog.log("Torah", "Got a $what: \u201C${o.optString("title").take(60)}\u201D")
-                return o
-            } catch (e: Exception) {
-                val retry = attempt < 2 && e is HttpException && (e.code == 429 || e.code >= 500)
-                if (retry) {
-                    attempt++
-                    delay(4_000)
-                    continue
+        val routes = AiKeys.routes(s)
+        if (routes.isEmpty()) throw BitException("Set up an AI key first: Settings \u2192 AI & API keys.")
+        var lastMsg = ""
+        for ((i, r) in routes.withIndex()) {
+            val isLast = i == routes.lastIndex
+            val resting = AiKeys.restingFor(r)
+            if (resting != null && !isLast) {
+                EventLog.log("Torah", "Skipping ${r.name} ($resting)")
+                continue
+            }
+            val rs = r.applyTo(s)
+            EventLog.log("Torah", "Asking $r for a $what")
+            var attempt = 1
+            while (true) {
+                try {
+                    val text = callOnce(rs, r.key, r.modelOrDefault, system, user)
+                    val o = InviteScanner.extractJson(text)
+                        ?: throw BitException("The answer couldn't be read. Try again.")
+                    AiKeys.markOk(r)
+                    EventLog.log("Torah", "Got a $what from ${r.name}: \u201C${o.optString("title").take(60)}\u201D")
+                    return o
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // With backups left, move on at once; only the last key gets a second try.
+                    if (isLast && attempt < 2 && e is HttpException && (e.code == 429 || e.code >= 500)) {
+                        attempt++
+                        delay(4_000)
+                        continue
+                    }
+                    AiKeys.markFailed(r, e)
+                    lastMsg = AiKeys.scrub(friendly(e, rs), s)
+                    EventLog.log("Torah", "${r.name} failed: $lastMsg")
+                    break
                 }
-                val msg = friendly(e, s).replace(key, "***")
-                EventLog.log("Torah", "Failed: $msg")
-                throw BitException(msg)
             }
         }
+        throw BitException(if (routes.size > 1) "No AI service answered. Last error: $lastMsg" else lastMsg)
     }
 
     private fun friendly(e: Throwable, s: AppSettings): String {
@@ -298,9 +329,9 @@ Reply with ONLY one JSON object, no markdown:
         return when (e) {
             is BitException -> e.message ?: "Something went wrong."
             is HttpException -> when (e.code) {
-                401, 403 -> "$p refused the API key (${e.code}). Check it in Settings \u2192 Calendar & events \u2192 Invitation scanner."
+                401, 403 -> "$p refused the API key (${e.code}). Check it in Settings \u2192 AI & API keys."
                 402 -> "$p says the account has no credits (402). Pick a free model or add credits."
-                404 -> "$p doesn't know the model set in the invitation scanner (404). Pick one from the list."
+                404 -> "$p doesn't know the model set in Settings \u2192 AI & API keys (404). Pick one from the list."
                 429 -> "$p is busy or the quota is used up (429). Try again in a minute."
                 in 500..599 -> "$p had a server problem (${e.code}). Try again later."
                 else -> "$p answered with an error (${e.code}): ${e.reason}"

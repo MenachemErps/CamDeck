@@ -68,6 +68,7 @@ import app.camdeck.BuildConfig
 import app.camdeck.data.AppSettings
 import app.camdeck.data.CameraConfig
 import app.camdeck.data.ClockPlacement
+import app.camdeck.data.AiKeys
 import app.camdeck.data.CustomEvent
 import app.camdeck.data.DecoderMode
 import app.camdeck.data.HebChange
@@ -103,6 +104,7 @@ private enum class Section(val title: String, val icon: String) {
     CLOCK("Clock & Hebrew date", "\uD83D\uDD52"),
     ZMANIM("Zmanim", "\uD83D\uDD6F\uFE0F"),
     CALENDAR("Calendar & events", "\uD83D\uDCC5"),
+    AI("AI & API keys", "\uD83E\uDD16"),
     WEATHER("Weather", "\u26C5"),
     MUSIC("Music", "\uD83C\uDFB5"),
     WIDGETS("Widgets", "\uD83E\uDDE9"),
@@ -174,6 +176,7 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                     Section.CLOCK -> ClockSection(settings)
                     Section.ZMANIM -> ZmanimSettings(settings)
                     Section.CALENDAR -> CalendarSection(activity, settings)
+                    Section.AI -> AiSettingsSection(settings)
                     Section.WEATHER -> WeatherSection(activity, settings)
                     Section.MUSIC -> MusicSettings()
                     Section.WIDGETS -> WidgetsSection(activity, settings)
@@ -600,10 +603,10 @@ private fun CalendarSection(activity: MainActivity, s: AppSettings) {
             Spacer(Modifier.width(8.dp))
             Text("Add event")
         }
-        if (s.visionKey.isBlank()) Hint("To fill in an event from a photo of an invitation, set up the Invitation scanner below.")
+        if (!AiKeys.hasAny(s)) Hint("To fill in an event from a photo of an invitation, add an AI key in Settings \u2192 AI & API keys.")
     }
 
-    InviteScannerSettings(s)
+    InviteScannerOptions(s)
 
     SectionHeader("Tablet calendar", "Shows the tablet's own calendars (Samsung, Google\u2026) and stores the backup copies.")
     SettingsCard {
