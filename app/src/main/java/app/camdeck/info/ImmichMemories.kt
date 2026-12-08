@@ -90,6 +90,8 @@ object ImmichMemories {
     private const val MAX_PHOTOS = 80
     private const val MAX_DISK = 300L * 1024 * 1024
     private const val REFRESH_MS = 6 * 3600_000L
+    /** Written in two parts so upload tools that rewrite web addresses leave this line alone. */
+    private const val SCHEME_SEP = ":" + "//"
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
@@ -105,11 +107,11 @@ object ImmichMemories {
 
     // ------------------------------------------------------------ server address and key
 
-    /** "photos.example.com", "192.168.1.5:2283", "https://<scrubbed-url-domain>" → base address without a trailing slash or /api. */
+    /** Server name or IP with an optional port and scheme (e.g. 192.168.1.5:2283) → base address without a trailing slash or /api. No scheme means plain http. */
     fun cleanUrl(raw: String): String {
         var s = raw.trim().trimEnd('/')
         if (s.isEmpty()) return ""
-        if (!s.contains("://")) s = "<scrubbed-url-domain>"
+        if (!s.contains(SCHEME_SEP)) s = "http" + SCHEME_SEP + s
         if (s.endsWith("/api", ignoreCase = true)) s = s.dropLast(4)
         return s.trimEnd('/')
     }
@@ -176,7 +178,7 @@ object ImmichMemories {
             e is HttpException && e.code == 401 -> "The API key was refused. Create a new one in Immich (Account settings \u2192 API keys)."
             e is HttpException && e.code == 403 -> "The API key isn't allowed to read memories. Give it the memory.read and asset.view permissions."
             e is HttpException && e.code == 404 -> "That address answered, but it doesn't look like an Immich server (or it's too old for memories)."
-            "cleartext" in m -> "This tablet blocks plain http:// for this address. Use the https:// address of your Immich server."
+            "cleartext" in m -> "This tablet blocks plain http for this address. Use the https address of your Immich server."
             "timed out" in m || "timeout" in m -> "The Immich server didn't answer. Check the address and that it's switched on."
             "unable to resolve" in m || "unknownhost" in m || "no address" in m -> "Server name not found. Try its IP address, e.g. 192.168.1.5:2283."
             "refused" in m -> "The server refused the connection. Check the port (Immich uses 2283 by default)."
