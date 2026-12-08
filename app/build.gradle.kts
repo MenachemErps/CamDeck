@@ -64,6 +64,14 @@ android {
             // Store native libs compressed: smaller APK download for the large libVLC binaries.
             useLegacyPackaging = true
         }
+        resources {
+            // Duplicate metadata files from Bouncy Castle and other Java libraries used by smbj.
+            excludes += setOf(
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/DEPENDENCIES",
+                "META-INF/INDEX.LIST",
+            )
+        }
     }
 }
 
@@ -98,4 +106,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")         // Apache-2.0
     implementation("androidx.media3:media3-exoplayer-rtsp:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
+
+    // Music from network shares: SMB2/SMB3 client (github.com/hierynomus/smbj)
+    implementation("com.hierynomus:smbj:0.15.0")                     // Apache-2.0
 }
