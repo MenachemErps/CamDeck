@@ -1,0 +1,347 @@
+package app.camdeck.music
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import app.camdeck.data.ExtraPrefs
+import app.camdeck.util.EventLog
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2CreateOptions
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.EnumSet
+
+/**
+ * Network music saved on the tablet, so a track is pulled from the share once instead of every
+ * time it plays (repeat, a favourite folder, restarts).
+ *
+ *  - While a track streams from the start, what arrives is also written to a file; when the
+ *    whole track has arrived it becomes a cached copy and every later play reads the file.
+ *  - The next network track in the queue is downloaded ahead, in one go, while the current one
+ *    plays: the network is busy for a few seconds per track instead of all the time, and a short
+ *    Wi-Fi drop doesn't stop the music.
+ *  - Album art for network tracks: the picture inside the file (read from the cached copy, or
+ *    from the player while it plays) or a cover.jpg / folder.jpg in the same folder on the share,
+ *    each looked up once and saved.
+ *  - Oldest-played copies are removed above the size set in Settings → Music (1 GB by default,
+ *    never more than a quarter of the free space). 0 turns the cache off.
+ *
+ * Everything here is read-only towards the share; files are only written in the app's own
+ * cache folder.
+ */
+object MusicCache {
+    private var appContext: Context? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writing = HashSet<String>()
+    private var prefetchJob: Job? = null
+    private val folderLookups = HashSet<String>()
+    /** At most two folder-art lookups at once; after a network failure, none for 5 minutes. */
+    private val artGate = Semaphore(2)
+    @Volatile private var artFailAt = 0L
+
+    fun init(context: Context) {
+        if (appContext == null) appContext = context.applicationContext
+    }
+
+    private fun root(): File? = appContext?.let { File(it.cacheDir, "music").apply { mkdirs() } }
+    private fun artDir(): File? = appContext?.let { File(it.cacheDir, "music_art").apply { mkdirs() } }
+
+    private fun limitBytes(): Long {
+        val mb = try { ExtraPrefs.current.musicCacheMb } catch (_: Exception) { 1024 }
+        if (mb <= 0) return 0
+        val free = root()?.usableSpace ?: 0L
+        return minOf(mb * 1024L * 1024L, free / 4 + currentSize())
+    }
+
+    val enabled: Boolean get() = appContext != null && limitBytes() > 0
+
+    fun keyOf(uri: Uri): String {
+        val d = MessageDigest.getInstance("SHA-1").digest(uri.toString().toByteArray(Charsets.UTF_8))
+        return d.joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    /** The folder part of a network address (for folder art). */
+    fun folderKeyOf(uri: Uri): String = keyOf(uri.buildUpon().path(uri.pathSegments.dropLast(1).joinToString("/")).build())
+
+    /** The complete cached copy of [uri], or null. */
+    fun cached(uri: Uri): File? {
+        val r = root() ?: return null
+        val f = File(r, keyOf(uri))
+        if (!f.exists() || f.length() == 0L) return null
+        f.setLastModified(System.currentTimeMillis())
+        return f
+    }
+
+    fun currentSize(): Long = root()?.listFiles()?.sumOf { it.length() } ?: 0L
+
+    fun clear() {
+        prefetchJob?.cancel()
+        root()?.listFiles()?.forEach { f -> if (!f.name.endsWith(".part")) f.delete() }
+        artDir()?.listFiles()?.forEach { it.delete() }
+        EventLog.log("Music", "Network music cache cleared")
+    }
+
+    /** Removes the oldest-played copies until the cache fits its limit. */
+    fun trim() {
+        val r = root() ?: return
+        val limit = limitBytes()
+        val files = r.listFiles()?.filter { !it.name.endsWith(".part") }?.sortedBy { it.lastModified() } ?: return
+        var total = files.sumOf { it.length() }
+        for (f in files) {
+            if (total <= limit) break
+            total -= f.length()
+            f.delete()
+        }
+    }
+
+    // ------------------------------------------------------------ writing while streaming
+
+    /** Writes a track that is streaming from the start; only one writer per track at a time. */
+    class Writer internal constructor(private val key: String, private val part: File, private val finalFile: File, val size: Long) {
+        private val out = RandomAccessFile(part, "rw")
+        var written = 0L
+            private set
+        private var dead = false
+
+        /** Only data that continues exactly where the file ends is kept; a jump (seek) stops the copy. */
+        fun append(pos: Long, data: ByteArray, len: Int) {
+            if (dead) return
+            if (pos != written) {
+                abort()
+                return
+            }
+            try {
+                out.write(data, 0, len)
+                written += len
+            } catch (_: IOException) {
+                abort()
+            }
+        }
+
+        fun close() {
+            if (dead) return
+            dead = true
+            try { out.close() } catch (_: Exception) {}
+            if (written == size && size > 0 && part.renameTo(finalFile)) {
+                MusicCache.done(key, finalFile)
+            } else {
+                part.delete()
+            }
+            MusicCache.release(key)
+        }
+
+        fun abort() {
+            if (dead) return
+            dead = true
+            try { out.close() } catch (_: Exception) {}
+            part.delete()
+            MusicCache.release(key)
+        }
+    }
+
+    private fun release(key: String) {
+        synchronized(writing) { writing.remove(key) }
+    }
+
+    fun beginWrite(uri: Uri, size: Long): Writer? {
+        if (!enabled || size <= 0 || size > 1_500L * 1024 * 1024) return null
+        val r = root() ?: return null
+        val key = keyOf(uri)
+        synchronized(writing) { if (!writing.add(key)) return null }
+        return try {
+            Writer(key, File(r, "$key.part"), File(r, key), size)
+        } catch (_: Exception) {
+            release(key)
+            null
+        }
+    }
+
+    /** A track has been saved completely: take its album art out of the file, then keep the cache in size. */
+    private fun done(key: String, f: File) {
+        scope.launch {
+            try {
+                if (artFile("t$key")?.exists() != true) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(f.path)
+                        mmr.embeddedPicture?.let { saveArt("t$key", it) }
+                    } finally {
+                        try { mmr.release() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            trim()
+        }
+    }
+
+    // ------------------------------------------------------------ download ahead
+
+    /** Downloads [t] completely in the background (after [delayMs]), unless it is cached already. */
+    fun prefetch(t: MusicPlayer.Track?, delayMs: Long = 15_000) {
+        prefetchJob?.cancel()
+        if (t == null || !t.isNetwork || !enabled) return
+        prefetchJob = scope.launch {
+            delay(delayMs)
+            val uri = t.uri
+            if (cached(uri) != null) return@launch
+            val opened = try { SmbDataSource.openRemote(uri) } catch (e: Exception) { return@launch }
+            val (file, size) = opened
+            val w = beginWrite(uri, size)
+            if (w == null) {
+                try { file.close() } catch (_: Exception) {}
+                return@launch
+            }
+            val buf = ByteArray(1024 * 1024)
+            try {
+                var pos = 0L
+                while (pos < size) {
+                    ensureActive()
+                    val n = file.read(buf, pos, 0, minOf(buf.size.toLong(), size - pos).toInt())
+                    if (n <= 0) break
+                    w.append(pos, buf, n)
+                    pos += n
+                }
+                w.close()
+                if (pos == size) EventLog.log("Music", "Saved the next track ahead: \u201C${t.title}\u201D")
+            } catch (e: CancellationException) {
+                w.abort()
+                throw e
+            } catch (_: Exception) {
+                w.abort()
+            } finally {
+                try { file.close() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ album art for network tracks
+
+    private fun artFile(name: String): File? = artDir()?.let { File(it, "$name.jpg") }
+
+    /** Saves a picture (any format Android can read), scaled down to 640 px, as JPEG. */
+    fun saveArt(name: String, bytes: ByteArray): Boolean {
+        val f = artFile(name) ?: return false
+        return try {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+            if (o.outWidth <= 0) return false
+            var s = 1
+            while (o.outWidth / (s * 2) >= 640 && o.outHeight / (s * 2) >= 640) s *= 2
+            val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s }) ?: return false
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            FileOutputStream(tmp).use { b.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            tmp.renameTo(f)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun loadArt(name: String, px: Int): Bitmap? {
+        val f = artFile(name) ?: return null
+        if (!f.exists()) return null
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, o)
+        var s = 1
+        while (o.outWidth / (s * 2) >= px && o.outHeight / (s * 2) >= px) s *= 2
+        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+    }
+
+    /** Art saved for this track or its folder; null when there is none (yet). No network. */
+    fun savedArt(t: MusicPlayer.Track, px: Int): Bitmap? =
+        loadArt("t" + keyOf(t.uri), px) ?: loadArt("f" + folderKeyOf(t.uri), px)
+
+    /** The player read a picture from the track while playing it. Returns true when it was new. */
+    fun artFromPlayer(t: MusicPlayer.Track, bytes: ByteArray): Boolean {
+        val name = "t" + keyOf(t.uri)
+        if (artFile(name)?.exists() == true) return false
+        return saveArt(name, bytes)
+    }
+
+    private val COVER = Regex("^(cover|folder|front|album|albumart)[^.]*\\.(jpe?g|png|webp)$", RegexOption.IGNORE_CASE)
+    private val ORDER = listOf("cover", "folder", "front", "albumart", "album")
+
+    /**
+     * Looks once for a cover picture next to the track on the share (cover.jpg, folder.jpg …).
+     * Found or not, the answer is remembered (a missing one is checked again after 3 days), so
+     * scrolling a long list never sends more than one request per folder.
+     * Returns true when new art was saved.
+     */
+    suspend fun lookUpFolderArt(t: MusicPlayer.Track): Boolean = withContext(Dispatchers.IO) {
+        val uri = t.uri
+        val fk = "f" + folderKeyOf(uri)
+        if (artFile(fk)?.exists() == true) return@withContext false
+        val none = artDir()?.let { File(it, "$fk.none") } ?: return@withContext false
+        if (none.exists() && System.currentTimeMillis() - none.lastModified() < 3 * 86_400_000L) return@withContext false
+        if (System.currentTimeMillis() - artFailAt < 5 * 60_000L) return@withContext false
+        synchronized(folderLookups) { if (!folderLookups.add(fk)) return@withContext false }
+        try {
+            artGate.withPermit { folderArtFromShare(uri, fk, none) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            artFailAt = System.currentTimeMillis()
+            false
+        } finally {
+            synchronized(folderLookups) { folderLookups.remove(fk) }
+        }
+    }
+
+    private fun folderArtFromShare(uri: Uri, fk: String, none: File): Boolean {
+        val id = uri.authority ?: return false
+        val dir = uri.pathSegments.dropLast(1).joinToString("\\")
+        val disk = NetShares.disk(id)
+        val pick = disk.list(dir)
+            .filter { COVER.matches(it.fileName) && it.endOfFile in 1..(8L * 1024 * 1024) }
+            .minByOrNull { f -> ORDER.indexOfFirst { f.fileName.lowercase().startsWith(it) }.let { if (it < 0) 99 else it } }
+        if (pick == null) {
+            none.writeText("")
+            none.setLastModified(System.currentTimeMillis())
+            return false
+        }
+        val path = if (dir.isEmpty()) pick.fileName else dir + "\\" + pick.fileName
+        val f = disk.openFile(
+            path, EnumSet.of(AccessMask.GENERIC_READ), EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+            EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ), SMB2CreateDisposition.FILE_OPEN,
+            EnumSet.noneOf(SMB2CreateOptions::class.java),
+        )
+        val bytes = try {
+            val size = pick.endOfFile.toInt()
+            val out = ByteArray(size)
+            var pos = 0
+            while (pos < size) {
+                val n = f.read(out, pos.toLong(), pos, size - pos)
+                if (n <= 0) break
+                pos += n
+            }
+            if (pos == size) out else null
+        } finally {
+            try { f.close() } catch (_: Exception) {}
+        }
+        val ok = bytes != null && saveArt(fk, bytes)
+        if (!ok) {
+            none.writeText("")
+            none.setLastModified(System.currentTimeMillis())
+        }
+        return ok
+    }
+}
