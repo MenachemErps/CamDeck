@@ -21,6 +21,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Prefs
 import app.camdeck.info.HebcalMonth
 import app.camdeck.util.EventLog
@@ -103,7 +104,7 @@ object MusicPlayer {
 
     private var queue: List<Track> = emptyList()
     private var player: ExoPlayer? = null
-    private var app: Context? = null
+    private var appContext: Context? = null
     private val errors = CoroutineExceptionHandler { _, e ->
         EventLog.log("Music", "Background error: ${e.javaClass.simpleName}: ${e.message}")
     }
@@ -112,7 +113,7 @@ object MusicPlayer {
 
     /** Safe to call often (every time a music screen is drawn); only the first call does anything. */
     fun init(context: Context) {
-        if (app == null) app = context.applicationContext
+        if (appContext == null) appContext = context.applicationContext
         if (!loopStarted) {
             loopStarted = true
             safely("start") { updateLock() }
@@ -143,14 +144,14 @@ object MusicPlayer {
         EventLog.log("Music", "Shabbos check failed: ${e.javaClass.simpleName}")
         val now = LocalDateTime.now()
         val dow = now.dayOfWeek
-        if (app_lockEnabled() && (dow == DayOfWeek.FRIDAY && now.hour >= 12 || dow == DayOfWeek.SATURDAY)) {
+        if (lockEnabled() && (dow == DayOfWeek.FRIDAY && now.hour >= 12 || dow == DayOfWeek.SATURDAY)) {
             var fri = now.toLocalDate()
             while (fri.dayOfWeek != DayOfWeek.FRIDAY) fri = fri.minusDays(1)
             ShabbosGuard.Window(fri.atTime(12, 0), fri.plusDays(1).atTime(23, 59), true)
         } else null
     }
 
-    private fun app_lockEnabled(): Boolean = try { app.camdeck.data.ExtraPrefs.current.musicShabbosBlock } catch (_: Exception) { true }
+    private fun lockEnabled(): Boolean = try { ExtraPrefs.current.musicShabbosBlock } catch (_: Exception) { true }
 
     // ------------------------------------------------------------ library
 
@@ -255,7 +256,7 @@ object MusicPlayer {
 
     private fun ensurePlayer(): ExoPlayer {
         player?.let { return it }
-        val ctx = app ?: throw IllegalStateException("MusicPlayer.init was not called")
+        val ctx = appContext ?: throw IllegalStateException("MusicPlayer.init was not called")
         val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         val p = ExoPlayer.Builder(ctx)
             .setMediaSourceFactory(DefaultMediaSourceFactory(MusicDataSourceFactory(ctx)))
@@ -359,13 +360,13 @@ object MusicPlayer {
     }
 
     fun setShuffle(on: Boolean) = safely("shuffle") {
-        if (app == null) return@safely
+        if (appContext == null) return@safely
         ensurePlayer().shuffleModeEnabled = on
         publish()
     }
 
     fun cycleRepeat() = safely("repeat") {
-        if (app == null) return@safely
+        if (appContext == null) return@safely
         val p = ensurePlayer()
         p.repeatMode = when (p.repeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
