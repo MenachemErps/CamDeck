@@ -31,12 +31,11 @@ import kotlinx.coroutines.launch
  * Bluetooth speakers and headphones from inside CamDeck: paired devices, which one is playing,
  * finding and pairing new ones.
  *
- * What Android allows a normal app (not a system app) to do, honestly:
+ * What Android allows a normal app (not a system app) to do:
  *  - list paired devices, scan for new ones and pair them: yes;
  *  - turn Bluetooth on: only by asking, with Android's own small "Allow?" box;
  *  - connect an already-paired speaker: not officially. CamDeck tries the hidden call, which works
- *    on some tablets; if Android refuses, the app says so. Paired speakers normally reconnect by
- *    themselves when switched on, and a newly paired speaker usually connects right after pairing.
+ *    on some tablets; if Android refuses, the app says so.
  */
 @SuppressLint("MissingPermission")
 object BluetoothAudio {
@@ -56,6 +55,7 @@ object BluetoothAudio {
     val busy: StateFlow<String?> = _busy
 
     private var a2dp: BluetoothA2dp? = null
+    private var proxyRequested = false
     private var registered = false
     private var appCtx: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -94,6 +94,41 @@ object BluetoothAudio {
         }
     }
 
+    private val proxyListener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            proxyRequested = false
+            val ctx = appCtx
+            if (!registered) {
+                // The page closed while Android was still connecting: give it back straight away.
+                try { if (ctx != null) adapter(ctx)?.closeProfileProxy(BluetoothProfile.A2DP, proxy) } catch (_: Exception) {}
+                return
+            }
+            a2dp = proxy as? BluetoothA2dp
+            if (ctx != null) refresh(ctx)
+        }
+
+        override fun onServiceDisconnected(profile: Int) {
+            a2dp = null
+            proxyRequested = false
+        }
+    }
+
+    /**
+     * Asks Android for the speaker-connection helper. Also called when Bluetooth is turned on:
+     * before, opening the page with Bluetooth off meant "Connect" kept saying "still getting ready".
+     */
+    private fun ensureProxy(ctx: Context) {
+        if (a2dp != null || proxyRequested || !registered || !hasPermissions(ctx)) return
+        val ad = adapter(ctx) ?: return
+        if (!ad.isEnabled) return
+        proxyRequested = true
+        try {
+            if (!ad.getProfileProxy(ctx.applicationContext, proxyListener, BluetoothProfile.A2DP)) proxyRequested = false
+        } catch (_: Exception) {
+            proxyRequested = false
+        }
+    }
+
     /** Called when the Bluetooth page opens. */
     fun start(ctx: Context) {
         val app = ctx.applicationContext
@@ -109,22 +144,7 @@ object BluetoothAudio {
             ContextCompat.registerReceiver(app, receiver, f, ContextCompat.RECEIVER_EXPORTED)
             registered = true
         }
-        val ad = adapter(app)
-        if (ad != null && a2dp == null && hasPermissions(app)) {
-            try {
-                ad.getProfileProxy(app, object : BluetoothProfile.ServiceListener {
-                    override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-                        a2dp = proxy as? BluetoothA2dp
-                        refresh(app)
-                    }
-
-                    override fun onServiceDisconnected(profile: Int) {
-                        a2dp = null
-                    }
-                }, BluetoothProfile.A2DP)
-            } catch (_: Exception) {
-            }
-        }
+        ensureProxy(app)
         refresh(app)
     }
 
@@ -135,6 +155,7 @@ object BluetoothAudio {
         registered = false
         try { adapter(app)?.cancelDiscovery() } catch (_: Exception) {}
         _scanning.value = false
+        _busy.value = null
         try { a2dp?.let { adapter(app)?.closeProfileProxy(BluetoothProfile.A2DP, it) } } catch (_: Exception) {}
         a2dp = null
     }
@@ -144,8 +165,10 @@ object BluetoothAudio {
         _on.value = ad?.isEnabled == true
         if (ad == null || !ad.isEnabled || !hasPermissions(ctx)) {
             _devices.value = emptyList()
+            _found.value = emptyList()
             return
         }
+        ensureProxy(ctx)
         val connected = try { a2dp?.connectedDevices?.map { it.address }?.toSet() } catch (_: Exception) { null } ?: emptySet()
         val bonded = try { ad.bondedDevices.orEmpty() } catch (_: Exception) { emptySet() }
         _devices.value = bonded.map { d ->
@@ -186,15 +209,17 @@ object BluetoothAudio {
         }
     }
 
-    fun connect(ctx: Context, address: String) = callHidden(ctx, address, "connect")
+    fun connect(ctx: Context, address: String) = callHidden(ctx, address, "connect", quiet = false)
 
-    fun disconnect(ctx: Context, address: String) = callHidden(ctx, address, "disconnect")
+    fun disconnect(ctx: Context, address: String) = callHidden(ctx, address, "disconnect", quiet = false)
 
-    private fun callHidden(ctx: Context, address: String, method: String) {
+    /** [quiet]: used right after pairing, when Android normally connects by itself; no error message. */
+    private fun callHidden(ctx: Context, address: String, method: String, quiet: Boolean) {
         val ad = adapter(ctx) ?: return
         val proxy = a2dp
         if (proxy == null) {
-            _status.value = "Bluetooth is still getting ready. Try again in a second."
+            ensureProxy(ctx)
+            if (!quiet) _status.value = "Bluetooth is still getting ready. Try again in a second."
             return
         }
         val dev = try { ad.getRemoteDevice(address) } catch (_: Exception) { return }
@@ -206,13 +231,13 @@ object BluetoothAudio {
         }
         if (ok) {
             _busy.value = address
-            _status.value = if (method == "connect") "Connecting to ${nameOf(dev) ?: address}\u2026" else "Disconnecting\u2026"
+            if (!quiet) _status.value = if (method == "connect") "Connecting to ${nameOf(dev) ?: address}\u2026" else "Disconnecting\u2026"
             scope.launch {
                 delay(8_000)
                 if (_busy.value == address) _busy.value = null
                 appCtx?.let { refresh(it) }
             }
-        } else {
+        } else if (!quiet) {
             _status.value = if (method == "connect") {
                 "This tablet doesn't let apps connect a paired speaker directly. Turn the speaker off and on " +
                     "(paired speakers reconnect by themselves), or use Bluetooth settings below."
@@ -237,7 +262,14 @@ object BluetoothAudio {
                     _scanning.value = false
                     if (_found.value.isEmpty()) _status.value = "Nothing new found. Put the speaker in pairing mode and look again."
                 }
-                BluetoothAdapter.ACTION_STATE_CHANGED -> refresh(c)
+                BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    if (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_OFF) {
+                        a2dp = null
+                        proxyRequested = false
+                        _scanning.value = false
+                    }
+                    refresh(c)
+                }
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
                     val d = IntentCompat.getParcelableExtra(i, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                     when (i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)) {
@@ -246,7 +278,7 @@ object BluetoothAudio {
                             _status.value = "Paired with ${d?.let { nameOf(it) } ?: "the device"}. It usually connects by itself in a moment."
                             if (d != null) _found.value = _found.value.filter { it.address != d.address }
                             refresh(c)
-                            if (d != null) connect(c, d.address)
+                            if (d != null) callHidden(c, d.address, "connect", quiet = true)
                         }
                         BluetoothDevice.BOND_NONE -> {
                             if (_busy.value != null && _busy.value == d?.address) {
