@@ -10,7 +10,16 @@ import android.media.AudioManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -276,6 +285,15 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
         if (st.durationMs > 0 && !locked) {
             val frac = (st.positionMs.toFloat() / st.durationMs).let { if (it.isNaN()) 0f else it.coerceIn(0f, 1f) }
             LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+            if (!compact) {
+                Row(Modifier.fillMaxWidth().padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(mpTime(st.positionMs), color = cs.onSurfaceVariant, fontSize = 11.sp)
+                    Spacer(Modifier.weight(1f))
+                    if (st.sleepText.isNotBlank()) Text("\uD83C\uDF19 " + st.sleepText, color = cs.primary, fontSize = 11.sp, maxLines = 1)
+                    Spacer(Modifier.weight(1f))
+                    Text("-" + mpTime(st.durationMs - st.positionMs), color = cs.onSurfaceVariant, fontSize = 11.sp)
+                }
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -310,6 +328,8 @@ fun MusicDialog(onDismiss: () -> Unit) {
     rememberMusicReady()
     ReturnWhenIdle(Prefs.current.homeReturnSec, minSeconds = 300) { onDismiss() }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val nowSt by MusicPlayer.state.collectAsState()
+    val tint = rememberArtTint(nowSt.current)
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(
             Modifier
@@ -323,9 +343,14 @@ fun MusicDialog(onDismiss: () -> Unit) {
             val h = maxHeight
             if (w >= 720.dp) {
                 val pane = w * 0.36f
-                val art = minOf(pane - 48.dp, h * 0.30f)
+                val art = minOf(pane - 72.dp, h * 0.34f)
                 Row(Modifier.fillMaxSize().padding(20.dp)) {
-                    MpNowPlaying(true, art, Modifier.width(pane).fillMaxHeight().verticalScroll(rememberScrollState()))
+                    MpNowPlaying(
+                        true, art,
+                        Modifier.width(pane).fillMaxHeight().clip(RoundedCornerShape(24.dp))
+                            .background(Brush.verticalGradient(listOf(tint, Color.Transparent)))
+                            .padding(horizontal = 12.dp, vertical = 8.dp).verticalScroll(rememberScrollState())
+                    )
                     Spacer(Modifier.width(20.dp))
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         MpHeader(tab, { tab = it }, onDismiss)
@@ -348,7 +373,7 @@ fun MusicDialog(onDismiss: () -> Unit) {
 private fun MpHeader(tab: Int, onTab: (Int) -> Unit, onClose: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         TabRow(selectedTabIndex = tab, modifier = Modifier.weight(1f), containerColor = Color.Transparent) {
-            listOf("Library", "Bluetooth", "Settings").forEachIndexed { i, label ->
+            listOf("Library", "Up next", "Bluetooth", "Settings").forEachIndexed { i, label ->
                 Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(label) })
             }
         }
@@ -360,7 +385,8 @@ private fun MpHeader(tab: Int, onTab: (Int) -> Unit, onClose: () -> Unit) {
 private fun MpTabBody(tab: Int, modifier: Modifier) {
     when (tab) {
         0 -> MpLibrary(modifier)
-        1 -> MpBluetooth(modifier)
+        1 -> MpQueue(modifier)
+        2 -> MpBluetooth(modifier)
         else -> Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             MusicSettings()
         }
@@ -444,9 +470,14 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 MpIcon(MpGlyph.NEXT, LocalContentColor.current, Modifier.size(32.dp))
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             FilterChip(selected = st.shuffle, onClick = { MusicPlayer.setShuffle(!st.shuffle) }, label = { Text("Shuffle") }, enabled = !locked)
             FilterChip(selected = st.repeat != MusicPlayer.Repeat.OFF, onClick = { MusicPlayer.cycleRepeat() }, label = { Text(st.repeat.label) }, enabled = !locked)
+            FilterChip(
+                selected = st.sleepText.isNotBlank(), onClick = { MusicPlayer.cycleSleep() },
+                label = { Text(if (st.sleepText.isBlank()) "\uD83C\uDF19 Sleep timer" else "\uD83C\uDF19 " + st.sleepText) },
+                enabled = cur != null
+            )
         }
         MpVolume()
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
@@ -639,7 +670,9 @@ private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, enabled: Boolean,
             )
         }
         Spacer(Modifier.width(8.dp))
-        if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
+        val playingNow = MusicPlayer.state.collectAsState().value.playing
+        if (current && playingNow) EqBars(cs.primary)
+        else if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
     }
 }
 
@@ -816,4 +849,76 @@ fun MusicSettings() {
         )
     }
     NetShareSettings()
+}
+
+// ------------------------------------------------------------------ up next, now-playing touches
+
+/** The Up next tab: the track playing, then what follows in play order (shuffle included). Tap one to jump to it. */
+@Composable
+private fun MpQueue(modifier: Modifier) {
+    val st by MusicPlayer.state.collectAsState()
+    val cs = MaterialTheme.colorScheme
+    val locked = st.lockUntil != null
+    val next = remember(st.current, st.shuffle, st.repeat, st.queueSize) { MusicPlayer.upNext(200) }
+    Column(modifier) {
+        val cur = st.current
+        if (cur == null) {
+            Text("Nothing is playing. Pick something in the Library tab.", color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp))
+            return@Column
+        }
+        Text("Now playing", color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
+        MpTrackRow(cur, true, enabled = true) {}
+        Text(
+            when {
+                next.isNotEmpty() -> "Up next \u00B7 ${next.size}${if (next.size >= 200) "+" else ""} " + if (next.size == 1) "track" else "tracks"
+                st.repeat == MusicPlayer.Repeat.ALL -> "Up next: the queue starts again"
+                else -> "Nothing after this track"
+            },
+            color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp)
+        )
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            itemsIndexed(next, key = { i, (qi, _) -> "q${qi}_$i" }) { _, (qi, t) ->
+                MpTrackRow(t, false, enabled = !locked) { MusicPlayer.jumpTo(qi) }
+            }
+        }
+    }
+}
+
+/** Three bouncing bars, like other players show on the track that is playing. Drawn by the app, so it looks the same on every Android version. */
+@Composable
+private fun EqBars(color: Color) {
+    val tr = rememberInfiniteTransition(label = "eq")
+    val a by tr.animateFloat(0.3f, 1f, infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse), label = "a")
+    val b by tr.animateFloat(1f, 0.35f, infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse), label = "b")
+    val c by tr.animateFloat(0.5f, 0.9f, infiniteRepeatable(tween(360, easing = LinearEasing), RepeatMode.Reverse), label = "c")
+    Canvas(Modifier.size(18.dp)) {
+        val bw = size.width / 5f
+        listOf(a, b, c).forEachIndexed { i, f ->
+            val h = size.height * f
+            drawRoundRect(color, Offset(bw * (i * 2), size.height - h), GSize(bw, h), CornerRadius(bw / 2))
+        }
+    }
+}
+
+/**
+ * A soft colour taken from the album art (its average colour), used behind the now-playing pane,
+ * the way Apple Music and YouTube Music tint the player. Fades when the track changes. No blur
+ * effect is used, so it looks the same on every Android version. Tracks without art: no tint.
+ */
+@Composable
+private fun rememberArtTint(track: MusicPlayer.Track?): Color {
+    val context = LocalContext.current
+    val target by produceState(Color.Transparent, track?.id) {
+        value = try {
+            val b = if (track == null) null else MusicPlayer.art(context, track, 128)
+            if (b == null) Color.Transparent else {
+                val soft = if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) else b
+                Color(Bitmap.createScaledBitmap(soft, 1, 1, true).getPixel(0, 0)).copy(alpha = 0.42f)
+            }
+        } catch (_: Throwable) {
+            Color.Transparent
+        }
+    }
+    val c by animateColorAsState(target, tween(600), label = "artTint")
+    return c
 }
