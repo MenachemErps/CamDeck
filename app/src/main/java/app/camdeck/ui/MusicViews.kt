@@ -165,7 +165,8 @@ private fun MpIcon(g: MpGlyph, color: Color, modifier: Modifier = Modifier.size(
 private fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(64, 640)
-    val bmp by produceState<Bitmap?>(null, track?.id, px) {
+    val artV by MusicPlayer.artVersion.collectAsState()
+    val bmp by produceState<Bitmap?>(null, track?.id, px, artV) {
         value = if (track == null) null else MusicPlayer.art(context, track, px)
     }
     val cs = MaterialTheme.colorScheme
@@ -542,7 +543,7 @@ private fun MpLibrary(modifier: Modifier) {
     val st by MusicPlayer.state.collectAsState()
     val locked = st.lockUntil != null
     LaunchedEffect(reload) {
-        if (MusicPlayer.library.value.isEmpty() || reload > 0) MusicPlayer.loadLibrary(context)
+        if (MusicPlayer.library.value.isEmpty() || reload > 0) MusicPlayer.loadLibrary(context, force = reload > 0)
     }
     var query by rememberSaveable { mutableStateOf("") }
     var modeName by rememberSaveable { mutableStateOf(LibMode.FOLDERS.name) }
@@ -848,6 +849,7 @@ fun MusicSettings() {
                 "The lock covers network music too."
         )
     }
+    MusicCacheSettings()
     NetShareSettings()
 }
 
@@ -908,7 +910,8 @@ private fun EqBars(color: Color) {
 @Composable
 private fun rememberArtTint(track: MusicPlayer.Track?): Color {
     val context = LocalContext.current
-    val target by produceState(Color.Transparent, track?.id) {
+    val artV by MusicPlayer.artVersion.collectAsState()
+    val target by produceState(Color.Transparent, track?.id, artV) {
         value = try {
             val b = if (track == null) null else MusicPlayer.art(context, track, 128)
             if (b == null) Color.Transparent else {
