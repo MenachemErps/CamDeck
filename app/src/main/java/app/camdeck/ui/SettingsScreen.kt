@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -103,6 +104,7 @@ private enum class Section(val title: String, val icon: String) {
     ZMANIM("Zmanim", "\uD83D\uDD6F\uFE0F"),
     CALENDAR("Calendar & events", "\uD83D\uDCC5"),
     WEATHER("Weather", "\u26C5"),
+    MUSIC("Music", "\uD83C\uDFB5"),
     WIDGETS("Widgets", "\uD83E\uDDE9"),
     KIOSK("Always on", "\uD83D\uDD12"),
     UPDATES("Updates", "\u2B06\uFE0F"),
@@ -116,67 +118,73 @@ private val placementOptions = Placement.entries.map { it to it.label }
 @Composable
 fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () -> Unit) {
     var section by rememberSaveable { mutableStateOf(Section.CAMERAS) }
-    Row(Modifier.fillMaxSize().background(Palette.Bg)) {
-        // Navigation rail
-        Column(
-            Modifier
-                .width(230.dp)
-                .fillMaxHeight()
-                .background(Palette.Surface)
-                .padding(12.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Palette.Text)
+    BoxWithConstraints(Modifier.fillMaxSize().background(Palette.Bg)) {
+        // Portrait (about 600 dp wide on the Tab A7 Lite): a narrower menu leaves the settings room.
+        val narrow = maxWidth < 760.dp
+        val railWidth = if (narrow) 184.dp else 230.dp
+        Row(Modifier.fillMaxSize()) {
+            // Navigation rail
+            Column(
+                Modifier
+                    .width(railWidth)
+                    .fillMaxHeight()
+                    .background(Palette.Surface)
+                    .padding(if (narrow) 8.dp else 12.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Palette.Text)
+                    }
+                    Text("Settings", color = Palette.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Text("Settings", color = Palette.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(8.dp))
-            Section.entries.forEach { s ->
-                val sel = s == section
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (sel) Palette.CardHi else Palette.Surface)
-                        .clickable { section = s }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(s.icon, fontSize = 18.sp)
-                    Spacer(Modifier.width(12.dp))
-                    Text(s.title, color = if (sel) Palette.Accent else Palette.Text, fontSize = 16.sp)
+                Spacer(Modifier.height(8.dp))
+                Section.entries.forEach { s ->
+                    val sel = s == section
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (sel) Palette.CardHi else Palette.Surface)
+                            .clickable { section = s }
+                            .padding(horizontal = if (narrow) 10.dp else 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(s.icon, fontSize = 18.sp)
+                        Spacer(Modifier.width(if (narrow) 8.dp else 12.dp))
+                        Text(s.title, color = if (sel) Palette.Accent else Palette.Text, fontSize = if (narrow) 15.sp else 16.sp)
+                    }
                 }
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Back to display") }
             }
-            Spacer(Modifier.height(12.dp))
-            Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Back to display") }
-        }
-        // Content
-        Column(
-            Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            when (section) {
-                Section.CAMERAS -> CamerasSection(settings)
-                Section.LAYOUT -> LayoutSection(settings)
-                Section.CLOCK -> ClockSection(settings)
-                Section.ZMANIM -> ZmanimSettings(settings)
-                Section.CALENDAR -> CalendarSection(activity, settings)
-                Section.WEATHER -> WeatherSection(activity, settings)
-                Section.WIDGETS -> WidgetsSection(activity, settings)
-                Section.KIOSK -> KioskSection(activity, settings)
-                Section.UPDATES -> UpdatesSection(activity, settings)
-                Section.DIAGNOSTICS -> DiagnosticsSection(activity)
-                Section.BACKUP -> BackupSection(activity, settings)
-                Section.ABOUT -> AboutSection()
+            // Content
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = if (narrow) 14.dp else 24.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (section) {
+                    Section.CAMERAS -> CamerasSection(settings)
+                    Section.LAYOUT -> LayoutSection(settings)
+                    Section.CLOCK -> ClockSection(settings)
+                    Section.ZMANIM -> ZmanimSettings(settings)
+                    Section.CALENDAR -> CalendarSection(activity, settings)
+                    Section.WEATHER -> WeatherSection(activity, settings)
+                    Section.MUSIC -> MusicSettings()
+                    Section.WIDGETS -> WidgetsSection(activity, settings)
+                    Section.KIOSK -> KioskSection(activity, settings)
+                    Section.UPDATES -> UpdatesSection(activity, settings)
+                    Section.DIAGNOSTICS -> DiagnosticsSection(activity)
+                    Section.BACKUP -> BackupSection(activity, settings)
+                    Section.ABOUT -> AboutSection()
+                }
+                Spacer(Modifier.height(40.dp))
             }
-            Spacer(Modifier.height(40.dp))
         }
     }
 }
@@ -376,7 +384,7 @@ private fun CameraEditDialog(
 
 @Composable
 private fun LayoutSection(s: AppSettings) {
-    SectionHeader("Screen layout", "The overall arrangement. Each card's own position is set in its section (Weather, Calendar & events, Zmanim, Widgets).")
+    SectionHeader("Screen layout", "The overall arrangement. Each card's own position is set in its section (Weather, Calendar & events, Zmanim, Music, Widgets).")
     SettingsCard {
         ChoiceRow("Layout", LayoutMode.entries.map { it to it.label }, s.layout) { v -> Prefs.update { it.copy(layout = v) } }
         ChoiceRow("Side panel on the", PanelSide.entries.map { it to it.label }, s.panelSide) { v -> Prefs.update { it.copy(panelSide = v) } }
@@ -477,7 +485,7 @@ private fun WeatherSection(activity: MainActivity, s: AppSettings) {
         Hint("Hidden: the temperature still shows small at the end of the clock bar.")
         ChoiceRow("Units", listOf(true to "\u00B0F, mph, inches", false to "\u00B0C, km/h, mm"), s.fahrenheit) { v -> Prefs.update { it.copy(fahrenheit = v) } }
     }
-    SectionHeader("Location", "Also used for holidays, parsha, the weekly candle lighting, and Hebcal zmanim.")
+    SectionHeader("Location", "Also used for holidays, parsha, the weekly candle lighting, Hebcal zmanim and the Shabbos music lock.")
     SettingsCard {
         Text(
             if (s.weatherPlace.isBlank()) "Location: not set" else "Location: ${s.weatherPlace}",
@@ -731,7 +739,7 @@ private fun KioskSection(activity: MainActivity, s: AppSettings) {
             "Go back to the main screen after no touch for", s.homeReturnSec, 0..600, 15,
             { if (it == 0) "Never" else if (it < 60) "$it s" else if (it % 60 == 0) "${it / 60} min" else "${it / 60} min ${it % 60} s" }
         ) { v -> Prefs.update { it.copy(homeReturnSec = v) } }
-        Hint("Inside CamDeck: closes Settings, the big weather/calendar views and the event editor, and goes back from one enlarged camera to all of them. Settings always get at least 2 minutes. Paused while the camera or photo picker is open for a scan.")
+        Hint("Inside CamDeck: closes Settings, the big weather/calendar/music views and the event editor, and goes back from one enlarged camera to all of them. Settings always get at least 2 minutes. Paused while the camera or photo picker is open for a scan.")
         ThinDivider()
         SwitchRow("Start on boot", "Open CamDeck automatically after the tablet restarts.", s.startOnBoot) { v -> Prefs.update { it.copy(startOnBoot = v) } }
         SwitchRow("Bring CamDeck back if another app stays open", "Outside CamDeck: if the home screen or another app is left open, CamDeck comes back to the front.", s.autoReturn) { v ->
@@ -979,7 +987,7 @@ private fun BackupSection(activity: MainActivity, s: AppSettings) {
     AutoBackupSettings(activity)
     SectionHeader("Copy and paste", "Send the settings as text, or paste them back in.")
     SettingsCard {
-        Hint("The export includes your stream URLs, camera logins and added events, but not the GitHub token or any API key. Invitation photos stay on this tablet and aren't included. Keep it private.")
+        Hint("The export includes your stream URLs, camera logins and added events, but not the GitHub token or any API key. Invitation photos stay on this tablet and aren't included. Music and Shabbos-lock settings aren't included either. Keep it private.")
         OutlinedButton(onClick = {
             val json = s.copy(widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = "").toJson().toString(2)
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, json)
@@ -1015,9 +1023,9 @@ private fun BackupSection(activity: MainActivity, s: AppSettings) {
 private fun AboutSection() {
     SectionHeader("About CamDeck", "Version ${BuildConfig.VERSION_NAME}")
     SettingsCard {
-        Hint("Video: libVLC (VideoLAN, LGPL-2.1) and Media3 ExoPlayer (Google, Apache-2.0), used as published libraries.")
+        Hint("Video and music: libVLC (VideoLAN, LGPL-2.1) and Media3 ExoPlayer (Google, Apache-2.0), used as published libraries.")
         Hint("Weather: US National Weather Service, Google Weather API, or Open-Meteo.com (CC BY 4.0). Jewish calendar and zmanim: Hebcal.com (CC BY 4.0), Chabad.org zmanim, and Android ICU for Hebrew dates.")
-        Hint("No ads, no analytics. Network traffic: your camera streams, the weather source you chose, Hebcal, Chabad.org (zmanim), GitHub when checking for updates, and the invitation-scanner service only when you scan.")
+        Hint("No ads, no analytics. Network traffic: your camera streams, the weather source you chose, Hebcal, Chabad.org (zmanim), GitHub when checking for updates, and the AI service only when you scan an invitation or ask for a fact or vort. Music plays from the tablet only.")
     }
     Box(Modifier.fillMaxWidth())
 }
