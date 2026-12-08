@@ -389,7 +389,7 @@ private fun CameraEditDialog(
 
 @Composable
 private fun LayoutSection(s: AppSettings) {
-    SectionHeader("Screen layout", "The overall arrangement. Each card's own position is set in its section (Weather, Calendar & events, Zmanim, Music, Widgets).")
+    SectionHeader("Screen layout", "The overall arrangement. Each card's own position is set in its section (Weather, Calendar & events, Zmanim, Music, Photos, Widgets); their order is set below.")
     SettingsCard {
         ChoiceRow("Layout", LayoutMode.entries.map { it to it.label }, s.layout) { v -> Prefs.update { it.copy(layout = v) } }
         ChoiceRow("Side panel on the", PanelSide.entries.map { it to it.label }, s.panelSide) { v -> Prefs.update { it.copy(panelSide = v) } }
@@ -400,6 +400,7 @@ private fun LayoutSection(s: AppSettings) {
         Hint("Cards above or below the camera are only as tall as their content, up to this height.")
         ChoiceRow("Orientation", OrientationMode.entries.map { it to it.label }, s.orientation) { v -> Prefs.update { it.copy(orientation = v) } }
     }
+    CardOrderSettings(s)
     SectionHeader("Card sizes", "Height in the side panel (Auto = as tall as the content) and width when above/below the camera.")
     SettingsCard {
         SIZED_CARDS.forEachIndexed { i, (key, name) ->

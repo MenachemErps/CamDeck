@@ -200,42 +200,19 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
             val bottom = panelItems(settings, Placement.BOTTOM)
             val clockTop = settings.clockPlacement == ClockPlacement.TOP
             val clockBottom = settings.clockPlacement == ClockPlacement.BOTTOM
-            // Immich photo card (Settings → Photos): at the end of the side panel or of a strip.
-            val photosAt = ExtraPrefs.current.immichPlacement
-            val photoCardDp = ExtraPrefs.current.immichCardDp
-            val hasSide = side.isNotEmpty() || photosAt == Placement.SIDE
-            val hasTop = top.isNotEmpty() || photosAt == Placement.TOP
-            val hasBottom = bottom.isNotEmpty() || photosAt == Placement.BOTTOM
+            // The Immich photo card is an ordinary card in these lists, so it scrolls with the rest.
+            val hasSide = side.isNotEmpty()
+            val hasTop = top.isNotEmpty()
+            val hasBottom = bottom.isNotEmpty()
 
             @Composable
             fun DashSideColumn(modifier: Modifier) {
-                if (photosAt != Placement.SIDE) {
-                    SidePanel(activity, settings, side, modifier)
-                } else {
-                    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (side.isNotEmpty()) SidePanel(activity, settings, side, Modifier.weight(1f).fillMaxWidth())
-                        ImmichCard(
-                            if (side.isEmpty()) Modifier.weight(1f).fillMaxWidth()
-                            else Modifier.fillMaxWidth().height(photoCardDp.coerceIn(140, 600).dp)
-                        )
-                    }
-                }
+                SidePanel(activity, settings, side, modifier)
             }
 
             @Composable
             fun DashStripRow(isTop: Boolean) {
-                val items = if (isTop) top else bottom
-                if (photosAt != (if (isTop) Placement.TOP else Placement.BOTTOM)) {
-                    Strip(activity, settings, items, Modifier.fillMaxWidth().heightIn(max = stripHeight))
-                } else {
-                    Row(Modifier.fillMaxWidth().height(stripHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (items.isNotEmpty()) Strip(activity, settings, items, Modifier.weight(1f).fillMaxHeight())
-                        ImmichCard(
-                            if (items.isEmpty()) Modifier.weight(1f).fillMaxHeight()
-                            else Modifier.width(stripHeight * 1.6f).fillMaxHeight()
-                        )
-                    }
-                }
+                Strip(activity, settings, if (isTop) top else bottom, Modifier.fillMaxWidth().heightIn(max = stripHeight))
             }
 
             @Composable
