@@ -39,12 +39,15 @@ import java.util.Locale
 
 /**
  * Music saved on the tablet, played with Media3 ExoPlayer (already in the app for the cameras).
- * One player for the whole app; it keeps playing while the screen is off because CamDeck's
- * keep-alive service holds the process. Audio focus is handled, and playback pauses when a
- * Bluetooth speaker or headphones disconnect.
+ * One player for the whole app. Audio focus is handled, and playback pauses when a Bluetooth
+ * speaker or headphones disconnect.
  *
- * Shabbos / Yom Tov lock ([ShabbosGuard]): nothing starts while it is in effect, and anything
- * still playing is paused the moment it begins, checked twice a second while playing.
+ * Shabbos / Yom Tov lock ([ShabbosGuard]):
+ *  - while it is in effect nothing can start, skip, or seek: every control refuses, and the screen
+ *    disables them using [State.lockUntil];
+ *  - anything playing when it begins is STOPPED (not just paused) within half a second, and
+ *    playback can't resume by itself afterwards (for example when audio focus comes back);
+ *  - the queue and the position are kept, so after Shabbos one tap carries on where it stopped.
  */
 object MusicPlayer {
     data class Track(
@@ -68,6 +71,8 @@ object MusicPlayer {
         val shuffle: Boolean = false,
         val repeat: Repeat = Repeat.OFF,
         val message: String = "",
+        /** Non-null while music is locked for Shabbos / Yom Tov: when the lock ends. */
+        val lockUntil: LocalDateTime? = null,
     )
 
     private val _state = MutableStateFlow(State())
@@ -83,13 +88,17 @@ object MusicPlayer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var loopStarted = false
 
+    /** Safe to call often (every time a music screen is drawn); only the first call does anything. */
     fun init(context: Context) {
         if (app == null) app = context.applicationContext
         if (!loopStarted) {
             loopStarted = true
+            updateLock()
             scope.launch { guardLoop() }
         }
     }
+
+    val locked: Boolean get() = _state.value.lockUntil != null
 
     // ------------------------------------------------------------ library
 
@@ -108,7 +117,6 @@ object MusicPlayer {
         _libraryStatus.value = "Loading\u2026"
         val (list, err) = withContext(Dispatchers.IO) {
             val out = ArrayList<Track>()
-            // Column names as plain strings: they are the same on every Android version.
             val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration")
             val sel = "duration >= 20000 AND is_ringtone = 0 AND is_notification = 0 AND is_alarm = 0"
             try {
@@ -176,12 +184,15 @@ object MusicPlayer {
             .setHandleAudioBecomingNoisy(true)
             .build()
         p.addListener(object : Player.Listener {
+            // Second line of defence: anything that tries to start during the lock (a tap that
+            // slipped through, audio focus coming back) is stopped at once.
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) enforceLock(p)
+                publish()
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                // Second line of defence: anything that starts playback during the lock is stopped at once.
-                if (isPlaying) blockReason()?.let { reason ->
-                    p.pause()
-                    note(reason)
-                }
+                if (isPlaying) enforceLock(p)
                 publish()
             }
 
@@ -196,9 +207,22 @@ object MusicPlayer {
         return p
     }
 
+    /** Stops [p] if the lock is in effect. Returns true when it stopped (or refused) playback. */
+    private fun enforceLock(p: ExoPlayer): Boolean {
+        val w = ShabbosGuard.blockedNow() ?: return false
+        val wasActive = p.playWhenReady || p.isPlaying
+        p.playWhenReady = false          // pause() alone would let focus changes resume it
+        if (p.playbackState != Player.STATE_IDLE) p.stop()   // releases the audio entirely; queue and position stay
+        _state.value = _state.value.copy(lockUntil = w.end)
+        note("Stopped for Shabbos / Yom Tov until " + timeText(w.end))
+        if (wasActive) EventLog.log("Music", "Stopped: Shabbos / Yom Tov lock until ${w.end}")
+        publish()
+        return true
+    }
+
     fun playQueue(tracks: List<Track>, start: Int): Boolean {
         if (tracks.isEmpty()) return false
-        blockReason()?.let { note(it); return false }
+        if (refuseIfLocked()) return false
         val p = ensurePlayer()
         queue = tracks
         val items = tracks.map { MediaItem.Builder().setUri(it.uri).setMediaId(it.id.toString()).build() }
@@ -216,7 +240,7 @@ object MusicPlayer {
             publish()
             return
         }
-        blockReason()?.let { note(it); return }
+        if (refuseIfLocked()) return
         if (p.playbackState == Player.STATE_ENDED) p.seekTo(0, 0L)
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         p.play()
@@ -224,17 +248,20 @@ object MusicPlayer {
     }
 
     fun next() {
+        if (refuseIfLocked()) return
         val p = player ?: return
         if (p.hasNextMediaItem()) p.seekToNextMediaItem()
         publish()
     }
 
     fun previous() {
+        if (refuseIfLocked()) return
         player?.seekToPrevious()
         publish()
     }
 
     fun seekTo(ms: Long) {
+        if (refuseIfLocked()) return
         player?.seekTo(ms.coerceAtLeast(0))
         publish()
     }
@@ -256,12 +283,27 @@ object MusicPlayer {
         publish()
     }
 
+    private fun refuseIfLocked(): Boolean {
+        val w = ShabbosGuard.blockedNow() ?: return false
+        _state.value = _state.value.copy(lockUntil = w.end)
+        note("Music is off for Shabbos / Yom Tov until " + timeText(w.end))
+        return true
+    }
+
     private fun note(msg: String) {
         _state.value = _state.value.copy(message = msg)
     }
 
-    private fun blockReason(): String? = ShabbosGuard.blockedNow()?.let { w ->
-        "Music is off for Shabbos / Yom Tov until " + timeText(w.end)
+    /** Publishes when the lock starts and ends; clears the "stopped for Shabbos" note afterwards. */
+    private fun updateLock(): ShabbosGuard.Window? {
+        val w = ShabbosGuard.blockedNow()
+        val cur = _state.value
+        val until = w?.end
+        if (cur.lockUntil != until) {
+            val msg = if (until == null && cur.lockUntil != null) "" else cur.message
+            _state.value = cur.copy(lockUntil = until, message = msg)
+        }
+        return w
     }
 
     private fun timeText(t: LocalDateTime): String {
@@ -294,29 +336,32 @@ object MusicPlayer {
         )
     }
 
-    /** Moves the progress bar, enforces the Shabbos lock, and keeps last month's Hebcal times loaded. */
+    /**
+     * Every half second while playing (2 s otherwise): enforces the lock, moves the progress bar,
+     * and keeps Hebcal's candle-lighting / havdalah times loaded for this month, next month, and
+     * (early in the month) last month, so Yom Tov is known even when the calendar card is hidden.
+     */
     private suspend fun guardLoop() {
-        var lastPrevMonthLoad = 0L
+        var lastHebcalLoad = 0L
         while (true) {
+            val w = updateLock()
             val p = player
-            if (p != null && p.playWhenReady) {
-                blockReason()?.let { reason ->
-                    p.pause()
-                    note(reason)
-                    EventLog.log("Music", "Paused: Shabbos / Yom Tov lock")
-                }
-                publish()
+            if (p != null) {
+                if (w != null && (p.playWhenReady || p.isPlaying)) enforceLock(p)
+                if (p.isPlaying) publish()
             }
-            // A Shabbos that starts in the last days of the previous month needs that month's times.
-            val now = LocalDateTime.now()
-            if (now.dayOfMonth <= 3 && System.currentTimeMillis() - lastPrevMonthLoad > 3600_000L) {
-                lastPrevMonthLoad = System.currentTimeMillis()
-                try {
-                    withContext(Dispatchers.IO) { HebcalMonth.load(YearMonth.from(now).minusMonths(1), Prefs.current) }
-                } catch (_: Exception) {
+            if (System.currentTimeMillis() - lastHebcalLoad > 3600_000L) {
+                lastHebcalLoad = System.currentTimeMillis()
+                val ym = YearMonth.now()
+                val months = if (LocalDate.now().dayOfMonth <= 3) listOf(ym.minusMonths(1), ym, ym.plusMonths(1)) else listOf(ym, ym.plusMonths(1))
+                for (m in months) {
+                    try {
+                        withContext(Dispatchers.IO) { HebcalMonth.load(m, Prefs.current) }
+                    } catch (_: Exception) {
+                    }
                 }
             }
-            delay(if (player?.isPlaying == true) 500L else 5_000L)
+            delay(if (player?.isPlaying == true) 500L else 2_000L)
         }
     }
 }

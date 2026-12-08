@@ -65,6 +65,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -179,6 +180,13 @@ private fun mpTick(periodMs: Long): Long {
     return t
 }
 
+/** Starts the player's lock watcher the first time a music screen is drawn, before anything is shown. */
+@Composable
+private fun rememberMusicReady() {
+    val context = LocalContext.current
+    remember { MusicPlayer.init(context); true }
+}
+
 private fun mpTime(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
@@ -203,28 +211,38 @@ private fun openBluetoothSettings(context: Context) {
     }
 }
 
+@Composable
+private fun LockBanner(until: LocalDateTime, modifier: Modifier = Modifier) {
+    Text(
+        "\uD83D\uDD6F\uFE0F Music is locked for Shabbos / Yom Tov until " + mpWhen(until),
+        color = Palette.Warn, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+        modifier = modifier.clip(RoundedCornerShape(12.dp))
+            .background(Palette.Warn.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 8.dp)
+    )
+}
+
 // ------------------------------------------------------------------ the tile
 
 /**
  * Music tile for the side panel or above/below the camera: art, title, progress and
- * previous / play / next. A Bluetooth badge shows when sound goes to a speaker. Tap anywhere
- * else for the big player.
+ * previous / play / next. During the Shabbos / Yom Tov lock all three buttons are disabled
+ * (playback is stopped by the player itself). Tap anywhere else for the big player.
  */
 @Composable
 fun MusicCard(compact: Boolean, modifier: Modifier) {
     val context = LocalContext.current
-    LaunchedEffect(Unit) { MusicPlayer.init(context) }
+    rememberMusicReady()
     val st by MusicPlayer.state.collectAsState()
     val tick = mpTick(15_000)
-    val extras = ExtraPrefs.current
-    val block = remember(tick, extras) { ShabbosGuard.blockedNow() }
+    val lockUntil = st.lockUntil
+    val locked = lockUntil != null
     val output = remember(tick, st.playing) { BluetoothAudio.outputName(context) }
     var open by remember { mutableStateOf(false) }
     if (open) MusicDialog { open = false }
     val cs = MaterialTheme.colorScheme
     PanelCard(modifier.clip(RoundedCornerShape(20.dp)).clickable { open = true }, padding = 12.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            MpArt(st.current, if (compact) 44.dp else 56.dp)
+            MpArt(st.current, if (compact) 44.dp else 56.dp, Modifier.alpha(if (locked) 0.5f else 1f))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -232,16 +250,15 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 val cur = st.current
-                val warn = block != null || st.message.isNotBlank()
                 val sub = when {
-                    block != null -> "\uD83D\uDD6F\uFE0F Off for Shabbos until " + mpWhen(block.end)
+                    lockUntil != null -> "\uD83D\uDD6F\uFE0F Locked for Shabbos until " + mpWhen(lockUntil)
                     st.message.isNotBlank() -> st.message
                     cur != null -> listOf(cur.artist, cur.album).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
                     else -> "Tap to pick music"
                 }
                 Text(
-                    Bidi.ltrLine(sub), color = if (warn) Palette.Warn else cs.onSurfaceVariant, fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                    Bidi.ltrLine(sub), color = if (locked || st.message.isNotBlank()) Palette.Warn else cs.onSurfaceVariant,
+                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
             if (output != null) {
@@ -251,7 +268,7 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
                 ) { MpIcon(MpGlyph.BT, cs.onPrimaryContainer, Modifier.size(18.dp)) }
             }
         }
-        if (st.durationMs > 0) {
+        if (st.durationMs > 0 && !locked) {
             LinearProgressIndicator(
                 progress = { (st.positionMs.toFloat() / st.durationMs).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
@@ -262,17 +279,17 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { MusicPlayer.previous() }, enabled = st.current != null) {
+            IconButton(onClick = { MusicPlayer.previous() }, enabled = !locked && st.current != null) {
                 MpIcon(MpGlyph.PREV, LocalContentColor.current)
             }
             FilledIconButton(
                 onClick = { if (st.current == null) open = true else MusicPlayer.toggle() },
-                enabled = st.playing || block == null,
+                enabled = !locked,
                 modifier = Modifier.size(52.dp)
             ) {
                 MpIcon(if (st.playing) MpGlyph.PAUSE else MpGlyph.PLAY, LocalContentColor.current, Modifier.size(28.dp))
             }
-            IconButton(onClick = { MusicPlayer.next() }, enabled = st.current != null) {
+            IconButton(onClick = { MusicPlayer.next() }, enabled = !locked && st.current != null) {
                 MpIcon(MpGlyph.NEXT, LocalContentColor.current)
             }
         }
@@ -287,8 +304,7 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
  */
 @Composable
 fun MusicDialog(onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    LaunchedEffect(Unit) { MusicPlayer.init(context) }
+    rememberMusicReady()
     ReturnWhenIdle(Prefs.current.homeReturnSec, minSeconds = 300) { onDismiss() }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -304,7 +320,7 @@ fun MusicDialog(onDismiss: () -> Unit) {
             val h = maxHeight
             if (w >= 720.dp) {
                 val pane = w * 0.38f
-                val art = minOf(pane - 48.dp, h * 0.40f)
+                val art = minOf(pane - 48.dp, h * 0.32f)
                 Row(Modifier.fillMaxSize().padding(20.dp)) {
                     MpNowPlaying(true, art, Modifier.width(pane).fillMaxHeight().verticalScroll(rememberScrollState()))
                     Spacer(Modifier.width(20.dp))
@@ -353,8 +369,8 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
     val context = LocalContext.current
     val st by MusicPlayer.state.collectAsState()
     val tick = mpTick(10_000)
-    val extras = ExtraPrefs.current
-    val block = remember(tick, extras) { ShabbosGuard.blockedNow() }
+    val lockUntil = st.lockUntil
+    val locked = lockUntil != null
     val output = remember(tick, st.playing) { BluetoothAudio.outputName(context) }
     val cs = MaterialTheme.colorScheme
     val cur = st.current
@@ -363,7 +379,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
         ?: "Pick something from the library"
     Column(modifier, horizontalAlignment = if (big) Alignment.CenterHorizontally else Alignment.Start) {
         if (big) {
-            MpArt(cur, artSize)
+            MpArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
             Spacer(Modifier.height(16.dp))
             Text(
                 Bidi.ltrLine(title), color = cs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
@@ -372,7 +388,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
             Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                MpArt(cur, artSize)
+                MpArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(Bidi.ltrLine(title), color = cs.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -380,13 +396,8 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 }
             }
         }
-        if (block != null) {
-            Text(
-                "\uD83D\uDD6F\uFE0F Locked for Shabbos / Yom Tov until " + mpWhen(block.end),
-                color = Palette.Warn, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(12.dp))
-                    .background(Palette.Warn.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 8.dp)
-            )
+        if (lockUntil != null) {
+            LockBanner(lockUntil, Modifier.padding(top = 10.dp))
         } else if (st.message.isNotBlank()) {
             Text(st.message, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         }
@@ -399,7 +410,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 dragging?.let { MusicPlayer.seekTo((it * st.durationMs).toLong()) }
                 dragging = null
             },
-            enabled = st.durationMs > 0,
+            enabled = !locked && st.durationMs > 0,
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
         )
         Row(Modifier.fillMaxWidth()) {
@@ -412,7 +423,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
             horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { MusicPlayer.previous() }, enabled = cur != null, modifier = Modifier.size(56.dp)) {
+            IconButton(onClick = { MusicPlayer.previous() }, enabled = !locked && cur != null, modifier = Modifier.size(56.dp)) {
                 MpIcon(MpGlyph.PREV, LocalContentColor.current, Modifier.size(32.dp))
             }
             FilledIconButton(
@@ -422,25 +433,25 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                         if (lib.isNotEmpty()) MusicPlayer.playQueue(lib, 0)
                     } else MusicPlayer.toggle()
                 },
-                enabled = st.playing || block == null,
+                enabled = !locked,
                 modifier = Modifier.size(if (big) 76.dp else 64.dp)
             ) {
                 MpIcon(if (st.playing) MpGlyph.PAUSE else MpGlyph.PLAY, LocalContentColor.current, Modifier.size(if (big) 40.dp else 34.dp))
             }
-            IconButton(onClick = { MusicPlayer.next() }, enabled = cur != null, modifier = Modifier.size(56.dp)) {
+            IconButton(onClick = { MusicPlayer.next() }, enabled = !locked && cur != null, modifier = Modifier.size(56.dp)) {
                 MpIcon(MpGlyph.NEXT, LocalContentColor.current, Modifier.size(32.dp))
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = st.shuffle, onClick = { MusicPlayer.setShuffle(!st.shuffle) }, label = { Text("Shuffle") })
-            FilterChip(selected = st.repeat != MusicPlayer.Repeat.OFF, onClick = { MusicPlayer.cycleRepeat() }, label = { Text(st.repeat.label) })
+            FilterChip(selected = st.shuffle, onClick = { MusicPlayer.setShuffle(!st.shuffle) }, label = { Text("Shuffle") }, enabled = !locked)
+            FilterChip(selected = st.repeat != MusicPlayer.Repeat.OFF, onClick = { MusicPlayer.cycleRepeat() }, label = { Text(st.repeat.label) }, enabled = !locked)
         }
         MpVolume()
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
             MpIcon(MpGlyph.BT, if (output != null) cs.primary else cs.onSurfaceVariant, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-                Bidi.ltrLine(output?.let { "Playing on $it" } ?: "Playing on the tablet's speaker"),
+                Bidi.ltrLine(output?.let { "Plays on $it" } ?: "Plays on the tablet's speaker"),
                 color = cs.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
@@ -453,6 +464,13 @@ private fun MpVolume() {
     val am = remember { context.getSystemService(AudioManager::class.java) } ?: return
     val max = remember { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
     var vol by remember { mutableIntStateOf(am.getStreamVolume(AudioManager.STREAM_MUSIC)) }
+    // Follow the tablet's volume buttons too (the slider used to keep its old position).
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_500)
+            vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        }
+    }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text("Volume", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.width(64.dp))
         Slider(
@@ -479,6 +497,7 @@ private fun MpLibrary(modifier: Modifier) {
     val lib by MusicPlayer.library.collectAsState()
     val libStatus by MusicPlayer.libraryStatus.collectAsState()
     val st by MusicPlayer.state.collectAsState()
+    val locked = st.lockUntil != null
     var reload by remember { mutableIntStateOf(0) }
     LaunchedEffect(granted, reload) {
         if (granted && (MusicPlayer.library.value.isEmpty() || reload > 0)) MusicPlayer.loadLibrary(context)
@@ -513,14 +532,18 @@ private fun MpLibrary(modifier: Modifier) {
             FilterChip(selected = byAlbum, onClick = { byAlbum = true }, label = { Text("Albums") })
         }
         Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(filtered, 0) }, enabled = filtered.isNotEmpty()) { Text("Play all") }
+            Button(
+                onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(filtered, 0) },
+                enabled = !locked && filtered.isNotEmpty()
+            ) { Text("Play all") }
             OutlinedButton(
                 onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(filtered, filtered.indices.random()) },
-                enabled = filtered.isNotEmpty()
+                enabled = !locked && filtered.isNotEmpty()
             ) { Text("Shuffle") }
             TextButton(onClick = { reload++ }) { Text("Refresh") }
             Text("${lib.size} tracks", color = cs.onSurfaceVariant, fontSize = 12.sp)
         }
+        if (locked) Hint("Locked for Shabbos / Yom Tov: you can look through the library, but nothing can be played until it ends.")
         if (lib.isEmpty()) {
             Text(
                 libStatus.ifBlank { "No music found." } +
@@ -531,11 +554,11 @@ private fun MpLibrary(modifier: Modifier) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             if (!byAlbum) {
                 itemsIndexed(filtered, key = { _, t -> t.id }) { i, t ->
-                    MpTrackRow(t, st.current?.id == t.id) { MusicPlayer.playQueue(filtered, i) }
+                    MpTrackRow(t, st.current?.id == t.id, enabled = !locked) { MusicPlayer.playQueue(filtered, i) }
                 }
             } else {
                 itemsIndexed(albums, key = { _, g -> g.first().albumId }) { _, g ->
-                    MpAlbumRow(g) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0) }
+                    MpAlbumRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0) }
                 }
             }
         }
@@ -543,14 +566,15 @@ private fun MpLibrary(modifier: Modifier) {
 }
 
 @Composable
-private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, onClick: () -> Unit) {
+private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (current) cs.secondaryContainer else Color.Transparent)
-            .clickable { onClick() }
+            .clickable(enabled = enabled) { onClick() }
+            .alpha(if (enabled) 1f else 0.5f)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -572,11 +596,12 @@ private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, onClick: () -> Un
 }
 
 @Composable
-private fun MpAlbumRow(tracks: List<MusicPlayer.Track>, onClick: () -> Unit) {
+private fun MpAlbumRow(tracks: List<MusicPlayer.Track>, enabled: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val first = tracks.first()
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onClick() }.padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled) { onClick() }
+            .alpha(if (enabled) 1f else 0.5f).padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         MpArt(first, 56.dp)
@@ -589,7 +614,7 @@ private fun MpAlbumRow(tracks: List<MusicPlayer.Track>, onClick: () -> Unit) {
                 color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
-        Text("Play", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        if (enabled) Text("Play", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -636,7 +661,7 @@ private fun MpBluetooth(modifier: Modifier) {
             }
             else -> {
                 Text(
-                    Bidi.ltrLine("Sound is going to: " + (output ?: "the tablet's speaker")),
+                    Bidi.ltrLine("Sound goes to: " + (output ?: "the tablet's speaker")),
                     color = cs.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium
                 )
                 Text("Paired", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
@@ -697,9 +722,11 @@ private fun MpDeviceRow(d: BluetoothAudio.Dev, action: String, busy: Boolean, on
 /** Settings → Music, and the Settings tab of the big player. */
 @Composable
 fun MusicSettings() {
+    rememberMusicReady()
     val x = ExtraPrefs.current
     val tick = mpTick(20_000)
-    val block = remember(tick, x) { ShabbosGuard.blockedNow() }
+    val st by MusicPlayer.state.collectAsState()
+    val block = st.lockUntil
     val next = remember(tick, x) { ShabbosGuard.nextWindow() }
     SectionHeader("Music player", "A tile for music saved on this tablet. Tap it for the big player, the library and Bluetooth speakers.")
     SettingsCard {
@@ -708,17 +735,17 @@ fun MusicSettings() {
         }
         Hint("Its size is set in Screen layout \u2192 Card sizes.")
     }
-    SectionHeader("Shabbos & Yom Tov lock", "Music can't be started by mistake, and anything still playing stops by itself.")
+    SectionHeader("Shabbos & Yom Tov lock", "Music stops by itself when it begins, and nothing can be played until it ends.")
     SettingsCard {
         if (block != null) {
             Text(
-                "\uD83D\uDD6F\uFE0F Locked now until ${mpWhen(block.end)}. These settings can't be changed until then.",
+                "\uD83D\uDD6F\uFE0F Locked now until ${mpWhen(block)}. These settings can't be changed until then.",
                 color = Palette.Warn, fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp)
             )
         } else {
             SwitchRow(
                 "Lock music on Shabbos and Yom Tov",
-                "Recommended. Pauses playback when it begins and won't play until it ends.",
+                "Recommended. Stops playback when it begins and disables every play button until it ends.",
                 x.musicShabbosBlock
             ) { v -> ExtraPrefs.update { it.copy(musicShabbosBlock = v) } }
             if (x.musicShabbosBlock) {

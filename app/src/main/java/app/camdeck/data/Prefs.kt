@@ -14,6 +14,9 @@ object Prefs {
     val settings: StateFlow<AppSettings> = _settings
     val current: AppSettings get() = _settings.value
 
+    /** True once [init] has run and saved settings can be read. */
+    val ready: Boolean get() = ::sp.isInitialized
+
     fun init(context: Context) {
         sp = context.getSharedPreferences("camdeck", Context.MODE_PRIVATE)
         _settings.value = load()

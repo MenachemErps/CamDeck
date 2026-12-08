@@ -40,20 +40,35 @@ data class Extras(
 }
 
 object ExtraPrefs {
-    // Created on first use (after Prefs.init), so reading it never writes state during drawing.
-    private val holder: MutableState<Extras> by lazy {
-        val raw = Prefs.getCache("extras")
-        val v = try { if (raw == null) Extras() else Extras.fromJson(JSONObject(raw)) } catch (_: Exception) { Extras() }
-        mutableStateOf(v)
+    /** Defaults (lock on) used only if something asks before the saved settings are loaded. Never saved. */
+    private val fallback: MutableState<Extras> = mutableStateOf(Extras())
+    @Volatile private var holder: MutableState<Extras>? = null
+
+    /**
+     * The saved settings, loaded on first use after [Prefs.init]. Before, a read that happened before
+     * Prefs was loaded would have kept the defaults for the rest of the run and ignored your choices.
+     */
+    private fun state(): MutableState<Extras> {
+        holder?.let { return it }
+        if (!Prefs.ready) return fallback
+        synchronized(this) {
+            holder?.let { return it }
+            val raw = Prefs.getCache("extras")
+            val v = try { if (raw == null) Extras() else Extras.fromJson(JSONObject(raw)) } catch (_: Exception) { Extras() }
+            val s = mutableStateOf(v)
+            holder = s
+            return s
+        }
     }
 
-    val current: Extras get() = holder.value
+    val current: Extras get() = state().value
 
     @Synchronized
     fun update(transform: (Extras) -> Extras) {
-        val next = transform(holder.value)
-        holder.value = next
-        Prefs.putCache("extras", next.toJson().toString())
+        val s = state()
+        val next = transform(s.value)
+        s.value = next
+        if (Prefs.ready) Prefs.putCache("extras", next.toJson().toString())
         AppState.touch()
     }
 }
