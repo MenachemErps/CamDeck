@@ -6,11 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import app.camdeck.AppState
 import app.camdeck.ui.MainActivity
 import app.camdeck.util.EventLog
 
 object Watchdog {
-    /** Every ~15 minutes, make sure the keep-alive service is running (survives Samsung killing it). */
+    /** Every ~15 minutes, make sure the keep-alive service is running. */
     fun schedulePeriodic(context: Context) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
         val pi = PendingIntent.getBroadcast(
@@ -25,7 +26,7 @@ object Watchdog {
         )
     }
 
-    /** Used by the crash handler: reopen the display shortly after the process dies. */
+    /** Used by the crash handler to reopen the display after the process dies. */
     fun scheduleRelaunch(context: Context, delayMs: Long) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
         val pi = PendingIntent.getActivity(
@@ -45,14 +46,18 @@ object Watchdog {
     }
 
     fun launchMain(context: Context, reason: String) {
-        // After repeated crashes, wait for the crash handler's delayed relaunch instead of reopening
-        // the display every few seconds. A reboot always opens it.
         if (reason != "boot" && CrashGuard.holdingRelaunch()) return
+        // Do not open a second activity when the display is already started. A system dialog
+        // may pause onResume without removing the activity from the visible screen.
+        if (reason == "auto-return" && (AppState.resumed || AppState.activityStarted.value || AppState.isSuppressed())) return
         try {
             context.startActivity(
-                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                Intent(context, MainActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
             )
-            EventLog.log("Watchdog", "Brought display to front ($reason)")
+            // startActivity returning does not prove Android actually foregrounded the window.
+            EventLog.log("Watchdog", "Requested display foreground ($reason)")
         } catch (e: Exception) {
             EventLog.log("Watchdog", "Could not open display ($reason): ${e.message}")
         }
