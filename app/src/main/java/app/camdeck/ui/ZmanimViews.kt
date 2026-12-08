@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.data.AppSettings
 import app.camdeck.data.DEFAULT_ZFIELDS
+import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Placement
 import app.camdeck.data.Prefs
 import app.camdeck.data.ZField
@@ -61,6 +62,7 @@ import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -105,12 +107,26 @@ internal fun upcomingTimes(months: Map<String, List<HolidayItem>>, now: LocalDat
     return out
 }
 
+/**
+ * Settings → Zmanim → "Candle lighting & Shabbos ends: show". With [days] < 7 they are only shown
+ * when the candle lighting or the end is today or at most [days] days away, so they appear before
+ * Shabbos / Yom Tov, stay through it, and disappear after it. 7 = all week.
+ */
+internal fun weeklyVisible(weekly: Map<String, LocalDateTime>, today: LocalDate, days: Int = ExtraPrefs.current.zShabbosDays): Boolean {
+    if (days >= 7) return true
+    return listOfNotNull(weekly["candles"], weekly["shabbosEnds"]).any {
+        ChronoUnit.DAYS.between(today, it.toLocalDate()) in 0..days.toLong()
+    }
+}
+
 private fun zRows(s: AppSettings, day: DailyZmanim.Day?, spot: ZSpot, weekly: Map<String, LocalDateTime>): List<ZRow> {
     val hebrew = s.zNames == ZNames.HEBREW
     val today = LocalDate.now()
+    val weeklyOn = weeklyVisible(weekly, today)
     return s.zFields.filter { it.spot == spot }.distinctBy { it.ck() }.mapNotNull { f ->
         val key = f.ck()
         if (key in DailyZmanim.WEEKLY_KEYS) {
+            if (!weeklyOn) return@mapNotNull null
             val t = weekly[key] ?: return@mapNotNull null
             val base = f.label.ifBlank { DailyZmanim.label(key, hebrew) }
             // Say which day when it isn't today: "Candle lighting Fri".
@@ -149,9 +165,6 @@ private fun rememberNowMinute(): LocalDateTime {
  * A warning shown in front of the zmanim, or "" when all is well:
  *  - "⚠ Dec 6 — not updated" when the data isn't today's;
  *  - "⚠ via Hebcal" when today's times came from the other source because the chosen one failed.
- *    The two sources don't use the same definitions for every zman (Chabad.org's nightfall is
- *    noticeably earlier than Hebcal's 8.5° tzeis, for example), so a silent switch would move
- *    times without anyone knowing why.
  */
 private fun staleNote(day: DailyZmanim.Day?, error: String, s: AppSettings): String {
     if (day == null) return if (error.isNotBlank()) "\u26A0 Zmanim unavailable: $error" else ""
@@ -218,11 +231,9 @@ fun SpreadRow(modifier: Modifier = Modifier, fill: Boolean = true, minGap: Dp = 
 
 /**
  * Which zman gets the highlight (and the countdown):
- *  - the first one still ahead *today*. Before, on a weekday evening after the day's zmanim had
- *    passed, Friday's candle lighting (days away) took the highlight;
+ *  - the first one still ahead *today*;
  *  - during Shabbos / Yom Tov (candle lighting passed, the end still ahead, under ~3 days apart),
  *    "Shabbos/Yom Tov ends" is also eligible, so it stays highlighted through Friday night.
- * Times that passed are dimmed separately (see [ZChip]); weekly times on other days are neither.
  */
 private fun nextToHighlight(rows: List<ZRow>, weekly: Map<String, LocalDateTime>, now: LocalDateTime): ZRow? {
     val today = now.toLocalDate()
@@ -246,10 +257,8 @@ private fun countdown(now: LocalDateTime, t: LocalDateTime): String {
 
 /**
  * One zman. Two-line (label over time) for the clock bar and card, one line for under the video.
- *
- * With Hebrew names the zmanim row runs right to left (first zman on the right). The time part
- * ("4:12", "pm", countdown) is a separate left-to-right block: before, it was mirrored with the
- * row and came out as "pm 4:12" with the countdown on the wrong side.
+ * The time part ("4:12", "pm", countdown) is always a left-to-right block, also when the row of
+ * Hebrew names runs right to left.
  */
 @Composable
 private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now: LocalDateTime, twoLine: Boolean, size: Int, onVideo: Boolean) {
@@ -279,7 +288,6 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
             Modifier.clip(RoundedCornerShape(8.dp)).background(bg).padding(horizontal = 6.dp, vertical = 1.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // padding(end): the gap sits between label and time in either direction.
             Text(r.label, fontSize = (size - 3).sp, color = labelColor, maxLines = 1, modifier = Modifier.padding(end = 4.dp))
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -298,7 +306,6 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
     val months by HebcalMonth.data.collectAsState()
     val now = rememberNowMinute()
     val weekly = remember(st, months, now) { upcomingTimes(months, now) }
-    // Today's preloaded copy wins over a day that couldn't be refreshed (offline at midnight).
     val day = DailyZmanim.current(st, now.toLocalDate())
     val rows = zRows(s, day, spot, weekly)
     val next = nextToHighlight(rows, weekly, now)
@@ -343,10 +350,7 @@ fun ZmanimUnderFeed(s: AppSettings, modifier: Modifier = Modifier, overlay: Bool
     ZLine(s, ZSpot.UNDER_FEED, mod, twoLine = false, size = size, onVideo = overlay, fill = !overlay)
 }
 
-/**
- * Optional card version (side panel / above / below). Same compact chips as the clock bar:
- * label over time, several per line, instead of one zman per full-width row.
- */
+/** Optional card version (side panel / above / below): label over time, several per line. */
 @Composable
 fun ZmanimCard(s: AppSettings, modifier: Modifier = Modifier) {
     Column(
@@ -387,6 +391,7 @@ fun ZmanimSettings(s: AppSettings) {
     var cityDraft by remember(s.zCityId) { mutableStateOf(s.zCityId) }
     var note by remember { mutableStateOf("") }
     val hebrew = s.zNames == ZNames.HEBREW
+    val extras = ExtraPrefs.current
 
     SectionHeader(
         "Zmanim",
@@ -447,6 +452,17 @@ fun ZmanimSettings(s: AppSettings) {
         ChoiceRow("Names", ZNames.entries.map { it to it.label }, s.zNames) { v -> Prefs.update { it.copy(zNames = v) } }
         SliderRow("Text size", s.zFeedTextSp, 11..26, 1, { "$it" }) { v -> Prefs.update { it.copy(zFeedTextSp = v) } }
         SwitchRow("Dim times that passed; highlight the next one with a countdown", null, s.zDimPast) { v -> Prefs.update { it.copy(zDimPast = v) } }
+        ChoiceRow(
+            "Candle lighting & Shabbos ends: show",
+            listOf(
+                7 to "All week",
+                2 to "From 2 days before",
+                1 to "From the day before",
+                0 to "Only Erev Shabbos & Shabbos",
+            ),
+            extras.zShabbosDays
+        ) { v -> ExtraPrefs.update { it.copy(zShabbosDays = v) } }
+        Hint("Yom Tov works the same way. Outside that time the two zmanim are left out, so the other zmanim get the room.")
     }
 
     SettingsCard {

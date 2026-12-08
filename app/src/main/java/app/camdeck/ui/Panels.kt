@@ -58,6 +58,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.camdeck.data.AppSettings
 import app.camdeck.data.ClockPlacement
 import app.camdeck.data.CustomEvent
+import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.HebChange
 import app.camdeck.data.LayoutMode
 import app.camdeck.data.Placement
@@ -96,6 +97,7 @@ sealed class PanelItem {
     data object Month : PanelItem()
     data object Agenda : PanelItem()
     data object Daily : PanelItem()       // daily zmanim card
+    data object Music : PanelItem()
     data class Widget(val slot: WidgetSlot) : PanelItem()
 }
 
@@ -106,6 +108,7 @@ val PanelItem.sizeKey: String
         PanelItem.Month -> "month"
         PanelItem.Agenda -> "agenda"
         PanelItem.Daily -> "zmanim"
+        PanelItem.Music -> "music"
         is PanelItem.Widget -> "w${slot.id}"
     }
 
@@ -115,11 +118,13 @@ val SIZED_CARDS = listOf(
     "month" to "Month calendar",
     "agenda" to "Upcoming events",
     "zmanim" to "Zmanim card",
+    "music" to "Music player",
 )
 
 fun defaultWidth(key: String): Int = when (key) {
     "weather" -> 16
     "month" -> 12
+    "music" -> 12
     else -> 10
 }
 
@@ -129,6 +134,7 @@ fun panelItems(s: AppSettings, where: Placement): List<PanelItem> {
     if (s.monthPlacement == where) out += PanelItem.Month
     if (s.agendaPlacement == where) out += PanelItem.Agenda
     if (s.zPlacement == where) out += PanelItem.Daily
+    if (ExtraPrefs.current.musicPlacement == where) out += PanelItem.Music
     // Safe mode after repeated crashes: Android widgets (the most likely outside cause) stay out.
     if (!CrashGuard.safeMode) s.widgets.filter { it.placement == where }.forEach { out += PanelItem.Widget(it) }
     return out
@@ -152,8 +158,6 @@ fun SidePanel(activity: MainActivity, settings: AppSettings, items: List<PanelIt
 /** Horizontal row of compact cards above or below the camera. Widths are relative. */
 @Composable
 fun Strip(activity: MainActivity, settings: AppSettings, items: List<PanelItem>, modifier: Modifier) {
-    // The row is only as tall as its tallest card (up to the strip height), so a short card
-    // doesn't leave an empty box under the camera.
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
         items.forEach { item ->
             val w = (settings.cardWidths[item.sizeKey] ?: defaultWidth(item.sizeKey)).coerceIn(3, 50)
@@ -169,6 +173,7 @@ fun PanelItemView(activity: MainActivity, settings: AppSettings, item: PanelItem
         PanelItem.Month -> MonthCalendarCard(settings, compact, modifier)
         PanelItem.Agenda -> AgendaCard(compact, modifier)
         PanelItem.Daily -> ZmanimCard(settings, modifier)
+        PanelItem.Music -> MusicCard(compact, modifier)
         is PanelItem.Widget -> WidgetCard(activity, settings, item.slot, compact, modifier)
     }
 }
@@ -207,11 +212,8 @@ private fun timePattern(s: AppSettings) = when {
  * True once the Hebrew date has moved to tomorrow, per Settings → Clock & Hebrew date:
  * at shkiah or tzeis, or at midnight. Where the time comes from, best first:
  *  1. today's zmanim (Chabad.org / Hebcal, or today's preloaded copy);
- *  2. calculated on the tablet from the weather location ([SunCalc]: sunset, or the sun 8.5°
- *     down for tzeis), so it works with no internet and before anything has loaded;
+ *  2. calculated on the tablet from the weather location ([SunCalc]);
  *  3. the weather sunset (only if no location is set).
- * Before, 2 didn't exist: with the zmanim not loaded yet (start-up) or failing, and National
- * Weather Service weather (which has no sunset of its own), the date never rolled.
  */
 internal fun hebRolled(s: AppSettings, day: DailyZmanim.Day? = DailyZmanim.state.value.day): Boolean {
     val now = LocalDateTime.now()
@@ -258,8 +260,7 @@ private fun VBar() {
 
 /**
  * "Tomorrow 7:30pm Title". Always laid out left to right with the title as its own piece, so a
- * Hebrew title can't pull the time to the other side (that happened in 24-hour mode, where the
- * line has no English letter before the title) or turn "+2" into "2+".
+ * Hebrew title can't pull the time to the other side or turn "+2" into "2+".
  */
 private fun eventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean): String {
     val today = LocalDate.now()
@@ -275,10 +276,8 @@ private fun eventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean): String 
 /**
  * Clock bar above or below the camera, left to right:
  * time | date + Hebrew date (+ parsha / holiday) | your events in red | zmanim | weather | settings.
- * Every part is its own column in one row, so nothing can draw over anything else; zmanim wrap to
- * a second line when space runs out. The date and event columns get at most a share of the bar's
- * width, so on a narrow (portrait) screen they shorten with … instead of pushing the settings
- * button off the end.
+ * The date and event columns get at most a share of the bar's width, so on a narrow (portrait)
+ * screen they shorten with … instead of pushing the settings button off the end.
  */
 @Composable
 fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit) {
@@ -295,11 +294,12 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
     val extras = remember(months, minute / 10, s.hebrewDateHebrew) { todayExtras(months, s.hebrewDateHebrew) }
     val events = remember(minute, s.customEvents, s.eventsInClock) { EventStore.clockItems(s) }
     // Fact button: about the Hebrew date shown (tomorrow's once it has rolled over at shkiah /
-    // tzeis). Vort button: on the parsha, Fridays only.
+    // tzeis). Vort button: Fridays (every day in test mode), for the coming Shabbos's parsha.
     var torah by remember { mutableStateOf<TorahBits.Kind?>(null) }
     val today = LocalDate.now()
     torah?.let { k ->
-        TorahBitDialog(k, if (rolled) today.plusDays(1) else today, rolled) { torah = null }
+        val d = if (k == TorahBits.Kind.VORT) vortDate(today) else if (rolled) today.plusDays(1) else today
+        TorahBitDialog(k, d, rolled) { torah = null }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val dateMax = minOf(360.dp, maxWidth * 0.34f)
@@ -336,13 +336,11 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
                         TorahChip("\uD83D\uDCA1", { torah = TorahBits.Kind.FACT }, Modifier.padding(start = 6.dp))
                         if (isVortDay(today)) TorahChip("\uD83D\uDCDC Vort", { torah = TorahBits.Kind.VORT }, Modifier.padding(start = 4.dp))
                         if (s.clockShowParsha && extras.isNotEmpty()) {
-                            // The dot is its own piece so it stays next to the date; before, with Hebrew
-                            // names, it jumped to the far (right) end of the parsha / holiday text.
                             Text("\u00B7", color = Palette.TextDim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 6.dp))
                             Text(
                                 Bidi.join(extras, " \u00B7 ", rtl = s.hebrewDateHebrew),
                                 color = Palette.TextDim, fontSize = 13.sp, lineHeight = 18.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                             )
                         }
                     }
@@ -350,7 +348,6 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
             }
             if (events.isNotEmpty()) {
                 VBar()
-                // At most two lines, like the date block; the rest are counted, never drawn on top.
                 Column(Modifier.widthIn(max = eventsMax)) {
                     events.take(2).forEachIndexed { i, (day, ev) ->
                         val more = if (i == 1 && events.size > 2) "  +${events.size - 2}" else ""
@@ -393,9 +390,8 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
 }
 
 /**
- * Clock pill floating over the video in camera-only layout. Shows the Hebrew date (rolling over at
- * shkiah / tzeis like the clock bar) and the next of your events in red, which used to exist only
- * in the clock bar of the other layouts.
+ * Clock pill floating over the video in camera-only layout: time, Hebrew date (rolling over at
+ * shkiah / tzeis like the clock bar), the next of your events in red, and the temperature.
  */
 @Composable
 fun MiniClockOverlay(s: AppSettings, modifier: Modifier) {
@@ -495,7 +491,6 @@ fun WeatherCard(s: AppSettings, modifier: Modifier) {
         val ageMin = ((now - w.fetchedAt) / 60_000).toInt()
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
             WeatherHeader(s, w)
-            // Old data is marked on every card size (it used to show only on tall cards).
             if (!showDays && ageMin > 60) {
                 Text("\u26A0 Updated ${ageText(ageMin)} ago", color = Palette.Warn, fontSize = 10.sp, maxLines = 1)
             }
@@ -635,7 +630,6 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
     }
     var shown by remember { mutableStateOf(YearMonth.now()) }
     val thisMonth = YearMonth.from(today)
-    // Browsing another month snaps back after a minute.
     LaunchedEffect(shown, thisMonth) {
         if (shown != thisMonth) {
             delay(60_000)
@@ -653,8 +647,6 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
     val hebrewHeader = remember(shown, s.hebrewDateHebrew) {
         if (s.hebrewDateHebrew) HebrewDate.monthRangeHebrew(shown) else HebrewDate.monthRange(shown)
     }
-    // When the clock bar already shows today's date, the month title is repeated information:
-    // hide it while showing the current month. Swipe to another month and the title and arrows return.
     var detail by remember { mutableStateOf(false) }
     val dateInClock = s.clockPlacement != ClockPlacement.OFF && s.layout == LayoutMode.SIDE_PANEL
     val slim = s.monthCompactHeader && dateInClock && shown == thisMonth
@@ -662,7 +654,6 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
     var scanning by remember { mutableStateOf(false) }
     if (detail) CalendarDetailDialog(s) { detail = false }
     if (scanning) InviteScanDialog(today, startWithCamera = true) { scanning = false }
-    // Swipe left/right anywhere on the card to change month.
     var drag by remember { mutableStateOf(0f) }
     val swipe = Modifier.pointerInput(Unit) {
         detectHorizontalDragGestures(
@@ -675,7 +666,6 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
             onDragCancel = { drag = 0f },
         ) { change, amount -> change.consume(); drag += amount }
     }
-    // Invitation button: under the day grid on the right, next to the list of upcoming days.
     @Composable
     fun ScanButton() {
         Column(
@@ -719,9 +709,6 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
                 )
             }
         }
-        // The weeks (and the list of upcoming days) scroll when the card is shorter than they need,
-        // for example above/below the camera or with a fixed card height. Rows never shrink below
-        // a readable size; with room to spare they stretch to fill the card.
         val weeks = cells.size / 7
         BoxWithConstraints(Modifier.fillMaxWidth().then(if (compact) Modifier.weight(1f) else Modifier)) {
             val rowH = if (compact && constraints.hasBoundedHeight) maxOf(34.dp, maxHeight / weeks) else 42.dp
@@ -838,7 +825,6 @@ internal fun Dot(color: Color) {
 private fun HolidayList(items: List<HolidayItem>, today: LocalDate, s: AppSettings) {
     val shown = mutableListOf<HolidayItem>()
     val seen = mutableSetOf<String>()
-    // Skip what is already on screen elsewhere.
     val parshaInClock = s.clockShowParsha && s.showHebrewDate && s.clockPlacement != ClockPlacement.OFF
     for (h in items) {
         if (h.date.isBefore(today)) continue
@@ -855,8 +841,6 @@ private fun HolidayList(items: List<HolidayItem>, today: LocalDate, s: AppSettin
     shown.forEach { h ->
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
             Text(h.date.format(fmt), color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.width(52.dp))
-            // ltrLine: a Hebrew name starts right next to the date, like an English one, instead
-            // of jumping to the far right edge of the card.
             Text(
                 Bidi.ltrLine(if (s.hebrewDateHebrew && h.hebrew.isNotBlank()) h.hebrew else h.title),
                 color = if (h.major) Palette.Accent2 else Palette.Text, fontSize = 13.sp,
@@ -872,7 +856,6 @@ private fun HolidayList(items: List<HolidayItem>, today: LocalDate, s: AppSettin
 fun AgendaCard(compact: Boolean, modifier: Modifier) {
     val context = LocalContext.current
     val events by CalendarRepository.events.collectAsState()
-    // Tap an event: the same Google-style event card as the big calendar.
     var open by remember { mutableStateOf<CalEvent?>(null) }
     var editing by remember { mutableStateOf<CustomEvent?>(null) }
     open?.let { ev ->
