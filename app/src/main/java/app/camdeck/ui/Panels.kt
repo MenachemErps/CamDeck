@@ -8,6 +8,13 @@ import android.view.MotionEvent
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -309,7 +316,7 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val hasZmanim = s.zFields.any { it.spot == ZSpot.CLOCK }
         val crowded = events.isNotEmpty() || hasZmanim
-        val hebMax = maxWidth * 0.32f
+        val hebMax = maxWidth * 0.36f
         val eventsMax = maxWidth * (if (hasZmanim) 0.26f else 0.40f)
         val datePattern = if (maxWidth < 520.dp) "EEE, MMM d" else "EEEE, MMM d"
         Row(
@@ -347,22 +354,26 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
             // Hebrew date, with the fact / vort buttons and the holiday / parsha under it.
             if (s.showHebrewDate) {
                 VBar()
+                // Line 1: the Hebrew date with the fact / vort buttons right after it.
+                // Line 2: holiday and parsha, with the whole column width to themselves.
+                // Before, the buttons shared line 2 with the holiday text, and a right-to-left
+                // holiday name ran into the Vort button and was cut off.
                 Column(if (crowded) Modifier.widthIn(max = hebMax) else Modifier.weight(1f)) {
-                    Text(
-                        hebDate, color = Palette.Accent, fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                        TorahChip("\uD83D\uDCA1", { torah = TorahBits.Kind.FACT })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            hebDate, color = Palette.Accent, fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                        )
+                        TorahChip("\uD83D\uDCA1", { torah = TorahBits.Kind.FACT }, Modifier.padding(start = 8.dp))
                         if (isVortDay(today)) TorahChip("\uD83D\uDCDC Vort", { torah = TorahBits.Kind.VORT }, Modifier.padding(start = 4.dp))
-                        if (s.clockShowParsha && extras.isNotEmpty()) {
-                            Text(
-                                Bidi.join(extras, "  \u00B7  ", rtl = s.hebrewDateHebrew),
-                                color = Palette.TextDim, fontSize = 15.sp, lineHeight = 18.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 10.dp).weight(1f, fill = false)
-                            )
-                        }
+                    }
+                    if (s.clockShowParsha && extras.isNotEmpty()) {
+                        Text(
+                            Bidi.join(extras, "  \u00B7  ", rtl = s.hebrewDateHebrew),
+                            color = Palette.TextDim, fontSize = 14.sp, lineHeight = 18.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
                     }
                 }
             }
@@ -735,17 +746,30 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
                 DayOfWeek.THURSDAY, DayOfWeek.FRIDAY, DayOfWeek.SATURDAY)
             order.forEach { dow ->
                 Text(
-                    dow.getDisplayName(TextStyle.SHORT, Locale.getDefault()),
+                    dow.getDisplayName(TextStyle.SHORT, Locale.getDefault()).uppercase(Locale.getDefault()),
                     color = if (dow == DayOfWeek.SATURDAY) Palette.Accent else Palette.TextDim,
-                    fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f)
+                    fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.6.sp,
+                    textAlign = TextAlign.Center, modifier = Modifier.weight(1f).padding(bottom = 2.dp)
                 )
             }
         }
-        val weeks = cells.size / 7
         BoxWithConstraints(Modifier.fillMaxWidth().then(if (compact) Modifier.weight(1f) else Modifier)) {
-            val rowH = if (compact && constraints.hasBoundedHeight) maxOf(34.dp, maxHeight / weeks) else 42.dp
+            val boxH = maxHeight
+            val bounded = constraints.hasBoundedHeight
+            AnimatedContent(
+                targetState = shown,
+                transitionSpec = {
+                    val dir = if (targetState > initialState) 1 else -1
+                    (slideInHorizontally(tween(260)) { w -> dir * w / 3 } + fadeIn(tween(260))) togetherWith
+                        (slideOutHorizontally(tween(200)) { w -> -dir * w / 3 } + fadeOut(tween(200)))
+                },
+                label = "month"
+            ) { ym ->
+            val monthCells = remember(ym) { buildCells(ym) }
+            val weeks = monthCells.size / 7
+            val rowH = if (compact && bounded) maxOf(34.dp, boxH / weeks) else 42.dp
             Column(Modifier.fillMaxWidth().then(if (compact) Modifier.fillMaxHeight().verticalScroll(rememberScrollState()) else Modifier)) {
-                cells.chunked(7).forEach { week ->
+                monthCells.chunked(7).forEach { week ->
                     Row(Modifier.fillMaxWidth().height(rowH)) {
                         week.forEachIndexed { col, cell ->
                             DayCell(
@@ -763,6 +787,7 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
                 }
                 if (compact) Bottom()
             }
+            }
         }
         if (!compact) Bottom()
     }
@@ -774,15 +799,18 @@ internal fun NavText(label: String, onClick: () -> Unit) {
     val arrow = label.length == 1
     Box(
         Modifier
-            .padding(horizontal = 4.dp)
-            .then(if (arrow) Modifier.size(48.dp) else Modifier.height(40.dp))
-            .clip(RoundedCornerShape(12.dp))
+            .padding(horizontal = 3.dp)
+            .then(if (arrow) Modifier.size(44.dp) else Modifier.height(36.dp))
+            .clip(if (arrow) CircleShape else RoundedCornerShape(50))
             .background(Palette.CardHi)
             .clickable { onClick() }
-            .padding(horizontal = if (arrow) 0.dp else 12.dp),
+            .padding(horizontal = if (arrow) 0.dp else 14.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = Palette.Text, fontSize = if (arrow) 30.sp else 14.sp, lineHeight = if (arrow) 30.sp else 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            label, color = Palette.Text, fontSize = if (arrow) 26.sp else 13.sp, lineHeight = if (arrow) 26.sp else 15.sp,
+            fontWeight = if (arrow) FontWeight.Normal else FontWeight.SemiBold
+        )
     }
 }
 
@@ -802,48 +830,50 @@ private fun DayCell(
     hebrewLetters: Boolean,
     modifier: Modifier,
 ) {
-    Box(modifier.padding(1.dp)) {
+    Box(modifier.padding(1.5.dp)) {
         if (cell != null) {
             val isToday = cell.date == today
+            val past = cell.date.isBefore(today)
             val major = holidays?.any { it.major } == true
             val holiday = holidays?.any { it.category == "holiday" } == true
             val roshChodesh = holidays?.any { it.category == "roshchodesh" } == true
             val bg = when {
-                isToday -> Palette.Accent.copy(alpha = 0.25f)
-                major -> Palette.Accent2.copy(alpha = 0.20f)
-                shabbos -> Palette.CardHi
+                major -> Palette.Accent2.copy(alpha = 0.16f)
+                shabbos -> Palette.CardHi.copy(alpha = 0.7f)
                 else -> Color.Transparent
             }
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(bg)
-                    .padding(horizontal = 3.dp, vertical = 2.dp)
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceBetween) {
+            val heb = when {
+                cell.hDay == 1 && hebrewLetters -> cell.hMonthHe
+                cell.hDay == 1 -> cell.hMonth.take(5)
+                hebrewLetters -> HebrewDate.gematria(cell.hDay)
+                else -> "${cell.hDay}"
+            }
+            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(bg)) {
+                Column(Modifier.fillMaxSize().padding(top = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).background(if (isToday) Palette.Accent else Color.Transparent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "${cell.date.dayOfMonth}",
+                            color = when {
+                                isToday -> Palette.OnAccent
+                                holiday -> Palette.Accent2
+                                past -> Palette.TextDim
+                                else -> Palette.Text
+                            },
+                            fontSize = 12.sp, lineHeight = 13.sp,
+                            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1, softWrap = false
+                        )
+                    }
                     Text(
-                        "${cell.date.dayOfMonth}",
-                        color = if (isToday) Palette.Accent else Palette.Text,
-                        fontSize = 13.sp, lineHeight = 15.sp,
-                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
-                        maxLines = 1, softWrap = false
-                    )
-                    Text(
-                        when {
-                            cell.hDay == 1 && hebrewLetters -> cell.hMonthHe
-                            cell.hDay == 1 -> cell.hMonth.take(5)
-                            hebrewLetters -> HebrewDate.gematria(cell.hDay)
-                            else -> "${cell.hDay}"
-                        },
-                        color = if (cell.hDay == 1) Palette.Accent2 else Palette.TextDim,
-                        fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.padding(start = 2.dp).weight(1f, fill = false)
+                        heb,
+                        color = if (cell.hDay == 1) Palette.Accent2 else Palette.TextDim.copy(alpha = if (past) 0.6f else 1f),
+                        fontSize = 10.sp, lineHeight = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (holiday) Dot(Palette.Accent2)
                     if (roshChodesh) Dot(Palette.Accent)
                     if (hasEvent) Dot(Palette.Good)

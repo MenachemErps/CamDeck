@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.camdeck.data.AiKeys
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Prefs
 import app.camdeck.info.TorahBits
@@ -57,12 +58,12 @@ private val Gold = Color(0xFFE0B45A)
 @Composable
 fun TorahChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Text(
-        label, color = Gold, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+        label, color = Gold, fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
         modifier = modifier
             .clip(RoundedCornerShape(50))
             .background(Gold.copy(alpha = 0.14f))
             .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .padding(horizontal = 7.dp, vertical = 2.dp)
     )
 }
 
@@ -215,7 +216,7 @@ fun TorahBitsSettings() {
     val tick by TorahBits.tick.collectAsState()
     val factLeft = remember(tick) { TorahBits.left(TorahBits.Kind.FACT) }
     val vortLeft = remember(tick) { TorahBits.left(TorahBits.Kind.VORT) }
-    val hasKey = Prefs.current.visionKey.isNotBlank()
+    val hasKey = AiKeys.hasAny(Prefs.current)
     val x = ExtraPrefs.current
     var testing by remember { mutableStateOf(false) }
     if (testing) TorahBitDialog(TorahBits.Kind.VORT, vortDate(), false) { testing = false }
@@ -227,7 +228,7 @@ fun TorahBitsSettings() {
         Text("Left today: $factLeft of ${TorahBits.DAILY_LIMIT} facts \u00B7 $vortLeft of ${TorahBits.DAILY_LIMIT} vorts", color = Palette.Text, fontSize = 15.sp)
         Hint(
             "Each is limited to ${TorahBits.DAILY_LIMIT} new requests a day; the count starts again at midnight. Reopening a date's fact or this week's vort shows the saved one and doesn't count. " +
-                "They use the AI service and key from Settings \u2192 Calendar & events \u2192 Invitation scanner."
+                "They use the AI service and keys from Settings \u2192 AI & API keys (with backups)."
         )
         if (!hasKey) Hint("No AI key set yet, so the buttons will say how to set it up.")
         OutlinedButton(onClick = { TorahBits.resetLimits() }, modifier = Modifier.padding(vertical = 6.dp)) {
