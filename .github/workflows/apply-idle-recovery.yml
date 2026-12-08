@@ -2,6 +2,7 @@ name: Apply camera idle recovery
 on:
   push:
     branches: [fix/camera-idle-recovery]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -43,9 +44,6 @@ jobs:
           replacement = '''    LaunchedEffect(session, started) {
         if (started) {
             session.ensureRunning()
-            // Android can briefly stop/recreate the video surface during lock/unlock.
-            // While the dashboard remains visible, recover any stopped or idle session.
-            // Never restart in the background: the next onStart creates a fresh surface.
             while (true) {
                 delay(3_000L)
                 session.ensureRunning()
