@@ -12,6 +12,7 @@ import app.camdeck.AppState
 import app.camdeck.BuildConfig
 import app.camdeck.data.AppSettings
 import app.camdeck.util.EventLog
+import app.camdeck.util.NetBudget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,7 +28,13 @@ import java.net.URI
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** GitHub release updater. A tag v1.0.N corresponds to Android versionCode N. */
+/**
+ * GitHub release updater. A tag v1.0.N corresponds to Android versionCode N.
+ *
+ * Network use: the check is one small request. An automatic update downloads the APK at the
+ * shared background pace ([NetBudget.bulk]) after the cameras are settled, so a 30 MB download
+ * doesn't crowd out the live video; an update started from Settings downloads at full speed.
+ */
 object UpdateManager {
     data class Release(
         val tag: String,
@@ -62,8 +69,10 @@ object UpdateManager {
         Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
 
     fun startCheck(s: AppSettings) { scope.launch { check(s) } }
-    fun startInstall(context: Context, s: AppSettings, rel: Release) {
-        scope.launch { downloadAndInstall(context.applicationContext, s, rel) }
+
+    /** [background] = automatic update: paced download, after the cameras settle. */
+    fun startInstall(context: Context, s: AppSettings, rel: Release, background: Boolean = false) {
+        scope.launch { downloadAndInstall(context.applicationContext, s, rel, background) }
     }
 
     private fun versionFromTag(tag: String): Int =
@@ -131,16 +140,17 @@ object UpdateManager {
         } finally { checking.set(false) }
     }
 
-    private suspend fun downloadAndInstall(context: Context, s: AppSettings, rel: Release) {
+    private suspend fun downloadAndInstall(context: Context, s: AppSettings, rel: Release, background: Boolean) {
         if (!busy.compareAndSet(false, true)) return
         try {
             val repo = s.updateRepo.trim().trim('/')
             if (!repo.matches(repoPattern)) throw IOException("Invalid update repository")
             if (versionFromTag(rel.tag) != rel.versionCode || rel.versionCode <= BuildConfig.VERSION_CODE)
                 throw IOException("Refusing invalid, older, or already installed update ${rel.tag}")
+            if (background) NetBudget.awaitQuiet(5 * 60_000L)
             // An available release may be stale after a repository setting change or another update.
-            EventLog.log("Update", "Downloading ${rel.tag} from $repo")
-            val file = download(context, s, rel)
+            EventLog.log("Update", "Downloading ${rel.tag} from $repo" + if (background) " (in the background, paced)" else "")
+            val file = download(context, s, rel, background)
             _state.value = State.Installing("Installing ${rel.tag}…")
             install(context, file)
         } catch (e: Exception) {
@@ -149,7 +159,7 @@ object UpdateManager {
         } finally { busy.set(false) }
     }
 
-    private fun download(context: Context, s: AppSettings, rel: Release): File {
+    private fun download(context: Context, s: AppSettings, rel: Release, paced: Boolean): File {
         val out = File(context.cacheDir, "camdeck-update.apk")
         _state.value = State.Downloading(rel, 0f)
         var c: HttpURLConnection
@@ -168,8 +178,9 @@ object UpdateManager {
             var lastPct = -1
             c.inputStream.use { input ->
                 out.outputStream().use { output ->
-                    val buf = ByteArray(64 * 1024)
+                    val buf = ByteArray(NetBudget.CHUNK)
                     while (true) {
+                        if (paced) NetBudget.bulk.acquireBlocking(buf.size)
                         val n = input.read(buf)
                         if (n < 0) break
                         output.write(buf, 0, n)

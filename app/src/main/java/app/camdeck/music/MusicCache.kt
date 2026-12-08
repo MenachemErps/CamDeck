@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.util.EventLog
+import app.camdeck.util.NetBudget
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mssmb2.SMB2CreateDisposition
@@ -36,9 +37,11 @@ import java.util.EnumSet
  *
  *  - While a track streams from the start, what arrives is also written to a file; when the
  *    whole track has arrived it becomes a cached copy and every later play reads the file.
- *  - The next network track in the queue is downloaded ahead, in one go, while the current one
- *    plays: the network is busy for a few seconds per track instead of all the time, and a short
- *    Wi-Fi drop doesn't stop the music.
+ *  - The next network track in the queue is downloaded ahead while the current one plays, so a
+ *    short Wi-Fi drop doesn't stop the music. It waits until the cameras are settled and then
+ *    runs at the shared background pace ([NetBudget.bulk]), slowing to a trickle whenever a
+ *    camera starts or freezes. Before, it pulled the whole file at full Wi-Fi speed, which could
+ *    make the live video stutter for several seconds at every track change.
  *  - Album art for network tracks: the picture inside the file (read from the cached copy, or
  *    from the player while it plays) or a cover.jpg / folder.jpg in the same folder on the share,
  *    each looked up once and saved.
@@ -196,12 +199,17 @@ object MusicCache {
 
     // ------------------------------------------------------------ download ahead
 
-    /** Downloads [t] completely in the background (after [delayMs]), unless it is cached already. */
-    fun prefetch(t: MusicPlayer.Track?, delayMs: Long = 15_000) {
+    /**
+     * Downloads [t] completely in the background, unless it is cached already. Starts after
+     * [delayMs] (so the track that just started has filled its own buffer first) and once the
+     * cameras are settled, then runs at the shared background pace.
+     */
+    fun prefetch(t: MusicPlayer.Track?, delayMs: Long = 30_000) {
         prefetchJob?.cancel()
         if (t == null || !t.isNetwork || !enabled) return
         prefetchJob = scope.launch {
             delay(delayMs)
+            NetBudget.awaitQuiet(120_000)
             val uri = t.uri
             if (cached(uri) != null) return@launch
             val opened = try { SmbDataSource.openRemote(uri) } catch (e: Exception) { return@launch }
@@ -211,12 +219,14 @@ object MusicCache {
                 try { file.close() } catch (_: Exception) {}
                 return@launch
             }
-            val buf = ByteArray(1024 * 1024)
+            val buf = ByteArray(NetBudget.CHUNK)
             try {
                 var pos = 0L
                 while (pos < size) {
                     ensureActive()
-                    val n = file.read(buf, pos, 0, minOf(buf.size.toLong(), size - pos).toInt())
+                    val want = minOf(buf.size.toLong(), size - pos).toInt()
+                    NetBudget.bulk.acquire(want)
+                    val n = file.read(buf, pos, 0, want)
                     if (n <= 0) break
                     w.append(pos, buf, n)
                     pos += n
@@ -329,7 +339,10 @@ object MusicCache {
             val out = ByteArray(size)
             var pos = 0
             while (pos < size) {
-                val n = f.read(out, pos.toLong(), pos, size - pos)
+                // Paced like the other background downloads (a cover can be several MB).
+                val want = minOf(NetBudget.CHUNK, size - pos)
+                NetBudget.bulk.acquireBlocking(want)
+                val n = f.read(out, pos.toLong(), pos, want)
                 if (n <= 0) break
                 pos += n
             }

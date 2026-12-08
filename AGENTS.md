@@ -50,7 +50,7 @@ Some AI upload tools replace web-address host names with a placeholder. To stay 
 | `ui/EventEditor.kt`, `ui/InviteScan.kt` | Event editor (review before save), scanner UI |
 | `info/ImmichMemories.kt`, `ui/ImmichViews.kt` | Immich memories photo card, viewer and Settings → Photos (memories only, key encrypted) |
 | `music/MusicCache.kt` | Network music saved on the tablet, next track fetched ahead, album art for network tracks |
-| `util/` | `EventLog` (Diagnostics), `NetUtil`, `NetworkMonitor`, `SunCalc` |
+| `util/` | `EventLog` (Diagnostics), `NetUtil`, `NetworkMonitor`, `NetBudget` (network priority for the video), `SunCalc` |
 
 ## Conventions
 
@@ -58,6 +58,7 @@ Some AI upload tools replace web-address host names with a placeholder. To stay 
 - Secrets (API keys, tokens) are never exported, backed up or logged.
 - Hebrew text: use `bidiStyle()` for mixed-direction strings.
 - Zmanim keys are the same for every source (`alos`, `shma`, `shkiah`, `candles`, `shabbosEnds`, …). Only the first zman still ahead today is highlighted, plus "Shabbos/Yom Tov ends" while Shabbos/Yom Tov is in progress.
+- The camera video has network priority. Background requests call `NetBudget.awaitQuiet()` first; large transfers read in `NetBudget.CHUNK` pieces through `NetBudget.bulk` (or `NetBudget.playback` for music being played). Never add a full-speed bulk download.
 - Downloads go through a mutex; failures keep the last good data on screen and say it's stale.
 - Calendar copies are never duplicated or silently re-created; a missing copy is reported instead. Before inserting a copy, `EventStore.mirror` re-links an identical existing one; tablet events matching a CamDeck event's title and start are hidden from CamDeck's views even when the saved copy ID is missing.
 - Pop-ups use `ReturnWhenIdle` so the camera is never left covered. Home screen edit mode does too (it saves and leaves).
