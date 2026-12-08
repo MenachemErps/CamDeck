@@ -1,0 +1,499 @@
+package app.camdeck.info
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import android.util.LruCache
+import app.camdeck.data.ExtraPrefs
+import app.camdeck.data.Prefs
+import app.camdeck.util.EventLog
+import app.camdeck.util.HttpException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyStore
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Immich "memories" for the photo card: only the photos Immich itself features as memories
+ * ("On this day", years ago) for today, or for each day of the last week. Nothing else in the
+ * library can be reached from CamDeck:
+ *  - the only calls made are GET /api/memories (the list) and GET /api/assets/{id}/thumbnail for
+ *    the photos in that list ([image] refuses any other id);
+ *  - there is no search, no albums, no timeline and no originals;
+ *  - recommended key permissions are only memory.read and asset.view, so the server enforces it too
+ *    (the connection test warns when the key can do more).
+ *
+ * The API key is encrypted with a key kept in the Android Keystore (like the network-share
+ * passwords), never logged, never in backups or exports.
+ *
+ * Network use: the memory list is downloaded once a day (and again every 6 hours, or when you
+ * tap Refresh). Pictures are saved on the tablet, so the slideshow never downloads the same picture
+ * twice. If the server is down, yesterday's list and the saved pictures keep showing.
+ */
+object ImmichMemories {
+    data class Photo(
+        val id: String,
+        val year: Int,
+        /** The day this memory is for ("On this day" date), e.g. today or 3 days ago. */
+        val forDate: LocalDate,
+        val takenAt: String,
+        val isVideo: Boolean,
+        val place: String,
+    ) {
+        val yearsAgo: Int get() = (forDate.year - year).coerceAtLeast(0)
+        fun toJson(): JSONObject = JSONObject().put("id", id).put("y", year).put("d", forDate.toString())
+            .put("t", takenAt).put("v", isVideo).put("p", place)
+
+        companion object {
+            fun fromJson(o: JSONObject) = Photo(
+                o.getString("id"), o.optInt("y"), LocalDate.parse(o.getString("d")),
+                o.optString("t"), o.optBoolean("v"), o.optString("p"),
+            )
+        }
+    }
+
+    data class State(
+        val photos: List<Photo> = emptyList(),
+        val status: String = "",
+        val loading: Boolean = false,
+        /** When the list was last downloaded (0 = never). */
+        val updatedAt: Long = 0,
+        /** Which day (or the last day of the week) the list is for. */
+        val forDate: LocalDate? = null,
+        val week: Boolean = false,
+    )
+
+    private const val KEY_ALIAS = "camdeck_immich"
+    private const val CACHE_KEY = "immich_memories"
+    private const val SECRET_KEY = "immich_key"
+    private const val MAX_PHOTOS = 80
+    private const val MAX_DISK = 300L * 1024 * 1024
+    private const val REFRESH_MS = 6 * 3600_000L
+
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state
+    private val _keyTick = MutableStateFlow(0)
+    /** Goes up when the API key is saved or removed, so screens re-check [configured]. */
+    val keyTick: StateFlow<Int> = _keyTick
+    private val lock = Mutex()
+    private var restored = false
+
+    private val mem = object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    // ------------------------------------------------------------ server address and key
+
+    /** "photos.example.com", "192.168.1.5:2283", "https://<scrubbed-url-domain>" → base address without a trailing slash or /api. */
+    fun cleanUrl(raw: String): String {
+        var s = raw.trim().trimEnd('/')
+        if (s.isEmpty()) return ""
+        if (!s.contains("://")) s = "<scrubbed-url-domain>"
+        if (s.endsWith("/api", ignoreCase = true)) s = s.dropLast(4)
+        return s.trimEnd('/')
+    }
+
+    fun hasKey(): Boolean = Prefs.getCache(SECRET_KEY) != null
+
+    fun configured(): Boolean = ExtraPrefs.current.immichUrl.isNotBlank() && hasKey()
+
+    fun saveKey(key: String) {
+        val k = key.trim()
+        if (k.isEmpty()) return
+        Prefs.putCache(SECRET_KEY, encrypt(k))
+        _keyTick.value = _keyTick.value + 1
+        EventLog.log("Photos", "Immich API key saved")
+    }
+
+    fun forget() {
+        Prefs.removeCache(SECRET_KEY)
+        Prefs.removeCache(CACHE_KEY)
+        _state.value = State()
+        mem.evictAll()
+        _keyTick.value = _keyTick.value + 1
+        EventLog.log("Photos", "Immich API key removed")
+    }
+
+    private fun secretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        g.init(
+            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return g.generateKey()
+    }
+
+    private fun encrypt(s: String): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, secretKey())
+        val ct = c.doFinal(s.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(c.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
+    }
+
+    private fun apiKey(): String? {
+        val s = Prefs.getCache(SECRET_KEY) ?: return null
+        return try {
+            val parts = s.split(":", limit = 2)
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)))
+            String(c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // ------------------------------------------------------------ HTTP
+
+    private fun friendly(e: Throwable): String {
+        val m = generateSequence(e) { it.cause }.mapNotNull { it.message }.joinToString(" ").lowercase()
+        return when {
+            e is HttpException && e.code == 401 -> "The API key was refused. Create a new one in Immich (Account settings \u2192 API keys)."
+            e is HttpException && e.code == 403 -> "The API key isn't allowed to read memories. Give it the memory.read and asset.view permissions."
+            e is HttpException && e.code == 404 -> "That address answered, but it doesn't look like an Immich server (or it's too old for memories)."
+            "cleartext" in m -> "This tablet blocks plain http:// for this address. Use the https:// address of your Immich server."
+            "timed out" in m || "timeout" in m -> "The Immich server didn't answer. Check the address and that it's switched on."
+            "unable to resolve" in m || "unknownhost" in m || "no address" in m -> "Server name not found. Try its IP address, e.g. 192.168.1.5:2283."
+            "refused" in m -> "The server refused the connection. Check the port (Immich uses 2283 by default)."
+            "certificate" in m || "trust anchor" in m || "ssl" in m -> "The server's HTTPS certificate isn't trusted by this tablet."
+            else -> e.message ?: e.javaClass.simpleName
+        }
+    }
+
+    private fun open(url: String, key: String, timeoutMs: Int): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000
+        c.readTimeout = timeoutMs
+        c.instanceFollowRedirects = false   // never follow a redirect away from the server you set
+        c.setRequestProperty("x-api-key", key)
+        c.setRequestProperty("User-Agent", "CamDeck/1.0 (personal home display)")
+        return c
+    }
+
+    private fun getText(url: String, key: String): String {
+        val c = open(url, key, 20_000)
+        c.setRequestProperty("Accept", "application/json")
+        try {
+            val code = c.responseCode
+            if (code !in 200..299) {
+                val body = try { c.errorStream?.bufferedReader()?.use { it.readText() } } catch (_: Exception) { null }
+                val reason = body?.let { Regex("\"message\"\\s*:\\s*\"([^\"]+)").find(it)?.groupValues?.get(1) }.orEmpty().take(200)
+                throw HttpException(code, reason, body.orEmpty().take(400))
+            }
+            return c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun getBytes(url: String, key: String, max: Int): ByteArray {
+        val c = open(url, key, 30_000)
+        try {
+            val code = c.responseCode
+            if (code !in 200..299) throw HttpException(code, "", "")
+            return c.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > max) throw IOException("Picture is too large")
+                }
+                out.toByteArray()
+            }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    // ------------------------------------------------------------ memories
+
+    /** Noon local time of [d], as the UTC instant Immich expects for "for". */
+    private fun forParam(d: LocalDate): String =
+        ZonedDateTime.of(d, LocalTime.NOON, ZoneId.systemDefault()).toInstant().toString()
+
+    private fun parseMemories(raw: String, day: LocalDate, out: MutableList<Photo>, seen: MutableSet<String>) {
+        val a = JSONArray(raw)
+        for (i in 0 until a.length()) {
+            val m = a.optJSONObject(i) ?: continue
+            val type = m.optString("type")
+            if (type.isNotEmpty() && type != "on_this_day") continue
+            if (!m.isNull("deletedAt")) continue
+            val year = m.optJSONObject("data")?.optInt("year", 0) ?: 0
+            val assets = m.optJSONArray("assets") ?: continue
+            for (j in 0 until assets.length()) {
+                val x = assets.optJSONObject(j) ?: continue
+                addAsset(x, year, day, out, seen)
+            }
+        }
+    }
+
+    /** Older Immich servers (before /memories): GET /assets/memory-lane → [{yearsAgo, assets}]. */
+    private fun parseMemoryLane(raw: String, day: LocalDate, out: MutableList<Photo>, seen: MutableSet<String>) {
+        val a = JSONArray(raw)
+        for (i in 0 until a.length()) {
+            val m = a.optJSONObject(i) ?: continue
+            val year = day.year - m.optInt("yearsAgo", 0)
+            val assets = m.optJSONArray("assets") ?: continue
+            for (j in 0 until assets.length()) addAsset(assets.optJSONObject(j) ?: continue, year, day, out, seen)
+        }
+    }
+
+    private fun addAsset(x: JSONObject, memYear: Int, day: LocalDate, out: MutableList<Photo>, seen: MutableSet<String>) {
+        val id = x.optString("id")
+        if (id.isBlank() || !seen.add(id)) return
+        if (x.optBoolean("isTrashed")) return
+        val vis = x.optString("visibility")
+        if (vis == "hidden" || vis == "locked") return
+        val taken = x.optString("localDateTime").ifBlank { x.optString("fileCreatedAt") }
+        val year = if (memYear > 0) memYear else taken.take(4).toIntOrNull() ?: day.year
+        val exif = x.optJSONObject("exifInfo")
+        val place = listOfNotNull(
+            exif?.optString("city")?.takeIf { it.isNotBlank() && it != "null" },
+            exif?.optString("country")?.takeIf { it.isNotBlank() && it != "null" },
+        ).joinToString(", ")
+        out += Photo(id, year, day, taken, x.optString("type") == "VIDEO", place)
+    }
+
+    private fun restore() {
+        if (restored || !Prefs.ready) return
+        restored = true
+        try {
+            val o = JSONObject(Prefs.getCache(CACHE_KEY) ?: return)
+            val a = o.getJSONArray("photos")
+            val list = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { j -> try { Photo.fromJson(j) } catch (_: Exception) { null } } }
+            _state.value = State(
+                photos = list, updatedAt = o.optLong("at"),
+                forDate = o.optString("for").takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) },
+                week = o.optBoolean("week"),
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persist(s: State, sig: String) {
+        val a = JSONArray()
+        s.photos.forEach { a.put(it.toJson()) }
+        Prefs.putCache(
+            CACHE_KEY,
+            JSONObject().put("photos", a).put("at", s.updatedAt).put("for", s.forDate?.toString() ?: "")
+                .put("week", s.week).put("sig", sig).toString()
+        )
+    }
+
+    private fun savedSig(): String = try { JSONObject(Prefs.getCache(CACHE_KEY) ?: "{}").optString("sig") } catch (_: Exception) { "" }
+
+    /**
+     * Downloads the memory list when it is due: a new day, 6 hours old, a different server or
+     * range, or [force]. Otherwise only the saved list is shown (no network at all).
+     */
+    suspend fun refresh(context: Context, force: Boolean = false) {
+        lock.withLock {
+            restore()
+            val x = ExtraPrefs.current
+            val base = cleanUrl(x.immichUrl)
+            val week = x.immichRange == 1
+            val today = LocalDate.now()
+            val sig = "$base|$week"
+            val cur = _state.value
+            if (base.isEmpty()) return
+            val key = apiKey()
+            if (key == null) {
+                _state.value = cur.copy(status = "Add your Immich API key in Settings \u2192 Photos.")
+                return
+            }
+            val due = force || cur.forDate != today || savedSig() != sig ||
+                System.currentTimeMillis() - cur.updatedAt > REFRESH_MS
+            if (!due) return
+            _state.value = cur.copy(loading = true)
+            try {
+                val list = withContext(Dispatchers.IO) { download(base, key, today, week) }
+                val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week)
+                _state.value = next
+                persist(next, sig)
+                EventLog.log("Photos", "Immich memories: ${list.size} photos for " + if (week) "the last 7 days" else "today")
+                withContext(Dispatchers.IO) {
+                    prune(context, list)
+                    // Small thumbnails for the strip in the big viewer, saved ahead of time.
+                    list.take(MAX_PHOTOS).forEach { p ->
+                        try { fetchToDisk(context, base, key, p.id, false) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                    }
+                }
+            } catch (e: CancellationException) {
+                _state.value = _state.value.copy(loading = false)
+                throw e
+            } catch (e: Exception) {
+                EventLog.log("Photos", "Immich memories failed: ${e.javaClass.simpleName}")
+                _state.value = cur.copy(loading = false, status = friendly(e) + if (cur.photos.isNotEmpty()) " Showing the last saved memories." else "")
+            }
+        }
+    }
+
+    private fun download(base: String, key: String, today: LocalDate, week: Boolean): List<Photo> {
+        val days = if (week) (0L..6L).map { today.minusDays(it) } else listOf(today)
+        val out = ArrayList<Photo>()
+        val seen = HashSet<String>()
+        var legacy = false
+        for (d in days) {
+            if (!legacy) {
+                try {
+                    val raw = getText("$base/api/memories?type=on_this_day&for=" + java.net.URLEncoder.encode(forParam(d), "UTF-8"), key)
+                    parseMemories(raw, d, out, seen)
+                    continue
+                } catch (e: HttpException) {
+                    if (e.code != 404) throw e
+                    legacy = true
+                }
+            }
+            val raw = getText("$base/api/assets/memory-lane?day=${d.dayOfMonth}&month=${d.monthValue}", key)
+            parseMemoryLane(raw, d, out, seen)
+        }
+        // Today first, then newer memories before older ones.
+        return out.sortedWith(compareByDescending<Photo> { it.forDate }.thenBy { it.yearsAgo }.thenBy { it.takenAt }).take(MAX_PHOTOS)
+    }
+
+    /** Checks the address and key without saving anything. Returns a line to show under the fields. */
+    suspend fun test(rawUrl: String, typedKey: String): String = withContext(Dispatchers.IO) {
+        val base = cleanUrl(rawUrl)
+        if (base.isEmpty()) return@withContext "Enter the server address."
+        val key = typedKey.trim().ifEmpty { apiKey() ?: "" }
+        if (key.isEmpty()) return@withContext "Enter the API key."
+        try {
+            val raw = getText("$base/api/memories?type=on_this_day&for=" + java.net.URLEncoder.encode(forParam(LocalDate.now()), "UTF-8"), key)
+            val n = JSONArray(raw).length()
+            var warn = ""
+            try {
+                val me = JSONObject(getText("$base/api/api-keys/me", key))
+                val perms = me.optJSONArray("permissions")
+                val list = (0 until (perms?.length() ?: 0)).map { perms!!.optString(it) }
+                if ("all" in list || list.size > 4) {
+                    warn = "\n\u26A0 This key can do much more than CamDeck needs. For safety, create a key with only memory.read and asset.view."
+                }
+            } catch (_: Exception) {
+            }
+            "\u2705 Connected. Immich has $n ${if (n == 1) "memory" else "memories"} for today.$warn"
+        } catch (e: Exception) {
+            "\u274C " + friendly(e)
+        }
+    }
+
+    // ------------------------------------------------------------ pictures
+
+    private fun dir(context: Context): File = File(context.cacheDir, "immich").apply { mkdirs() }
+
+    private fun file(context: Context, id: String, big: Boolean): File {
+        val safe = id.filter { it.isLetterOrDigit() || it == '-' }.take(64)
+        return File(dir(context), safe + if (big) "_p" else "_t")
+    }
+
+    private fun fetchToDisk(context: Context, base: String, key: String, id: String, big: Boolean): File {
+        val f = file(context, id, big)
+        if (f.exists() && f.length() > 0) return f
+        val bytes = getBytes("$base/api/assets/$id/thumbnail?size=" + if (big) "preview" else "thumbnail", key, 25 * 1024 * 1024)
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(f)) tmp.delete()
+        return f
+    }
+
+    /** Removes saved pictures that are no longer in the list (after 3 days) and keeps the folder under 300 MB. */
+    private fun prune(context: Context, keep: List<Photo>) {
+        val ids = keep.map { it.id.filter { c -> c.isLetterOrDigit() || c == '-' } }.toSet()
+        val files = dir(context).listFiles()?.toList() ?: return
+        val old = System.currentTimeMillis() - 3 * 86_400_000L
+        files.forEach { f -> if (f.name.substringBefore('_') !in ids && f.lastModified() < old) f.delete() }
+        var total = files.filter { it.exists() }.sumOf { it.length() }
+        if (total > MAX_DISK) {
+            for (f in files.filter { it.exists() }.sortedBy { it.lastModified() }) {
+                if (total <= MAX_DISK * 3 / 4) break
+                total -= f.length()
+                f.delete()
+            }
+        }
+    }
+
+    /**
+     * A picture from the current memory list: [big] = the preview size for the viewer and the card,
+     * otherwise the small thumbnail. Saved on the tablet after the first download. Any id that
+     * isn't in the memory list is refused, so nothing else from the library can be shown.
+     */
+    suspend fun image(context: Context, id: String, big: Boolean, maxPx: Int): Bitmap? {
+        if (_state.value.photos.none { it.id == id }) return null
+        val mk = "$id|$big|$maxPx"
+        mem.get(mk)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            try {
+                var f = file(context, id, big)
+                if (!(f.exists() && f.length() > 0)) {
+                    val base = cleanUrl(ExtraPrefs.current.immichUrl)
+                    val key = apiKey() ?: return@withContext null
+                    if (base.isEmpty()) return@withContext null
+                    f = fetchToDisk(context, base, key, id, big)
+                }
+                f.setLastModified(System.currentTimeMillis())
+                val b = decode(f, maxPx)
+                if (b != null) mem.put(mk, b)
+                b
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    /** Starts saving the next pictures of a slideshow, so the next slide appears without waiting. */
+    suspend fun warm(context: Context, ids: List<String>) {
+        val base = cleanUrl(ExtraPrefs.current.immichUrl)
+        val key = apiKey() ?: return
+        if (base.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            ids.filter { id -> _state.value.photos.any { it.id == id } }.forEach { id ->
+                try { fetchToDisk(context, base, key, id, true) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun decode(f: File, maxPx: Int): Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, o)
+        if (o.outWidth <= 0 || o.outHeight <= 0) {
+            f.delete()   // a broken download; fetched again next time
+            return null
+        }
+        var sample = 1
+        while (o.outWidth / (sample * 2) >= maxPx && o.outHeight / (sample * 2) >= maxPx) sample *= 2
+        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    fun clearPictures(context: Context) {
+        mem.evictAll()
+        dir(context).listFiles()?.forEach { it.delete() }
+    }
+}
