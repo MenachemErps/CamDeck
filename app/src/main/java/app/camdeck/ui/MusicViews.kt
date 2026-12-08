@@ -1,0 +1,742 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package app.camdeck.ui
+
+import android.bluetooth.BluetoothAdapter
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import app.camdeck.AppState
+import app.camdeck.data.ExtraPrefs
+import app.camdeck.data.Placement
+import app.camdeck.data.Prefs
+import app.camdeck.music.BluetoothAudio
+import app.camdeck.music.MusicPlayer
+import app.camdeck.music.ShabbosGuard
+import kotlinx.coroutines.delay
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+import androidx.compose.ui.geometry.Size as GSize
+
+// ------------------------------------------------------------------ small helpers
+
+/** Media symbols drawn directly, so no extra icon library is needed. */
+private enum class MpGlyph { PLAY, PAUSE, NEXT, PREV, BT, NOTE }
+
+@Composable
+private fun MpIcon(g: MpGlyph, color: Color, modifier: Modifier = Modifier.size(24.dp)) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        fun tri(x0: Float, x1: Float, pointsRight: Boolean) = Path().apply {
+            if (pointsRight) {
+                moveTo(x0, h * 0.2f); lineTo(x1, h * 0.5f); lineTo(x0, h * 0.8f)
+            } else {
+                moveTo(x1, h * 0.2f); lineTo(x0, h * 0.5f); lineTo(x1, h * 0.8f)
+            }
+            close()
+        }
+        when (g) {
+            MpGlyph.PLAY -> drawPath(tri(w * 0.3f, w * 0.8f, true), color)
+            MpGlyph.PAUSE -> {
+                drawRoundRect(color, Offset(w * 0.26f, h * 0.2f), GSize(w * 0.16f, h * 0.6f), CornerRadius(w * 0.04f))
+                drawRoundRect(color, Offset(w * 0.58f, h * 0.2f), GSize(w * 0.16f, h * 0.6f), CornerRadius(w * 0.04f))
+            }
+            MpGlyph.NEXT -> {
+                drawPath(tri(w * 0.2f, w * 0.66f, true), color)
+                drawRoundRect(color, Offset(w * 0.68f, h * 0.2f), GSize(w * 0.11f, h * 0.6f), CornerRadius(w * 0.03f))
+            }
+            MpGlyph.PREV -> {
+                drawPath(tri(w * 0.34f, w * 0.8f, false), color)
+                drawRoundRect(color, Offset(w * 0.21f, h * 0.2f), GSize(w * 0.11f, h * 0.6f), CornerRadius(w * 0.03f))
+            }
+            MpGlyph.BT -> drawPath(
+                Path().apply {
+                    moveTo(w * 0.3f, h * 0.32f); lineTo(w * 0.7f, h * 0.68f); lineTo(w * 0.5f, h * 0.86f)
+                    lineTo(w * 0.5f, h * 0.14f); lineTo(w * 0.7f, h * 0.32f); lineTo(w * 0.3f, h * 0.68f)
+                },
+                color, style = Stroke(width = w * 0.08f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            MpGlyph.NOTE -> {
+                drawCircle(color, radius = w * 0.14f, center = Offset(w * 0.36f, h * 0.72f))
+                drawRect(color, Offset(w * 0.44f, h * 0.18f), GSize(w * 0.08f, h * 0.54f))
+                drawPath(Path().apply {
+                    moveTo(w * 0.44f, h * 0.18f); lineTo(w * 0.78f, h * 0.28f); lineTo(w * 0.78f, h * 0.4f); lineTo(w * 0.52f, h * 0.32f); close()
+                }, color)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(64, 640)
+    val bmp by produceState<Bitmap?>(null, track?.id, px) {
+        value = if (track == null) null else MusicPlayer.art(context, track, px)
+    }
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier.size(size).clip(RoundedCornerShape(if (size > 100.dp) 24.dp else 12.dp)).background(cs.primaryContainer),
+        contentAlignment = Alignment.Center
+    ) {
+        val b = bmp
+        if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else MpIcon(MpGlyph.NOTE, cs.onPrimaryContainer, Modifier.size(size * 0.5f))
+    }
+}
+
+@Composable
+private fun mpTick(periodMs: Long): Long {
+    val t by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(periodMs)
+            value = System.currentTimeMillis()
+        }
+    }
+    return t
+}
+
+private fun mpTime(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
+    else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
+}
+
+private fun mpWhen(t: LocalDateTime): String {
+    val time = t.format(DateTimeFormatter.ofPattern(if (Prefs.current.use24h) "HH:mm" else "h:mm a", Locale.US))
+    val today = LocalDate.now()
+    return when (t.toLocalDate()) {
+        today -> time
+        today.plusDays(1) -> "tomorrow $time"
+        else -> t.format(DateTimeFormatter.ofPattern("EEE ", Locale.US)) + time
+    }
+}
+
+private fun openBluetoothSettings(context: Context) {
+    AppState.suppressAutoReturn(3 * 60_000L)
+    try {
+        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {
+    }
+}
+
+// ------------------------------------------------------------------ the tile
+
+/**
+ * Music tile for the side panel or above/below the camera: art, title, progress and
+ * previous / play / next. A Bluetooth badge shows when sound goes to a speaker. Tap anywhere
+ * else for the big player.
+ */
+@Composable
+fun MusicCard(compact: Boolean, modifier: Modifier) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { MusicPlayer.init(context) }
+    val st by MusicPlayer.state.collectAsState()
+    val tick = mpTick(15_000)
+    val extras = ExtraPrefs.current
+    val block = remember(tick, extras) { ShabbosGuard.blockedNow() }
+    val output = remember(tick, st.playing) { BluetoothAudio.outputName(context) }
+    var open by remember { mutableStateOf(false) }
+    if (open) MusicDialog { open = false }
+    val cs = MaterialTheme.colorScheme
+    PanelCard(modifier.clip(RoundedCornerShape(20.dp)).clickable { open = true }, padding = 12.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MpArt(st.current, if (compact) 44.dp else 56.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    Bidi.ltrLine(st.current?.title ?: "Music"), color = cs.onSurface, fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                val cur = st.current
+                val warn = block != null || st.message.isNotBlank()
+                val sub = when {
+                    block != null -> "\uD83D\uDD6F\uFE0F Off for Shabbos until " + mpWhen(block.end)
+                    st.message.isNotBlank() -> st.message
+                    cur != null -> listOf(cur.artist, cur.album).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
+                    else -> "Tap to pick music"
+                }
+                Text(
+                    Bidi.ltrLine(sub), color = if (warn) Palette.Warn else cs.onSurfaceVariant, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (output != null) {
+                Box(
+                    Modifier.padding(start = 6.dp).size(28.dp).clip(CircleShape).background(cs.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) { MpIcon(MpGlyph.BT, cs.onPrimaryContainer, Modifier.size(18.dp)) }
+            }
+        }
+        if (st.durationMs > 0) {
+            LinearProgressIndicator(
+                progress = { (st.positionMs.toFloat() / st.durationMs).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { MusicPlayer.previous() }, enabled = st.current != null) {
+                MpIcon(MpGlyph.PREV, LocalContentColor.current)
+            }
+            FilledIconButton(
+                onClick = { if (st.current == null) open = true else MusicPlayer.toggle() },
+                enabled = st.playing || block == null,
+                modifier = Modifier.size(52.dp)
+            ) {
+                MpIcon(if (st.playing) MpGlyph.PAUSE else MpGlyph.PLAY, LocalContentColor.current, Modifier.size(28.dp))
+            }
+            IconButton(onClick = { MusicPlayer.next() }, enabled = st.current != null) {
+                MpIcon(MpGlyph.NEXT, LocalContentColor.current)
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the big player
+
+/**
+ * Full-screen player. Landscape: now playing on the left, Library / Bluetooth / Settings on the
+ * right. Portrait: a compact now-playing strip above the tabs.
+ */
+@Composable
+fun MusicDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { MusicPlayer.init(context) }
+    ReturnWhenIdle(Prefs.current.homeReturnSec, minSeconds = 300) { onDismiss() }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BoxWithConstraints(
+            Modifier
+                .trackTouches()
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(0.94f)
+                .clip(RoundedCornerShape(28.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        ) {
+            val w = maxWidth
+            val h = maxHeight
+            if (w >= 720.dp) {
+                val pane = w * 0.38f
+                val art = minOf(pane - 48.dp, h * 0.40f)
+                Row(Modifier.fillMaxSize().padding(20.dp)) {
+                    MpNowPlaying(true, art, Modifier.width(pane).fillMaxHeight().verticalScroll(rememberScrollState()))
+                    Spacer(Modifier.width(20.dp))
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        MpHeader(tab, { tab = it }, onDismiss)
+                        Spacer(Modifier.height(8.dp))
+                        MpTabBody(tab, Modifier.weight(1f).fillMaxWidth())
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize().padding(16.dp)) {
+                    MpHeader(tab, { tab = it }, onDismiss)
+                    MpNowPlaying(false, 64.dp, Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                    MpTabBody(tab, Modifier.weight(1f).fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MpHeader(tab: Int, onTab: (Int) -> Unit, onClose: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TabRow(selectedTabIndex = tab, modifier = Modifier.weight(1f), containerColor = Color.Transparent) {
+            listOf("Library", "Bluetooth", "Settings").forEachIndexed { i, label ->
+                Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(label) })
+            }
+        }
+        IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Close") }
+    }
+}
+
+@Composable
+private fun MpTabBody(tab: Int, modifier: Modifier) {
+    when (tab) {
+        0 -> MpLibrary(modifier)
+        1 -> MpBluetooth(modifier)
+        else -> Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            MusicSettings()
+        }
+    }
+}
+
+@Composable
+private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
+    val context = LocalContext.current
+    val st by MusicPlayer.state.collectAsState()
+    val tick = mpTick(10_000)
+    val extras = ExtraPrefs.current
+    val block = remember(tick, extras) { ShabbosGuard.blockedNow() }
+    val output = remember(tick, st.playing) { BluetoothAudio.outputName(context) }
+    val cs = MaterialTheme.colorScheme
+    val cur = st.current
+    val title = cur?.title ?: "Nothing playing"
+    val sub = cur?.let { listOf(it.artist, it.album).filter { s -> s.isNotBlank() }.joinToString(" \u00B7 ") }
+        ?: "Pick something from the library"
+    Column(modifier, horizontalAlignment = if (big) Alignment.CenterHorizontally else Alignment.Start) {
+        if (big) {
+            MpArt(cur, artSize)
+            Spacer(Modifier.height(16.dp))
+            Text(
+                Bidi.ltrLine(title), color = cs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
+            )
+            Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MpArt(cur, artSize)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(Bidi.ltrLine(title), color = cs.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (block != null) {
+            Text(
+                "\uD83D\uDD6F\uFE0F Locked for Shabbos / Yom Tov until " + mpWhen(block.end),
+                color = Palette.Warn, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(12.dp))
+                    .background(Palette.Warn.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        } else if (st.message.isNotBlank()) {
+            Text(st.message, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+        var dragging by remember { mutableStateOf<Float?>(null) }
+        val frac = if (st.durationMs > 0) (st.positionMs.toFloat() / st.durationMs).coerceIn(0f, 1f) else 0f
+        Slider(
+            value = dragging ?: frac,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = {
+                dragging?.let { MusicPlayer.seekTo((it * st.durationMs).toLong()) }
+                dragging = null
+            },
+            enabled = st.durationMs > 0,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+        )
+        Row(Modifier.fillMaxWidth()) {
+            Text(mpTime(((dragging ?: frac) * st.durationMs).toLong()), color = cs.onSurfaceVariant, fontSize = 12.sp)
+            Spacer(Modifier.weight(1f))
+            Text(mpTime(st.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { MusicPlayer.previous() }, enabled = cur != null, modifier = Modifier.size(56.dp)) {
+                MpIcon(MpGlyph.PREV, LocalContentColor.current, Modifier.size(32.dp))
+            }
+            FilledIconButton(
+                onClick = {
+                    if (cur == null) {
+                        val lib = MusicPlayer.library.value
+                        if (lib.isNotEmpty()) MusicPlayer.playQueue(lib, 0)
+                    } else MusicPlayer.toggle()
+                },
+                enabled = st.playing || block == null,
+                modifier = Modifier.size(if (big) 76.dp else 64.dp)
+            ) {
+                MpIcon(if (st.playing) MpGlyph.PAUSE else MpGlyph.PLAY, LocalContentColor.current, Modifier.size(if (big) 40.dp else 34.dp))
+            }
+            IconButton(onClick = { MusicPlayer.next() }, enabled = cur != null, modifier = Modifier.size(56.dp)) {
+                MpIcon(MpGlyph.NEXT, LocalContentColor.current, Modifier.size(32.dp))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = st.shuffle, onClick = { MusicPlayer.setShuffle(!st.shuffle) }, label = { Text("Shuffle") })
+            FilterChip(selected = st.repeat != MusicPlayer.Repeat.OFF, onClick = { MusicPlayer.cycleRepeat() }, label = { Text(st.repeat.label) })
+        }
+        MpVolume()
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+            MpIcon(MpGlyph.BT, if (output != null) cs.primary else cs.onSurfaceVariant, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                Bidi.ltrLine(output?.let { "Playing on $it" } ?: "Playing on the tablet's speaker"),
+                color = cs.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MpVolume() {
+    val context = LocalContext.current
+    val am = remember { context.getSystemService(AudioManager::class.java) } ?: return
+    val max = remember { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var vol by remember { mutableIntStateOf(am.getStreamVolume(AudioManager.STREAM_MUSIC)) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("Volume", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+        Slider(
+            value = vol.toFloat(),
+            onValueChange = { v ->
+                vol = v.roundToInt().coerceIn(0, max)
+                try { am.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0) } catch (_: Exception) {}
+            },
+            valueRange = 0f..max.toFloat(),
+            steps = (max - 1).coerceAtLeast(0),
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+// ------------------------------------------------------------------ library
+
+@Composable
+private fun MpLibrary(modifier: Modifier) {
+    val context = LocalContext.current
+    var permTick by remember { mutableIntStateOf(0) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permTick++ }
+    val granted = remember(permTick) { MusicPlayer.hasAudioPermission(context) }
+    val lib by MusicPlayer.library.collectAsState()
+    val libStatus by MusicPlayer.libraryStatus.collectAsState()
+    val st by MusicPlayer.state.collectAsState()
+    var reload by remember { mutableIntStateOf(0) }
+    LaunchedEffect(granted, reload) {
+        if (granted && (MusicPlayer.library.value.isEmpty() || reload > 0)) MusicPlayer.loadLibrary(context)
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    var byAlbum by rememberSaveable { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+    if (!granted) {
+        Column(modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("CamDeck needs permission to see the music saved on this tablet.", color = cs.onSurface, fontSize = 16.sp)
+            Button(onClick = { launcher.launch(MusicPlayer.audioPermission()) }) { Text("Allow access to music") }
+            Hint("Only audio files are read, and nothing is uploaded.")
+        }
+        return
+    }
+    val filtered = remember(lib, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) lib else lib.filter { q in it.title.lowercase() || q in it.artist.lowercase() || q in it.album.lowercase() }
+    }
+    val albums = remember(filtered) {
+        filtered.groupBy { it.albumId }.values.map { g -> g.sortedBy { it.title.lowercase() } }.sortedBy { it.first().album.lowercase() }
+    }
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                query, { query = it; AppState.touch() }, label = { Text("Search") }, singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            FilterChip(selected = !byAlbum, onClick = { byAlbum = false }, label = { Text("Songs") })
+            Spacer(Modifier.width(6.dp))
+            FilterChip(selected = byAlbum, onClick = { byAlbum = true }, label = { Text("Albums") })
+        }
+        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(filtered, 0) }, enabled = filtered.isNotEmpty()) { Text("Play all") }
+            OutlinedButton(
+                onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(filtered, filtered.indices.random()) },
+                enabled = filtered.isNotEmpty()
+            ) { Text("Shuffle") }
+            TextButton(onClick = { reload++ }) { Text("Refresh") }
+            Text("${lib.size} tracks", color = cs.onSurfaceVariant, fontSize = 12.sp)
+        }
+        if (lib.isEmpty()) {
+            Text(
+                libStatus.ifBlank { "No music found." } +
+                    " Copy audio files to the tablet (USB cable, Google Drive or Samsung My Files, into the Music folder), then tap Refresh.",
+                color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp)
+            )
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            if (!byAlbum) {
+                itemsIndexed(filtered, key = { _, t -> t.id }) { i, t ->
+                    MpTrackRow(t, st.current?.id == t.id) { MusicPlayer.playQueue(filtered, i) }
+                }
+            } else {
+                itemsIndexed(albums, key = { _, g -> g.first().albumId }) { _, g ->
+                    MpAlbumRow(g) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (current) cs.secondaryContainer else Color.Transparent)
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        MpArt(t, 44.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                Bidi.ltrLine(t.title), color = if (current) cs.onSecondaryContainer else cs.onSurface, fontSize = 15.sp,
+                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                Bidi.ltrLine(listOf(t.artist, t.album).filter { it.isNotBlank() }.joinToString(" \u00B7 ")),
+                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun MpAlbumRow(tracks: List<MusicPlayer.Track>, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val first = tracks.first()
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onClick() }.padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        MpArt(first, 56.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(Bidi.ltrLine(first.album.ifBlank { "Unknown album" }), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
+            Text(
+                Bidi.ltrLine("${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
+                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text("Play", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+// ------------------------------------------------------------------ Bluetooth
+
+@Composable
+private fun MpBluetooth(modifier: Modifier) {
+    val context = LocalContext.current
+    var permTick by remember { mutableIntStateOf(0) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permTick++ }
+    val enableLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { BluetoothAudio.refresh(context) }
+    val granted = remember(permTick) { BluetoothAudio.hasPermissions(context) }
+    val hasAdapter = remember { BluetoothAudio.adapter(context) != null }
+    DisposableEffect(granted) {
+        if (granted) BluetoothAudio.start(context)
+        onDispose { BluetoothAudio.stop(context) }
+    }
+    val on by BluetoothAudio.on.collectAsState()
+    val devices by BluetoothAudio.devices.collectAsState()
+    val found by BluetoothAudio.found.collectAsState()
+    val scanning by BluetoothAudio.scanning.collectAsState()
+    val status by BluetoothAudio.status.collectAsState()
+    val busy by BluetoothAudio.busy.collectAsState()
+    val tick = mpTick(5_000)
+    val output = remember(tick, devices) { BluetoothAudio.outputName(context) }
+    val cs = MaterialTheme.colorScheme
+    Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            !hasAdapter -> Text("This tablet has no Bluetooth.", color = cs.onSurface, fontSize = 16.sp)
+            !granted -> {
+                Text("Allow CamDeck to use Bluetooth to list, pair and switch speakers here.", color = cs.onSurface, fontSize = 16.sp)
+                Button(onClick = { permLauncher.launch(BluetoothAudio.permissions()) }) { Text("Allow Bluetooth") }
+            }
+            !on -> {
+                Text("Bluetooth is off.", color = cs.onSurface, fontSize = 16.sp)
+                Button(onClick = {
+                    try {
+                        enableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    } catch (_: Exception) {
+                        openBluetoothSettings(context)
+                    }
+                }) { Text("Turn on Bluetooth") }
+                Hint("Android asks to confirm with a small box; you stay in CamDeck.")
+            }
+            else -> {
+                Text(
+                    Bidi.ltrLine("Sound is going to: " + (output ?: "the tablet's speaker")),
+                    color = cs.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium
+                )
+                Text("Paired", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                if (devices.isEmpty()) Hint("Nothing paired yet. Tap Find new speakers.")
+                devices.forEach { d ->
+                    MpDeviceRow(d, if (d.connected) "Disconnect" else "Connect", busy == d.address) {
+                        if (d.connected) BluetoothAudio.disconnect(context, d.address) else BluetoothAudio.connect(context, d.address)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                    Button(onClick = { BluetoothAudio.scan(context) }, enabled = !scanning) {
+                        Text(if (scanning) "Looking\u2026" else "Find new speakers")
+                    }
+                    TextButton(onClick = { openBluetoothSettings(context) }) { Text("Bluetooth settings") }
+                }
+                if (found.isNotEmpty()) {
+                    Text("Found nearby", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                    found.forEach { d -> MpDeviceRow(d, "Pair", busy == d.address) { BluetoothAudio.pair(context, d.address) } }
+                }
+                if (status.isNotBlank()) Text(status, color = cs.onSurfaceVariant, fontSize = 13.sp)
+                Hint(
+                    "Paired speakers normally reconnect by themselves when switched on. Some tablets don't let apps connect " +
+                        "a speaker directly; CamDeck says so if that happens. \"Bluetooth settings\" leaves CamDeck for 3 minutes."
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MpDeviceRow(d: BluetoothAudio.Dev, action: String, busy: Boolean, onAction: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).background(if (d.connected) cs.primary else cs.surfaceContainerHighest),
+            contentAlignment = Alignment.Center
+        ) { MpIcon(MpGlyph.BT, if (d.connected) cs.onPrimary else cs.onSurfaceVariant, Modifier.size(20.dp)) }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(Bidi.ltrLine(d.name), color = cs.onSurface, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                when {
+                    d.connected -> "Connected"
+                    d.bonded -> "Paired"
+                    d.audio -> "Speaker or headphones"
+                    else -> "Other device"
+                },
+                color = if (d.connected) cs.primary else cs.onSurfaceVariant, fontSize = 12.sp
+            )
+        }
+        if (busy) CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+        else FilledTonalButton(onClick = onAction) { Text(action) }
+    }
+}
+
+// ------------------------------------------------------------------ settings
+
+/** Settings → Music, and the Settings tab of the big player. */
+@Composable
+fun MusicSettings() {
+    val x = ExtraPrefs.current
+    val tick = mpTick(20_000)
+    val block = remember(tick, x) { ShabbosGuard.blockedNow() }
+    val next = remember(tick, x) { ShabbosGuard.nextWindow() }
+    SectionHeader("Music player", "A tile for music saved on this tablet. Tap it for the big player, the library and Bluetooth speakers.")
+    SettingsCard {
+        ChoiceRow("Music tile", Placement.entries.map { it to it.label }, x.musicPlacement) { v ->
+            ExtraPrefs.update { it.copy(musicPlacement = v) }
+        }
+        Hint("Its size is set in Screen layout \u2192 Card sizes.")
+    }
+    SectionHeader("Shabbos & Yom Tov lock", "Music can't be started by mistake, and anything still playing stops by itself.")
+    SettingsCard {
+        if (block != null) {
+            Text(
+                "\uD83D\uDD6F\uFE0F Locked now until ${mpWhen(block.end)}. These settings can't be changed until then.",
+                color = Palette.Warn, fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp)
+            )
+        } else {
+            SwitchRow(
+                "Lock music on Shabbos and Yom Tov",
+                "Recommended. Pauses playback when it begins and won't play until it ends.",
+                x.musicShabbosBlock
+            ) { v -> ExtraPrefs.update { it.copy(musicShabbosBlock = v) } }
+            if (x.musicShabbosBlock) {
+                SliderRow("Start the lock before candle lighting", x.musicBlockBeforeMin, 0..60, 5, { "$it min" }) { v ->
+                    ExtraPrefs.update { it.copy(musicBlockBeforeMin = v) }
+                }
+                SliderRow("Keep it locked after Shabbos ends", x.musicBlockAfterMin, 0..60, 5, { "$it min" }) { v ->
+                    ExtraPrefs.update { it.copy(musicBlockAfterMin = v) }
+                }
+                next?.let { w ->
+                    Hint("Next lock: ${mpWhen(w.start)} until ${mpWhen(w.end)}" + if (w.estimated) " (worked out on the tablet)" else "")
+                }
+            }
+        }
+        Hint(
+            "Uses Hebcal's candle lighting and havdalah for the location in Settings \u2192 Weather, so Yom Tov is included. " +
+                "As a safety net, every Shabbos is also locked using times worked out on the tablet, even with no internet. " +
+                "With no location set, CamDeck can't know Yom Tov and locks Friday noon through Saturday midnight."
+        )
+    }
+}

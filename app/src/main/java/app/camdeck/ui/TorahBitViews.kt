@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Prefs
 import app.camdeck.info.TorahBits
 import kotlinx.coroutines.launch
@@ -51,7 +52,7 @@ private val Gold = Color(0xFFE0B45A)
 
 /**
  * Small round-cornered button for the clock bar and calendar: a light bulb for a fact about the
- * Hebrew date, a scroll + "Vort" (Fridays only) for a vort on the parsha.
+ * Hebrew date, a scroll + "Vort" (Fridays, or every day in test mode) for a vort on the parsha.
  */
 @Composable
 fun TorahChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -65,8 +66,19 @@ fun TorahChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier)
     )
 }
 
-/** True on Fridays: the vort button only shows then. */
-fun isVortDay(today: LocalDate = LocalDate.now()): Boolean = today.dayOfWeek == DayOfWeek.FRIDAY
+/** True when the vort button shows: Fridays, or every day while the vort test mode is on. */
+fun isVortDay(today: LocalDate = LocalDate.now()): Boolean =
+    today.dayOfWeek == DayOfWeek.FRIDAY || ExtraPrefs.current.vortTestMode
+
+/**
+ * The Friday a vort is for: today on Friday, otherwise the coming Friday. Used by the test mode so
+ * a test on Sunday asks for the coming Shabbos's parsha instead of showing last week's saved vort.
+ */
+fun vortDate(today: LocalDate = LocalDate.now()): LocalDate {
+    var d = today
+    while (d.dayOfWeek != DayOfWeek.FRIDAY) d = d.plusDays(1)
+    return d
+}
 
 /**
  * The fact / vort card. Shows the saved answer for this date (or this week) if there is one, so
@@ -152,7 +164,6 @@ fun TorahBitDialog(kind: TorahBits.Kind, date: LocalDate, rolledEvening: Boolean
                             modifier = Modifier.padding(top = 10.dp).fillMaxWidth()
                         )
                         if (b.takeaway.isNotBlank()) {
-                            // The arrow points along the reading direction.
                             val arrow = if (Bidi.isRtl(b.takeaway)) "\u2190 " else "\u2192 "
                             Text(
                                 arrow + b.takeaway, color = Palette.Accent, fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 24.sp,
@@ -198,13 +209,16 @@ fun TorahBitDialog(kind: TorahBits.Kind, date: LocalDate, rolledEvening: Boolean
     }
 }
 
-/** Settings → Zmanim: what the two buttons do, today's use, and the reset button. */
+/** Settings → Zmanim: what the two buttons do, today's use, the reset button and the vort test mode. */
 @Composable
 fun TorahBitsSettings() {
     val tick by TorahBits.tick.collectAsState()
     val factLeft = remember(tick) { TorahBits.left(TorahBits.Kind.FACT) }
     val vortLeft = remember(tick) { TorahBits.left(TorahBits.Kind.VORT) }
     val hasKey = Prefs.current.visionKey.isNotBlank()
+    val x = ExtraPrefs.current
+    var testing by remember { mutableStateOf(false) }
+    if (testing) TorahBitDialog(TorahBits.Kind.VORT, vortDate(), false) { testing = false }
     SectionHeader(
         "5. Fact of the day & Friday vort",
         "\uD83D\uDCA1 next to the Hebrew date: an interesting fact about that date. \uD83D\uDCDC Vort (Fridays only): a vort on the parsha for the Shabbos table."
@@ -218,6 +232,16 @@ fun TorahBitsSettings() {
         if (!hasKey) Hint("No AI key set yet, so the buttons will say how to set it up.")
         OutlinedButton(onClick = { TorahBits.resetLimits() }, modifier = Modifier.padding(vertical = 6.dp)) {
             Text("Reset today's limits")
+        }
+        ThinDivider()
+        SwitchRow(
+            "Vort test mode",
+            "Shows the \uD83D\uDCDC Vort button every day, not only on Fridays, so you can try it. It asks for the coming Shabbos's parsha. Turn off when you're done.",
+            x.vortTestMode
+        ) { v -> ExtraPrefs.update { it.copy(vortTestMode = v) } }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = { testing = true }) { Text("Try a vort now") }
+            Text("Uses one of today's vorts unless one is already saved for this week.", color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
         }
     }
 }
