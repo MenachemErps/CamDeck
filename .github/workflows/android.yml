@@ -1,0 +1,124 @@
+name: Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore host names stripped by some upload tools
+        id: urls
+        run: |
+          python3 scripts/restore-urls.py
+          if ! git diff --quiet; then
+            D1=github; D2=com
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.${D1}.${D2}"
+            git commit -am "Restore host names in XML and Kotlin files [skip ci]"
+            git push
+          fi
+
+      - uses: actions/setup-java@v4
+        id: java
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        id: sdk
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+
+      - uses: gradle/actions/setup-gradle@v4
+        id: gradle
+        with:
+          gradle-version: '8.14.3'
+
+      # The signing key lives only in repository secrets, never in the repository.
+      # Without it the APK is debug-signed, uploaded as a build artifact, and no release is published.
+      - name: Signing key from secrets
+        id: key
+        env:
+          KEY_B64: ${{ secrets.CAMDECK_KEYSTORE_B64 }}
+        run: |
+          mkdir -p keystore
+          if [ -n "$KEY_B64" ]; then
+            echo "$KEY_B64" | base64 -d > keystore/camdeck.jks
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No CAMDECK_KEYSTORE_B64 secret: building a debug-signed APK and skipping the release."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release APK
+        id: build
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+          CAMDECK_STORE_PASSWORD: ${{ secrets.CAMDECK_STORE_PASSWORD }}
+          CAMDECK_KEY_PASSWORD: ${{ secrets.CAMDECK_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          gradle --no-daemon :app:assembleRelease 2>&1 | tee build.log
+          cp app/build/outputs/apk/release/app-release.apk "CamDeck-1.0.${{ github.run_number }}.apk"
+          rm -f keystore/camdeck.jks
+
+      - name: Upload APK artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: CamDeck-1.0.${{ github.run_number }}
+          path: CamDeck-*.apk
+
+      - name: Publish GitHub release
+        id: release
+        if: steps.key.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" CamDeck-*.apk \
+            --target "${{ github.sha }}" \
+            --title "CamDeck 1.0.${{ github.run_number }}" \
+            --notes "Automated build."
+
+      - name: Report failure (run summary + issue)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          touch build.log
+          {
+            echo "Build failed: run ${{ github.run_number }}, commit ${{ github.sha }}"
+            echo
+            echo "### Step outcomes"
+            echo "- urls: ${{ steps.urls.outcome }}"
+            echo "- java: ${{ steps.java.outcome }}"
+            echo "- sdk: ${{ steps.sdk.outcome }}"
+            echo "- gradle setup: ${{ steps.gradle.outcome }}"
+            echo "- signing key: ${{ steps.key.outcome }}"
+            echo "- build: ${{ steps.build.outcome }}"
+            echo "- upload: ${{ steps.upload.outcome }}"
+            echo "- release: ${{ steps.release.outcome }}"
+            echo
+            echo "### Compiler errors"
+            echo '```'
+            grep -E "^e: |^w: .*error|error:|ERROR:|Could not (find|resolve)" build.log | head -n 120 || true
+            echo '```'
+            echo
+            echo "### What went wrong"
+            echo '```'
+            sed -n '/What went wrong/,/Try:/p' build.log | grep -v "^\s*at " | head -n 80 || true
+            echo '```'
+          } > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          gh issue create --title "Build failed: run ${{ github.run_number }}" --body-file report.md || true
