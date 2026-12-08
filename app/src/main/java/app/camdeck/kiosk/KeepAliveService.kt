@@ -15,13 +15,7 @@ import app.camdeck.AppState
 import app.camdeck.data.Prefs
 import app.camdeck.util.EventLog
 
-/**
- * Foreground service that:
- *  - keeps the process in the highest "in use" priority so One UI doesn't reclaim it
- *  - holds a Wi-Fi lock so the radio doesn't drop into power save, and takes it again if the
- *    system dropped it (checked every 10 seconds)
- *  - brings the display back if something else covers it for too long (auto-return)
- */
+/** Keeps the process active, holds a Wi-Fi lock and returns the display after it leaves the screen. */
 class KeepAliveService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var wifiLock: WifiManager.WifiLock? = null
@@ -82,12 +76,15 @@ class KeepAliveService : Service() {
 
     private fun check() {
         val s = Prefs.current
-        if (!s.autoReturn || AppState.resumed || AppState.isSuppressed()) return
+        if (!s.autoReturn || AppState.isSuppressed()) return
+        // A visible activity may be paused by a system dialog or another transient window.
+        // Do not repeatedly launch another MainActivity while CamDeck is still on screen.
+        if (AppState.resumed || AppState.activityStarted.value) return
         val now = SystemClock.elapsedRealtime()
         if (AppState.lastLeftAt != 0L && now - AppState.lastLeftAt < s.autoReturnSeconds * 1000L) return
         val pm = getSystemService(PowerManager::class.java)
-        if (pm != null && !pm.isInteractive) return   // screen is off; don't fight the power button
-        AppState.lastLeftAt = now                      // throttle: next try after another interval
+        if (pm != null && !pm.isInteractive) return
+        AppState.lastLeftAt = now
         Watchdog.launchMain(this, "auto-return")
     }
 
