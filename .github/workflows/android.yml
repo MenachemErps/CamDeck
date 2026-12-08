@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [ main, material3 ]
+    branches: [ main, material3, 'redesign/**' ]
   workflow_dispatch:
 
 permissions:

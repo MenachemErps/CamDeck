@@ -4,6 +4,8 @@ CamDeck turns an Android tablet into an always-on wall display: one or more live
 
 ## Features
 
+**Home screen you arrange yourself.** Every card (cameras, clock, weather, month calendar, coming up, zmanim, music, photos and Android widgets) is a tile on a 12 × 8 grid. Tap ✎ in the corner or press and hold an empty spot, then drag tiles to move them and drag the round corner to resize them; tiles you drop on are pushed down out of the way. ✕ removes a tile, + Add brings one back, Undo steps back, Tidy up closes gaps and Layouts offers ready-made arrangements (Classic, Camera focus, Balanced, Info wall, Camera only). A tall clock tile becomes a big glanceable clock. Editing asks for the Settings PIN if you set one, and saves and closes by itself if the screen is left alone. The classic side-panel layout is still there: Settings → Screen layout → Home screen grid.
+
 **Cameras.** RTSP streams through libVLC (default) or Media3 ExoPlayer, chosen per camera. Optional username and password, a low-resolution sub-stream for the grid, hardware or software decoding. UniFi Protect `rtsps://…:7441/…?enableSrtp` links are played as plain `rtsp://…:7447/…` automatically. Several cameras tile; tap one to enlarge it.
 
 **Honest LIVE status.** A camera only says LIVE while new pictures are reaching the screen. A frozen picture gets a red frame and a NOT LIVE banner with the time of the last real picture. Stalled streams reconnect with backoff (2 → 4 → 8 → 16 → 30 s), wait quietly while Wi-Fi is down, and switch to software decoding if the hardware decoder keeps freezing.
@@ -14,7 +16,7 @@ CamDeck turns an Android tablet into an always-on wall display: one or more live
 
 **Weather.** US National Weather Service (default, free), Google Weather (needs your own key) or Open-Meteo. Hourly and daily forecasts; rain is only shown when it's actually likely.
 
-**Calendar and events.** A month card with Hebrew dates and holidays, and a Google-Calendar-style big calendar with a day schedule and event cards. Events come from the tablet's calendars and from CamDeck's own event list, which can be synced to any calendar on the tablet.
+**Calendar and events.** A month card with Hebrew dates and holidays, and a Google-Calendar-style big calendar with a day schedule and event cards. Events come from the tablet's calendars and from CamDeck's own event list, which can be synced to any calendar on the tablet without ever showing twice.
 
 **Invitation scanner (optional).** Photograph an invitation and an AI model of your choice (OpenAI, Google Gemini, Anthropic or OpenRouter, with your own API key) fills in the event. Hebrew dates are converted on the tablet, not by the AI, and nothing is saved until you review it.
 
@@ -59,7 +61,7 @@ Settings → **Updates** checks this repository's Releases and installs newer AP
 
 ## Building
 
-GitHub Actions builds every push to `main` (`.github/workflows/android.yml`). To publish signed releases, add three repository secrets:
+GitHub Actions builds every push to `main` (`.github/workflows/android.yml`), and test branches (`material3`, `redesign/**`) as artifacts only. To publish signed releases, add three repository secrets:
 
 | Secret | Value |
 |---|---|
