@@ -1,10 +1,10 @@
 name: One-time patch - Immich photos + network music cache
 
-# Runs only on the feature branch. Applies scripts/patch-photos-music.py, builds the app, and
+# Runs only on feature/immich-wiring. Applies scripts/patch-photos-music.py, builds the app, and
 # commits the result only if the build passes. On failure it opens an issue with the errors.
 on:
   push:
-    branches: [feature/immich-photos]
+    branches: [feature/immich-wiring]
   workflow_dispatch:
 
 permissions:
@@ -19,11 +19,11 @@ jobs:
   patch:
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    if: github.ref == 'refs/heads/feature/immich-photos'
+    if: github.ref == 'refs/heads/feature/immich-wiring'
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: feature/immich-photos
+          ref: feature/immich-wiring
 
       - name: Skip if already applied
         id: check
@@ -66,17 +66,21 @@ jobs:
         if: steps.check.outputs.run == 'yes'
         run: |
           set -o pipefail
-          python3 scripts/restore-urls.py
-          gradle --no-daemon :app:assembleDebug 2>&1 | tee build.log
+          {
+            python3 scripts/restore-urls.py
+            mkdir -p keystore
+            gradle --no-daemon :app:compileReleaseKotlin
+          } 2>&1 | tee build.log
 
       - name: Commit and push
         id: push
         if: steps.check.outputs.run == 'yes'
         run: |
           git reset --hard HEAD
+          git clean -fdq
           git rm -q .github/workflows/photos-music-patch.yml scripts/patch-photos-music.py scripts/patch-photos-settings.py
           git commit -m "Remove one-time photos/music patch workflow and scripts [skip ci]"
-          git push origin HEAD:feature/immich-photos
+          git push origin HEAD:feature/immich-wiring
 
       - name: Report failure
         if: failure() && steps.check.outputs.run == 'yes'
@@ -101,11 +105,11 @@ jobs:
             echo '```'
             echo '### Compiler errors'
             echo '```'
-            grep -E "^e: |^w: .*error|error:|ERROR:|Could not (find|resolve)" build.log | head -n 120 || true
+            grep -E "^e: |error:|ERROR:|Could not (find|resolve)" build.log | head -n 150 || true
             echo '```'
-            echo '### What went wrong'
+            echo '### Last lines of the build'
             echo '```'
-            sed -n '/What went wrong/,/Try:/p' build.log | grep -v "^\s*at " | head -n 80 || true
+            tail -n 60 build.log
             echo '```'
           } > report.md
           gh issue create --title "Photos/music patch failed: run ${{ github.run_number }}" --body-file report.md || true
