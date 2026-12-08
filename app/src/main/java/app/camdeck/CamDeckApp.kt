@@ -3,10 +3,12 @@ package app.camdeck
 import android.app.Application
 import android.util.Log
 import app.camdeck.data.AutoBackup
+import app.camdeck.data.PlayerEngine
 import app.camdeck.data.Prefs
 import app.camdeck.kiosk.CrashGuard
 import app.camdeck.kiosk.Notifications
 import app.camdeck.kiosk.Watchdog
+import app.camdeck.player.VlcEngine
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetworkMonitor
 
@@ -22,7 +24,24 @@ class CamDeckApp : Application() {
         Watchdog.schedulePeriodic(this)
         // Backup file in Download/CamDeck and daily calendar re-sync (each has a switch in Settings).
         AutoBackup.start(this)
+        warmUpVideo()
         EventLog.log("App", "Process started (v${BuildConfig.VERSION_NAME})")
+    }
+
+    /**
+     * Starts the shared libVLC engine on a background thread while the app opens, so the first
+     * camera doesn't have to build it on the main thread. Only when a camera uses VLC.
+     */
+    private fun warmUpVideo() {
+        val app = this
+        if (Prefs.current.cameras.none { it.enabled && it.engine == PlayerEngine.VLC }) return
+        Thread({
+            try {
+                VlcEngine.get(app)
+            } catch (e: Throwable) {
+                EventLog.log("App", "Video engine warm-up failed: ${e.javaClass.simpleName}")
+            }
+        }, "vlc-warmup").apply { isDaemon = true }.start()
     }
 
     /**

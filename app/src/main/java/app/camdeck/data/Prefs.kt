@@ -7,9 +7,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 
-/** Settings storage. Everything is one JSON document so it can be exported and imported. */
+/**
+ * Settings storage. Everything is one JSON document so it can be exported and imported.
+ *
+ * Three files, so a write only rewrites what changed (Android rewrites a whole preferences file on
+ * every change):
+ *  - "camdeck": the settings document only (small; written when you change a setting);
+ *  - "camdeck_cache": downloaded data and small app state (weather, zmanim, Immich list, backup
+ *    status, newer settings). Before, these lived in the settings file, so every weather refresh
+ *    rewrote the settings, and every settings change rewrote all the cached data;
+ *  - "camdeck_music": the music queue and position, saved every 15 s while music plays.
+ * Old cache entries are moved out of the settings file once, the first time this version runs.
+ */
 object Prefs {
     private lateinit var sp: SharedPreferences
+    private lateinit var cache: SharedPreferences
+    private lateinit var music: SharedPreferences
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings
     val current: AppSettings get() = _settings.value
@@ -21,16 +34,41 @@ object Prefs {
     private const val OLD_UPDATE_REPO = "MenachemTC/camdeck-android"
     const val UPDATE_REPO = "MenachemErps/CamDeck"
 
+    /** Cache keys written often enough to get a file of their own. */
+    private val OWN_FILE = setOf("music_resume")
+
     fun init(context: Context) {
-        sp = context.getSharedPreferences("camdeck", Context.MODE_PRIVATE)
-        val raw = sp.getString("settings", null)
+        val main = context.getSharedPreferences("camdeck", Context.MODE_PRIVATE)
+        cache = context.getSharedPreferences("camdeck_cache", Context.MODE_PRIVATE)
+        music = context.getSharedPreferences("camdeck_music", Context.MODE_PRIVATE)
+        moveOldCache(main)
+        val raw = main.getString("settings", null)
         val loaded = load(raw)
         _settings.value = loaded
         // Save straight away when something was migrated, so the old values are gone for good.
         if (raw != null) {
             val json = loaded.toJson().toString()
-            if (json != raw) sp.edit().putString("settings", json).apply()
+            if (json != raw) main.edit().putString("settings", json).apply()
         }
+        sp = main   // last: [ready] only turns true once every store is set up
+    }
+
+    /** One time: cache entries from older versions move from the settings file to their own files. */
+    private fun moveOldCache(main: SharedPreferences) {
+        val old = try {
+            main.all.filter { it.key.startsWith("cache_") && it.value is String }
+        } catch (_: Exception) {
+            return
+        }
+        if (old.isEmpty()) return
+        val c = cache.edit()
+        val m = music.edit()
+        old.forEach { (k, v) -> (if (k.removePrefix("cache_") in OWN_FILE) m else c).putString(k, v as String) }
+        c.commit()
+        m.commit()
+        val r = main.edit()
+        old.keys.forEach { r.remove(it) }
+        r.apply()
     }
 
     private fun load(raw: String?): AppSettings {
@@ -42,6 +80,10 @@ object Prefs {
     @Synchronized
     fun update(transform: (AppSettings) -> AppSettings) {
         val next = migrate(transform(_settings.value))
+        if (next == _settings.value) {
+            AppState.touch()
+            return   // nothing changed: no rewrite of the settings file
+        }
         _settings.value = next
         AppState.touch()
         sp.edit().putString("settings", next.toJson().toString()).apply()
@@ -72,13 +114,19 @@ object Prefs {
         return r
     }
 
-    fun getCache(key: String): String? = if (::sp.isInitialized) sp.getString("cache_$key", null) else null
+    private fun storeFor(key: String): SharedPreferences = if (key in OWN_FILE) music else cache
+
+    fun getCache(key: String): String? = if (ready) storeFor(key).getString("cache_$key", null) else null
 
     fun putCache(key: String, value: String) {
-        if (::sp.isInitialized) sp.edit().putString("cache_$key", value).apply()
+        if (!ready) return
+        val store = storeFor(key)
+        // Writing the same value again would still rewrite the whole file.
+        if (store.getString("cache_$key", null) == value) return
+        store.edit().putString("cache_$key", value).apply()
     }
 
     fun removeCache(key: String) {
-        if (::sp.isInitialized) sp.edit().remove("cache_$key").apply()
+        if (ready) storeFor(key).edit().remove("cache_$key").apply()
     }
 }

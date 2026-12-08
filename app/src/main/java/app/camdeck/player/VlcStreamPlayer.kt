@@ -15,6 +15,35 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
+ * One libVLC engine for the whole app. Starting libVLC loads all of its plugins, which takes
+ * noticeable time and memory; before, every camera started its own, on the main thread while the
+ * screen was being drawn, and again every time the screen came back on or a setting changed.
+ * Each camera still gets its own player; the per-camera choices (TCP, audio, buffer) are set on
+ * each stream, not on the engine.
+ */
+internal object VlcEngine {
+    @Volatile private var instance: LibVLC? = null
+
+    fun get(context: Context): LibVLC = instance ?: synchronized(this) {
+        instance ?: LibVLC(
+            context.applicationContext,
+            arrayListOf(
+                "--drop-late-frames",
+                "--skip-frames",
+                // UniFi/4K keyframes are bigger than live555's default buffer ("frame too large" stalls)
+                "--rtsp-frame-buffer-size=1000000",
+                // Live cameras: don't let VLC's clock smoothing hold pictures back. When a camera's
+                // timestamps jump, the default clock can decide every frame is "too late" and drop all
+                // of them: data keeps flowing but the picture freezes. The price is that the picture
+                // can slowly drift behind live; CameraSession watches [behindLiveMs] and catches up.
+                "--clock-jitter=0",
+                "--clock-synchro=0",
+            )
+        ).also { instance = it }
+    }
+}
+
+/**
  * libVLC engine: the same decoder the Raspberry Pi script used through cvlc.
  *
  * Threading rules:
@@ -34,12 +63,10 @@ import java.util.concurrent.Executors
  *    from the old connection can't fail the new attempt.
  *
  * Main-thread cost: the session asks for frames, bytes and the progress marker twice a second per
- * camera. Before, each of those was a separate native statistics read (three per camera per tick,
- * all on the main thread, all waiting on the lock while VLC was busy starting or stopping). They
- * now share one read, refreshed at most every 300 ms.
+ * camera. They share one native statistics read, refreshed at most every 300 ms.
  */
 class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamPlayer {
-    private val libVlc: LibVLC
+    private val libVlc: LibVLC = VlcEngine.get(context)
     private val mediaPlayer: MediaPlayer
     private val layout = VLCVideoLayout(context)
     private val ctl: ExecutorService = Executors.newSingleThreadExecutor { r ->
@@ -76,21 +103,6 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
     override val view: View get() = layout
 
     init {
-        val options = arrayListOf(
-            "--drop-late-frames",
-            "--skip-frames",
-            // UniFi/4K keyframes are bigger than live555's default buffer ("frame too large" stalls)
-            "--rtsp-frame-buffer-size=1000000",
-            // Live cameras: don't let VLC's clock smoothing hold pictures back. When a camera's
-            // timestamps jump, the default clock can decide every frame is "too late" and drop all
-            // of them: data keeps flowing but the picture freezes. The price is that the picture
-            // can slowly drift behind live; CameraSession watches [behindLiveMs] and catches up.
-            "--clock-jitter=0",
-            "--clock-synchro=0",
-        )
-        if (cfg.tcp) options += "--rtsp-tcp"
-        if (!cfg.audio) options += "--no-audio"
-        libVlc = LibVLC(context.applicationContext, options)
         mediaPlayer = MediaPlayer(libVlc)
         mediaPlayer.setEventListener(object : MediaPlayer.EventListener {
             override fun onEvent(event: MediaPlayer.Event) {
@@ -224,7 +236,7 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
             }
             try { mediaPlayer.release() } catch (_: Exception) {}
             try { m?.release() } catch (_: Exception) {}
-            try { libVlc.release() } catch (_: Exception) {}
+            // The shared engine (VlcEngine) stays: the next camera player reuses it.
         }
         ctl.shutdown()
     }
