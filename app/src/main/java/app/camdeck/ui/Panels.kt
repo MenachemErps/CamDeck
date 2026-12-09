@@ -304,7 +304,7 @@ private fun eventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean): String 
  * Clock bar above or below the camera, two lines tall, left to right:
  *
  *   ⚙ | 11:42 am            | כ״ח כסלו תשפ״ז                 | your events in red | zmanim | weather | Update
- *       Tuesday, Dec 8       | 💡 📜 · חנוכה · פרשת וישב      | (up to 3)          |
+ *       Tuesday, Dec 8       | \uD83D\uDCA1 \uD83D\uDCDC · חנוכה · פרשת וישב      | (up to 3)          |
  *
  * The settings gear is on the left so nothing can push it off the screen.
  * Width: when events or zmanim are also in the bar, the Hebrew-date column is capped at about a
@@ -517,6 +517,8 @@ internal val RainBlue = Color(0xFFBFE3FF)
  *  - always: icon, temperature, condition, high/low, feels-like, rain chance (next 12 h), sunset
  *  - from ~110 dp tall: the hours (swipe sideways for 48 h)
  *  - from ~190 dp tall: the days (swipe sideways for 10 days)
+ * With a fixed height (a home-screen tile) the three parts are spread evenly over the card, so
+ * extra height never shows up as one empty band in the middle or at the bottom.
  * Tap it for the full forecast. Redraws once a minute (for the "updated … ago" note) and when
  * new weather arrives.
  */
@@ -551,23 +553,30 @@ fun WeatherCard(s: AppSettings, modifier: Modifier) {
         val bounded = constraints.hasBoundedHeight
         val showHours = !bounded || maxHeight >= 110.dp
         val showDays = !bounded || maxHeight >= 190.dp
+        val spread = bounded && showHours
         val ageMin = ((now - w.fetchedAt) / 60_000).toInt()
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            WeatherHeader(s, w)
-            if (!showDays && ageMin > 60) {
-                Text("\u26A0 Updated ${ageText(ageMin)} ago", color = Palette.Warn, fontSize = 10.sp, maxLines = 1)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .then(if (spread) Modifier.fillMaxHeight() else Modifier)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = if (spread) Arrangement.SpaceBetween else Arrangement.spacedBy(6.dp)
+        ) {
+            Column {
+                WeatherHeader(s, w)
+                if (!showDays && ageMin > 60) {
+                    Text("\u26A0 Updated ${ageText(ageMin)} ago", color = Palette.Warn, fontSize = 10.sp, maxLines = 1)
+                }
             }
-            if (showHours) {
-                Spacer(Modifier.height(6.dp))
-                HourlyRow(s, w)
-            }
+            if (showHours) HourlyRow(s, w)
             if (showDays) {
-                Spacer(Modifier.height(6.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x33FFFFFF)))
-                Spacer(Modifier.height(4.dp))
-                DailyRow(w)
-                if (ageMin > 60) {
-                    Text("\u26A0 Updated ${ageText(ageMin)} ago", color = Palette.Warn, fontSize = 10.sp)
+                Column {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x33FFFFFF)))
+                    Spacer(Modifier.height(4.dp))
+                    DailyRow(w)
+                    if (ageMin > 60) {
+                        Text("\u26A0 Updated ${ageText(ageMin)} ago", color = Palette.Warn, fontSize = 10.sp)
+                    }
                 }
             }
         }
@@ -625,6 +634,9 @@ private fun HourlyRow(s: AppSettings, w: Weather) {
     val nowHour = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
     val hours = w.hours.filter { !it.time.isBefore(nowHour) }.take(48)
     if (hours.isEmpty()) return
+    // The rain line under each hour is only kept when some hour actually has rain coming;
+    // otherwise it was an empty row of space under every hour.
+    val anyRain = hours.any { it.precipPct >= 30 }
     val fmt = DateTimeFormatter.ofPattern(if (s.use24h) "HH" else "ha", Locale.US)
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         hours.forEachIndexed { i, h ->
@@ -641,7 +653,7 @@ private fun HourlyRow(s: AppSettings, w: Weather) {
                 )
                 Text(WeatherRepository.describe(h.code, h.isDay).first, fontSize = 15.sp)
                 Text("${h.temp.roundToInt()}\u00B0", color = OnSky, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Text(if (h.precipPct >= 30) "${h.precipPct}%" else " ", color = RainBlue, fontSize = 9.sp)
+                if (anyRain) Text(if (h.precipPct >= 30) "${h.precipPct}%" else " ", color = RainBlue, fontSize = 9.sp)
             }
         }
     }
@@ -651,6 +663,7 @@ private fun HourlyRow(s: AppSettings, w: Weather) {
 private fun DailyRow(w: Weather) {
     val days = w.days
     if (days.isEmpty()) return
+    val anyRain = days.any { WeatherRepository.rainWorthShowing(it.precipPct, it.precipAmount, w.fahrenheit) }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         days.forEachIndexed { i, d ->
             Column(Modifier.width(48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -663,10 +676,12 @@ private fun DailyRow(w: Weather) {
                     Text("${d.max.roundToInt()}\u00B0", color = OnSky, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text(" ${d.min.roundToInt()}\u00B0", color = OnSkyDim, fontSize = 11.sp)
                 }
-                Text(
-                    if (WeatherRepository.rainWorthShowing(d.precipPct, d.precipAmount, w.fahrenheit)) "${d.precipPct}%" else " ",
-                    color = RainBlue, fontSize = 9.sp
-                )
+                if (anyRain) {
+                    Text(
+                        if (WeatherRepository.rainWorthShowing(d.precipPct, d.precipAmount, w.fahrenheit)) "${d.precipPct}%" else " ",
+                        color = RainBlue, fontSize = 9.sp
+                    )
+                }
             }
         }
     }
