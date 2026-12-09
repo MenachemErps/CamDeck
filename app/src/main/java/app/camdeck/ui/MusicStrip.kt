@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.IconButton
@@ -68,11 +67,15 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * The music tile as a wide, low bar (for a strip under the camera, like the zmanim bar):
- *   [art]  title / artist · album / next up  |  progress with elapsed and remaining  |  ⏮ ▶ ⏭  |  shuffle, repeat, sleep, speaker
+ * The music tile as a low bar (for a strip under the camera, like the zmanim bar). It always stays
+ * one row - album art on the left, controls beside it - and adds more as the tile gets wider:
+ *   narrow:  [art]  ⏮ ▶ ⏭
+ *   medium:  [art]  title / artist                 ⏮ ▶ ⏭
+ *   wide:    [art]  title / artist / next  | progress with times |  ⏮ ▶ ⏭
+ *   widest:  ... plus shuffle, repeat, sleep and speaker
  * The background takes a soft tint from the album art. Tap the bar for the big player; the
- * buttons and the shuffle / repeat pills work in place. During the Shabbos / Yom Tov lock every
- * control is disabled and the bar says until when.
+ * buttons work in place. During the Shabbos / Yom Tov lock every control is disabled and the bar
+ * says until when (when there is room for text).
  * Only the progress part follows the playing position (once a second); the rest redraws when the
  * track, play/pause or the lock changes.
  */
@@ -108,73 +111,89 @@ internal fun MusicStrip(modifier: Modifier) {
             .border(1.dp, Palette.Stroke.copy(alpha = 0.6f), shape)
             .clickable { open = true }
     ) {
-        val artSize = (maxHeight - 18.dp).coerceIn(36.dp, 112.dp)
+        val artSize = (maxHeight - 18.dp).coerceIn(32.dp, 112.dp)
         val roomy = maxHeight >= 70.dp
-        val wide = maxWidth >= 720.dp
+        // What fits next to the art and the three buttons (about 170 dp together with the art).
+        val free = maxWidth - artSize - 170.dp
+        val showText = free >= 150.dp
+        val showProgress = free >= 380.dp
+        val showModes = free >= 560.dp
+        val playSize = (if (roomy) 54.dp else 46.dp).coerceAtMost(maxHeight - 8.dp).coerceAtLeast(36.dp)
         Row(
-            Modifier.fillMaxSize().padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxSize().padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             StripArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
-            Spacer(Modifier.width(14.dp))
-
-            // What's playing.
-            Column(Modifier.weight(1.25f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (st.playing && !locked) {
-                        StripEq(cs.primary)
-                        Spacer(Modifier.width(7.dp))
-                    }
-                    Text(
-                        Bidi.ltrLine(cur?.title ?: "Music"), color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
-                val sub = when {
-                    lockUntil != null -> "\uD83D\uDD6F\uFE0F Locked for Shabbos until " + stripWhen(lockUntil)
-                    st.message.isNotBlank() -> st.message
-                    cur != null -> stripSub(cur)
-                    else -> "Tap to pick music"
-                }
-                Text(
-                    Bidi.ltrLine(sub), color = if (locked || st.message.isNotBlank()) Palette.Warn else Palette.TextDim,
-                    fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                if (roomy && !locked && next != null) {
-                    Text(
-                        Bidi.ltrLine("Next: " + next.title + if (next.artist.isNotBlank()) " \u00B7 " + next.artist else ""),
-                        color = Palette.TextDim.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-
-            // Where in the track.
-            if (!locked && cur != null && st.durationMs > 0) {
-                StripProgress(st.durationMs, Modifier.weight(1f))
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
             Spacer(Modifier.width(12.dp))
 
-            // Controls.
-            IconButton(onClick = { MusicPlayer.previous() }, enabled = !locked && cur != null) {
-                StripIcon(StripGlyph.PREV, LocalContentColor.current)
+            // What's playing.
+            if (showText) {
+                Column(Modifier.weight(1.25f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (st.playing && !locked) {
+                            StripEq(cs.primary)
+                            Spacer(Modifier.width(7.dp))
+                        }
+                        Text(
+                            Bidi.ltrLine(cur?.title ?: "Music"), color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val sub = when {
+                        lockUntil != null -> "\uD83D\uDD6F\uFE0F Locked until " + stripWhen(lockUntil)
+                        st.message.isNotBlank() -> st.message
+                        cur != null -> stripSub(cur)
+                        else -> "Tap to pick music"
+                    }
+                    Text(
+                        Bidi.ltrLine(sub), color = if (locked || st.message.isNotBlank()) Palette.Warn else Palette.TextDim,
+                        fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    if (roomy && !locked && next != null) {
+                        Text(
+                            Bidi.ltrLine("Next: " + next.title + if (next.artist.isNotBlank()) " \u00B7 " + next.artist else ""),
+                            color = Palette.TextDim.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
             }
-            FilledIconButton(
-                onClick = { if (cur == null) open = true else MusicPlayer.toggle() },
-                enabled = !locked,
-                modifier = Modifier.size(if (roomy) 54.dp else 46.dp)
+
+            // Where in the track.
+            if (showProgress) {
+                if (!locked && cur != null && st.durationMs > 0) {
+                    StripProgress(st.durationMs, Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                Spacer(Modifier.width(10.dp))
+            }
+
+            // Narrow: the controls sit right beside the art, spread over the rest of the tile.
+            val controlsMod = if (showText) Modifier else Modifier.weight(1f)
+            Row(
+                controlsMod,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (showText) Arrangement.Start else Arrangement.SpaceEvenly
             ) {
-                StripIcon(if (st.playing) StripGlyph.PAUSE else StripGlyph.PLAY, LocalContentColor.current, Modifier.size(28.dp))
-            }
-            IconButton(onClick = { MusicPlayer.next() }, enabled = !locked && cur != null) {
-                StripIcon(StripGlyph.NEXT, LocalContentColor.current)
+                IconButton(onClick = { MusicPlayer.previous() }, enabled = !locked && cur != null) {
+                    StripIcon(StripGlyph.PREV, LocalContentColor.current)
+                }
+                FilledIconButton(
+                    onClick = { if (cur == null) open = true else MusicPlayer.toggle() },
+                    enabled = !locked,
+                    modifier = Modifier.size(playSize)
+                ) {
+                    StripIcon(if (st.playing) StripGlyph.PAUSE else StripGlyph.PLAY, LocalContentColor.current, Modifier.size(playSize * 0.52f))
+                }
+                IconButton(onClick = { MusicPlayer.next() }, enabled = !locked && cur != null) {
+                    StripIcon(StripGlyph.NEXT, LocalContentColor.current)
+                }
             }
 
             // Modes and output, on wide bars.
-            if (wide) {
+            if (showModes) {
                 Spacer(Modifier.width(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
