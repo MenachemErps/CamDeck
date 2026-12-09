@@ -46,34 +46,21 @@ fun AppRoot(activity: MainActivity) {
     var screen by rememberSaveable { mutableStateOf("dash") }
     var askPin by remember { mutableStateOf(false) }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Palette.Bg)
-            .trackTouches()
-    ) {
+    Box(Modifier.fillMaxSize().background(Palette.Bg).trackTouches()) {
         when (screen) {
             "settings" -> {
                 BackHandler { screen = "dash" }
-                // Back to the main screen when idle (Settings \u2192 Always on). Settings get at least
-                // 2 minutes, since typing on the keyboard doesn't count as touching the screen.
-                // With the timer off, 10 minutes is still the safety limit for a wall display.
                 ReturnWhenIdle(if (settings.homeReturnSec > 0) settings.homeReturnSec else 600, minSeconds = 120) { screen = "dash" }
-                SettingsScreen(activity, settings, onClose = { screen = "dash" })
+                DeckTextSize(TextArea.SETTINGS) { SettingsScreen(activity, settings, onClose = { screen = "dash" }) }
             }
-            else -> Dashboard(
-                activity = activity,
-                settings = settings,
-                onOpenSettings = { if (settings.pin.isBlank()) screen = "settings" else askPin = true }
-            )
+            else -> DeckTextSize(TextArea.DASHBOARD) {
+                Dashboard(activity = activity, settings = settings,
+                    onOpenSettings = { if (settings.pin.isBlank()) screen = "settings" else askPin = true })
+            }
         }
         if (askPin) {
             ReturnWhenIdle(60) { askPin = false }
-            PinDialog(
-                expected = settings.pin,
-                onSuccess = { askPin = false; screen = "settings" },
-                onDismiss = { askPin = false }
-            )
+            PinDialog(expected = settings.pin, onSuccess = { askPin = false; screen = "settings" }, onDismiss = { askPin = false })
         }
     }
 }
@@ -113,19 +100,11 @@ fun PinDialog(expected: String, onSuccess: () -> Unit, onDismiss: () -> Unit) {
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(shape = RoundedCornerShape(28.dp), color = Palette.Surface, modifier = Modifier.width(340.dp).trackTouches()) {
-            Column(
-                Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
+            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(message, color = Palette.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     repeat(expected.length.coerceAtLeast(4)) { i ->
-                        Box(
-                            Modifier
-                                .size(14.dp)
-                                .background(if (i < entered.length) Palette.Accent else Palette.Stroke, CircleShape)
-                        )
+                        Box(Modifier.size(14.dp).background(if (i < entered.length) Palette.Accent else Palette.Stroke, CircleShape))
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -133,21 +112,15 @@ fun PinDialog(expected: String, onSuccess: () -> Unit, onDismiss: () -> Unit) {
                 rows.forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         row.forEach { key ->
-                            Surface(
-                                onClick = {
-                                    when (key) {
-                                        "\u2715" -> onDismiss()
-                                        "\u232B" -> entered = entered.dropLast(1)
-                                        else -> press(key)
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = if (key.length == 1 && key[0].isDigit()) Palette.CardHi else Color.Transparent,
-                                modifier = Modifier.size(76.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                    Text(key, color = Palette.Text, fontSize = 28.sp)
+                            Surface(onClick = {
+                                when (key) {
+                                    "\u2715" -> onDismiss()
+                                    "\u232B" -> entered = entered.dropLast(1)
+                                    else -> press(key)
                                 }
+                            }, shape = CircleShape, color = if (key.length == 1 && key[0].isDigit()) Palette.CardHi else Color.Transparent,
+                                modifier = Modifier.size(76.dp)) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) { Text(key, color = Palette.Text, fontSize = 28.sp) }
                             }
                         }
                     }

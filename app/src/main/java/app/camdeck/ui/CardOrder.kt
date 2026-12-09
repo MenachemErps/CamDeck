@@ -65,22 +65,16 @@ fun CardOrderSettings(s: AppSettings) {
 
     SectionHeader("Appearance", "Choose how CamDeck looks on this tablet.")
     SettingsCard {
-        Text("Theme", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-        FlowRowSimple(listOf(DeckTheme.DARK to "Dark", DeckTheme.LIGHT to "Light", DeckTheme.SYSTEM to "Follow device").map { (mode, label) ->
-            @Composable {
-                androidx.compose.material3.FilterChip(
-                    selected = x.theme == mode,
-                    onClick = { ExtraPrefs.update { it.copy(theme = mode) } },
-                    label = { Text(label) }
-                )
-            }
-        })
+        ChoiceRow("Theme", listOf(DeckTheme.DARK to "Dark", DeckTheme.LIGHT to "Light", DeckTheme.SYSTEM to "Follow device"), x.theme) { mode ->
+            ExtraPrefs.update { it.copy(theme = mode) }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             SwitchRow("Wallpaper colors", "Use Material You colors from the tablet wallpaper.", x.wallpaperColors) { v ->
                 ExtraPrefs.update { it.copy(wallpaperColors = v) }
             }
         }
     }
+    TextSizeSettings()
 
     SectionHeader("Home screen", "Choose the editable grid or keep your classic dashboard.")
     SettingsCard {
@@ -120,12 +114,8 @@ fun CardOrderSettings(s: AppSettings) {
                 if (i > 0) ThinDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name(key), color = Palette.Text, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { CardOrder.move(s, keys, key, -1) }, enabled = i > 0) {
-                        Icon(Icons.Filled.KeyboardArrowUp, "Move ${name(key)} up")
-                    }
-                    IconButton(onClick = { CardOrder.move(s, keys, key, 1) }, enabled = i < keys.size - 1) {
-                        Icon(Icons.Filled.KeyboardArrowDown, "Move ${name(key)} down")
-                    }
+                    IconButton(onClick = { CardOrder.move(s, keys, key, -1) }, enabled = i > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Move ${name(key)} up") }
+                    IconButton(onClick = { CardOrder.move(s, keys, key, 1) }, enabled = i < keys.lastIndex) { Icon(Icons.Filled.KeyboardArrowDown, "Move ${name(key)} down") }
                 }
             }
         }

@@ -28,6 +28,7 @@ data class Extras(
     val homeTiles: List<HomeTile> = emptyList(),
     val theme: DeckTheme = DeckTheme.DARK,
     val wallpaperColors: Boolean = true,
+    val textSizes: Map<String, Int> = emptyMap(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
@@ -42,10 +43,16 @@ data class Extras(
         .put("homeTiles", HomeLayout.toJson(homeTiles))
         .put("theme", theme.name)
         .put("wallpaperColors", wallpaperColors)
+        .put("textSizes", JSONObject(textSizes))
 
     companion object {
         fun fromJson(o: JSONObject): Extras {
             val d = Extras()
+            val sizes = o.optJSONObject("textSizes")?.let { values ->
+                values.keys().asSequence().mapNotNull { key ->
+                    values.optInt(key, 100).takeIf { it in setOf(90, 110, 120) }?.let { key to it }
+                }.toMap()
+            }.orEmpty()
             return Extras(
                 musicPlacement = enumOr(o.optString("musicPlacement"), d.musicPlacement),
                 musicShabbosBlock = o.optBoolean("musicShabbosBlock", d.musicShabbosBlock),
@@ -66,6 +73,7 @@ data class Extras(
                 homeTiles = HomeLayout.fromJson(o.optJSONArray("homeTiles")),
                 theme = enumOr(o.optString("theme"), d.theme),
                 wallpaperColors = o.optBoolean("wallpaperColors", d.wallpaperColors),
+                textSizes = sizes,
             )
         }
     }
