@@ -8,6 +8,7 @@ import app.camdeck.data.Prefs
 import app.camdeck.kiosk.CrashGuard
 import app.camdeck.kiosk.Notifications
 import app.camdeck.kiosk.Watchdog
+import app.camdeck.lights.LightSync
 import app.camdeck.player.VlcEngine
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetworkMonitor
@@ -24,6 +25,12 @@ class CamDeckApp : Application() {
         Watchdog.schedulePeriodic(this)
         // Backup file in Download/CamDeck and daily calendar re-sync (each has a switch in Settings).
         AutoBackup.start(this)
+        // Shabbos lighting: keeps the Kasa switches' own schedules matching the plan (when turned on).
+        try {
+            LightSync.start(this)
+        } catch (e: Throwable) {
+            EventLog.log("Lights", "Couldn't start: ${e.javaClass.simpleName} ${e.message}")
+        }
         warmUpVideo()
         EventLog.log("App", "Process started (v${BuildConfig.VERSION_NAME})")
     }

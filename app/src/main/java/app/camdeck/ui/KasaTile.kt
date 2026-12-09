@@ -97,14 +97,15 @@ object KasaShortcut {
 }
 
 /**
- * "Set Shabbos lighting": a home-screen tile that asks for the PIN, then lets you pick Kasa or
- * Tapo (both always offered; one that isn't installed opens its Play Store page).
+ * "Set Shabbos lighting": a home-screen tile that asks for the PIN, then offers CamDeck's own
+ * schedule screen (saved on the Kasa switches) or opening Kasa / Tapo.
  * With no PIN set it refuses, so the lights can't be changed by anyone passing by.
  */
 @Composable
 internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: Modifier) {
     var askPin by remember { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
+    var plan by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(note) {
@@ -129,7 +130,7 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
         val iconSp = with(density) { minOf(maxHeight * (if (wide) 0.45f else 0.3f), 56.dp).toSp() }
         val titleSp = with(density) { minOf(maxHeight * (if (wide) 0.2f else 0.14f), 24.dp).coerceAtLeast(13.dp).toSp() }
         val subSp = with(density) { (titleSp.toDp() * 0.62f).coerceAtLeast(11.dp).toSp() }
-        val sub = note ?: "\uD83D\uDD12 PIN \u00B7 Kasa or Tapo"
+        val sub = note ?: "\uD83D\uDD12 PIN \u00B7 schedules, Kasa or Tapo"
         val subColor = if (note != null) Palette.Bad else Palette.TextDim
 
         @Composable
@@ -179,6 +180,10 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
     if (choose) {
         ReturnWhenIdle(60) { choose = false }
         LightAppPicker(
+            onPlan = {
+                choose = false
+                plan = true
+            },
             onPick = { app ->
                 choose = false
                 if (!KasaShortcut.open(activity, app)) note = "Couldn't open ${app.name}"
@@ -186,17 +191,36 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
             onDismiss = { choose = false }
         )
     }
+
+    if (plan) {
+        // Long enough to set things up; the screen also closes itself when left alone.
+        LaunchedEffect(Unit) { AppState.suppressAutoReturn(15 * 60_000L) }
+        ShabbosLightingDialog { plan = false }
+    }
 }
 
-/** After the PIN: one big button per app. Kasa first. */
+/** After the PIN: CamDeck's own schedules first, then the Kasa and Tapo apps. */
 @Composable
-private fun LightAppPicker(onPick: (KasaShortcut.LightApp) -> Unit, onDismiss: () -> Unit) {
+private fun LightAppPicker(onPlan: () -> Unit, onPick: (KasaShortcut.LightApp) -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.trackTouches()) {
             Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Set Shabbos lighting", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
-                Text("Open which app?", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Where do you want to set it?", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(
+                        Modifier
+                            .width(150.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.tertiaryContainer)
+                            .clickable { onPlan() }
+                            .padding(vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("\uD83D\uDD6F\uFE0F", fontSize = 30.sp)
+                        Text("CamDeck", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                        Text("Schedules on the switches", fontSize = 12.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                    }
                     KasaShortcut.APPS.forEach { app ->
                         Column(
                             Modifier
