@@ -23,14 +23,23 @@ One `POST /api/search/metadata` per earlier year with only `takenAfter`, `takenB
 - At most "Most pictures from one year" (default 6) are kept per year, spread evenly across the day; the whole list is capped at 80, taking a fair share from every year.
 - Trashed, hidden, locked and archived pictures are skipped.
 
+## Overnight preload and cleanup
+
+- When a list is built, the small thumbnails are saved right away (they feed the strip in the viewer).
+- The **full-size pictures** (what the card slideshow and the viewer show) are downloaded between **2:00 and 5:59 AM**, once per list, one at a time, each waiting for the cameras to settle and paced like the other background downloads. In the morning, opening the photos reads them from the tablet instead of the server.
+- It runs only while the Photos card is on the home screen (the card is what ticks every 30 minutes). If the window closes before the list is finished it continues the next night; whatever is missing is fetched when you open it, as before. A failed download is retried on the next tick.
+- When the list changes (a new Hebrew day, a new date in memories mode, or you change settings) every saved picture that is not in the new list is **deleted immediately**, together with leftover partial downloads. The folder holds one day's pictures, normally a few tens of megabytes, and is capped at 300 MB.
+- Refresh now in Settings > Photos also downloads the full-size pictures right away.
+- The Diagnostics log shows a line such as "Preloaded 48 of 48 full-size pictures".
+
 ## Permissions
 
 The search call needs the API key to have `asset.read` in addition to `memory.read` and `asset.view`. The Test button says so if it is missing. `asset.read` lets the key read library metadata, so keep the key to those three permissions. CamDeck still only displays pictures from the list it just built.
 
 ## Not verified
 
-The request and response shapes follow Immich's documented search API but were not run against a live server from the build. Use Settings > Photos > Test, then Refresh now, and check Diagnostics for the line "Hebrew date ... asked Immich about N days".
+The request and response shapes follow Immich's documented search API. The overnight preload was built and compiled but not observed running overnight on a tablet; check Diagnostics the next morning.
 
-# Clock tile colors and the Hebrew date block
+# Colors
 
-Settings > Colors sets the color and strength of the three blocks on the clock tile (time and date, Hebrew date, events). "Automatic" keeps the theme color. Strength below 100% lets the tile behind show through, and the text color switches between dark and light by how bright the result is. With the date in Hebrew letters, the date and the parsha / holiday line are aligned to the right edge of the Hebrew date block.
+Settings > Colors sets the color and strength of the colored parts of the home screen: the clock tile's three blocks (time and date, Hebrew date, events), the month calendar tile (its background and its holiday days) and the Zmanim card (its background, the box around each zman, and the next-time box). "Automatic" keeps the theme color. Strength below 100% lets what is behind show through, and the text color switches between dark and light by how bright the result is. On the calendar tile the weekday band and the Shabbos days follow the tile color automatically. The Zmanim colors apply to the Zmanim card, not to zmanim shown next to the clock or under the camera.
