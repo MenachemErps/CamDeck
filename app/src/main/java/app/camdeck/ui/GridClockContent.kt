@@ -1,10 +1,10 @@
 package app.camdeck.ui
 
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -101,29 +101,35 @@ internal fun gridClockEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean
     return Bidi.LRM + prefix + time + Bidi.inLtr(ev.title)
 }
 
+/**
+ * The shortcuts beside the Hebrew date: the fact icon, and on Fridays (or in vort test mode) the vort icon too.
+ * [stacked] puts them one above the other at the end of the Hebrew date block; otherwise they sit side by side.
+ */
 @Composable
-internal fun GridClockTorahAction(clock: GridClockContent) {
-    var menu by remember { mutableStateOf(false) }
+internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = false) {
     var request by remember { mutableStateOf<Triple<TorahBits.Kind, LocalDate, Boolean>?>(null) }
     val showVort = isVortDay(clock.today)
-    val colors = MaterialTheme.colorScheme
     fun open(kind: TorahBits.Kind) {
-        menu = false
         val date = if (kind == TorahBits.Kind.VORT) vortDate(clock.today) else if (clock.rolled) clock.today.plusDays(1) else clock.today
         request = Triple(kind, date, clock.rolled)
     }
-    Box {
-        IconButton(onClick = { if (showVort) menu = true else open(TorahBits.Kind.FACT) }, modifier = Modifier.size(36.dp)) {
-            Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
-                Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Star, if (showVort) "Daily fact and Friday vort" else "Fact about this Hebrew date", Modifier.size(16.dp))
-                }
-            }
+    val both = showVort
+    val fact: @Composable () -> Unit = {
+        IconButton(onClick = { open(TorahBits.Kind.FACT) }, modifier = Modifier.size(if (both && stacked) 28.dp else 36.dp)) {
+            FactIcon(if (both && stacked) 22.dp else 28.dp, description = "Fact about this Hebrew date")
         }
-        DropdownMenu(expanded = menu && showVort, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Fact about this Hebrew date") }, onClick = { open(TorahBits.Kind.FACT) })
-            DropdownMenuItem(text = { Text("Friday vort") }, onClick = { open(TorahBits.Kind.VORT) })
+    }
+    val vort: @Composable () -> Unit = {
+        if (showVort) IconButton(onClick = { open(TorahBits.Kind.VORT) }, modifier = Modifier.size(if (stacked) 28.dp else 36.dp)) {
+            VortIcon(if (stacked) 22.dp else 28.dp, description = "Friday vort")
         }
+    }
+    if (stacked) Column(Modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
+        fact()
+        vort()
+    } else Row(verticalAlignment = Alignment.CenterVertically) {
+        fact()
+        vort()
     }
     request?.let { (kind, date, rolled) -> TorahBitDialog(kind, date, rolled) { request = null } }
 }

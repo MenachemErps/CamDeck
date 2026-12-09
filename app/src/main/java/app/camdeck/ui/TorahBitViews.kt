@@ -8,8 +8,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,19 +25,12 @@ import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
 
-private fun torahIcon(vort: Boolean) = if (vort) Icons.Filled.List else Icons.Filled.DateRange
-
 /** Compact direct action used by the classic clock and calendar. */
 @Composable
 fun TorahChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val vort = label.contains("vort", ignoreCase = true) || label.contains("\uD83D\uDCDC")
-    val colors = MaterialTheme.colorScheme
     IconButton(onClick = onClick, modifier = modifier.size(36.dp)) {
-        Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
-            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                Icon(torahIcon(vort), if (vort) "Friday vort" else "Fact about this Hebrew date", Modifier.size(16.dp))
-            }
-        }
+        if (vort) VortIcon(28.dp, description = "Friday vort") else FactIcon(28.dp, description = "Fact about this Hebrew date")
     }
 }
 
@@ -93,7 +84,7 @@ private fun TorahBitDialogContent(kind: TorahBits.Kind, date: LocalDate, rolledE
             Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
-                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { Icon(torahIcon(vort), null) }
+                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { if (vort) VortIcon(28.dp) else FactIcon(28.dp) }
                     }
                     Column(Modifier.weight(1f)) {
                         Text(if (vort) "Friday vort" else "On this Hebrew date", style = type.titleMedium)
@@ -148,7 +139,7 @@ fun TorahBitsSettings() {
     val x = ExtraPrefs.current
     var testing by remember { mutableStateOf(false) }
     if (testing) TorahBitDialog(TorahBits.Kind.VORT, vortDate(), false) { testing = false }
-    SectionHeader("5. Fact of the day & Friday vort", "Tap the small shortcut beside the Hebrew date. On Fridays or in test mode, the grid clock lets you choose Fact or Vort.")
+    SectionHeader("5. Fact of the day & Friday vort", "Tap the fact icon beside the Hebrew date. On Fridays or in test mode the vort icon appears under it.")
     SettingsCard {
         Text("Left today: $factLeft of ${TorahBits.DAILY_LIMIT} facts \u00B7 $vortLeft of ${TorahBits.DAILY_LIMIT} vorts", color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
         Hint("Each is limited to ${TorahBits.DAILY_LIMIT} new requests a day. Reopening a saved answer doesn't count. Manage provider and backup keys in Settings \u2192 AI & API keys.")

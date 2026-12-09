@@ -1,32 +1,132 @@
 package app.camdeck.ui
 
-import android.graphics.BitmapFactory
-import android.util.Base64
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 
-/**
- * The gold "Invitation" envelope used for every invitation-scan button.
- *
- * It is a 96x96 PNG with a transparent background, kept here as Base64 text because the tool used
- * to push files to this repo can only write text. Decoded once, the first time it's drawn.
- * The same PNG is kept as ic_invite_scan.png in the handoff zip / SharePoint folder.
+/*
+ * The three "sparkle" action icons: Fact about this Hebrew date, Friday vort, and Scan an invitation.
+ * They are drawn in code (outline + sparkles, one soft blue-to-teal gradient) so they stay sharp at any size and
+ * need no image files. The envelope that used to be stored here as a Base64 PNG was replaced by InviteScanIcon below.
  */
-object InviteIcon {
-    private const val PNG_B64 = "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"
 
-    val bitmap: ImageBitmap by lazy {
-        val bytes = Base64.decode(PNG_B64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size).asImageBitmap()
+private val InkStart = Color(0xFF8CC4FF)
+private val InkEnd = Color(0xFF5FD7C2)
+
+/** Draws on a 24 x 24 grid that is scaled to the canvas. */
+private class Ink(private val d: DrawScope, private val u: Float, private val brush: Brush) {
+    private val stroke = Stroke(width = 1.5f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    private fun o(x: Float, y: Float) = Offset(x * u, y * u)
+
+    fun line(x1: Float, y1: Float, x2: Float, y2: Float) {
+        d.drawLine(brush, o(x1, y1), o(x2, y2), strokeWidth = 1.5f * u, cap = StrokeCap.Round)
+    }
+
+    fun rect(x: Float, y: Float, w: Float, h: Float, r: Float) {
+        d.drawRoundRect(brush, o(x, y), Size(w * u, h * u), CornerRadius(r * u, r * u), style = stroke)
+    }
+
+    fun circle(cx: Float, cy: Float, r: Float, filled: Boolean = false) {
+        d.drawCircle(brush, r * u, o(cx, cy), style = if (filled) Fill else stroke)
+    }
+
+    fun poly(vararg pts: Pair<Float, Float>, closed: Boolean = true) {
+        val path = Path()
+        pts.forEachIndexed { i, pt ->
+            if (i == 0) path.moveTo(pt.first * u, pt.second * u) else path.lineTo(pt.first * u, pt.second * u)
+        }
+        if (closed) path.close()
+        d.drawPath(path, brush, style = stroke)
+    }
+
+    /** A four-pointed sparkle with curved sides. */
+    fun sparkle(cx: Float, cy: Float, r: Float) {
+        val path = Path()
+        path.moveTo(cx * u, (cy - r) * u)
+        path.quadraticTo(cx * u, cy * u, (cx + r) * u, cy * u)
+        path.quadraticTo(cx * u, cy * u, cx * u, (cy + r) * u)
+        path.quadraticTo(cx * u, cy * u, (cx - r) * u, cy * u)
+        path.quadraticTo(cx * u, cy * u, cx * u, (cy - r) * u)
+        path.close()
+        d.drawPath(path, brush)
     }
 }
 
 @Composable
+private fun SparkIcon(iconSize: Dp, modifier: Modifier, description: String?, draw: Ink.() -> Unit) {
+    val base = modifier.size(iconSize)
+    val m = if (description != null) base.semantics { contentDescription = description } else base
+    Canvas(m) {
+        val u = this.size.minDimension / 24f
+        val brush = Brush.linearGradient(listOf(InkStart, InkEnd), start = Offset.Zero, end = Offset(this.size.width, this.size.height))
+        val ink = Ink(this, u, brush)
+        ink.draw()
+    }
+}
+
+/** A calendar with a Star of David and a light bulb: the fact about today's Hebrew date. */
+@Composable
+fun FactIcon(size: Dp, modifier: Modifier = Modifier, description: String? = null) {
+    SparkIcon(size, modifier, description) {
+        rect(2f, 5f, 13f, 14.5f, 2.5f)
+        line(2f, 9.5f, 15f, 9.5f)
+        line(5.5f, 3f, 5.5f, 6.5f)
+        line(11.5f, 3f, 11.5f, 6.5f)
+        poly(8.5f to 11.6f, 11.1f to 16.1f, 5.9f to 16.1f)
+        poly(8.5f to 17.6f, 11.1f to 13.1f, 5.9f to 13.1f)
+        circle(18.6f, 16.4f, 2.5f)
+        line(17.4f, 20.2f, 19.8f, 20.2f)
+        sparkle(19.2f, 5.2f, 2.6f)
+        sparkle(21.7f, 9.2f, 1.1f)
+    }
+}
+
+/** A scroll with a speech bubble: the Friday vort. */
+@Composable
+fun VortIcon(size: Dp, modifier: Modifier = Modifier, description: String? = null) {
+    SparkIcon(size, modifier, description) {
+        line(2.5f, 5.5f, 2.5f, 17.5f)
+        line(10f, 5.5f, 10f, 17.5f)
+        circle(2.5f, 4.6f, 1.1f, filled = true)
+        circle(2.5f, 18.4f, 1.1f, filled = true)
+        circle(10f, 4.6f, 1.1f, filled = true)
+        circle(10f, 18.4f, 1.1f, filled = true)
+        line(4.6f, 8.5f, 7.9f, 8.5f)
+        line(4.6f, 11.5f, 7.9f, 11.5f)
+        line(4.6f, 14.5f, 7.9f, 14.5f)
+        rect(11.8f, 12.2f, 10f, 7f, 2.4f)
+        poly(14.2f to 19.2f, 13.2f to 22f, 16.6f to 19.2f, closed = false)
+        line(14.2f, 15.6f, 14.2f, 16.8f)
+        line(16.2f, 14.8f, 16.2f, 17.6f)
+        line(18.2f, 15.2f, 18.2f, 17.2f)
+        line(20.2f, 15.8f, 20.2f, 16.6f)
+        sparkle(18.6f, 5.2f, 2.6f)
+        sparkle(21.5f, 9f, 1.1f)
+    }
+}
+
+/** An envelope with sparkles, used for every invitation-scan button. */
+@Composable
 fun InviteScanIcon(size: Dp, modifier: Modifier = Modifier) {
-    Image(bitmap = InviteIcon.bitmap, contentDescription = "Scan an invitation", modifier = modifier.size(size))
+    SparkIcon(size, modifier, "Scan an invitation") {
+        rect(2f, 8.5f, 15f, 11f, 2.2f)
+        poly(2.8f to 9.6f, 9.5f to 14.8f, 16.2f to 9.6f, closed = false)
+        sparkle(19.4f, 5.2f, 2.8f)
+        sparkle(21.8f, 10f, 1.1f)
+    }
 }
