@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
@@ -89,92 +90,160 @@ private fun DetailDialog(area: TextArea, title: String, subtitle: String, onDism
     }
 }
 
-@Composable
-private fun Stat(label: String, value: String) {
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.clip(MaterialTheme.shapes.medium).background(colors.surfaceContainer).padding(horizontal = 12.dp, vertical = 7.dp)) {
-        Text(label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-        Text(value, color = colors.onSurface, style = MaterialTheme.typography.titleMedium)
-    }
-}
-
 private fun withAmount(pct: Int, amount: Double, fahrenheit: Boolean): String {
     val a = WeatherRepository.amountText(amount, fahrenheit)
     return "$pct%" + if (a.isNotEmpty()) " \u00B7 $a" else ""
 }
 
+private data class ForecastColors(val sky: Color, val horizon: Color, val ink: Color, val muted: Color, val sun: Color, val rain: Color)
+
+private fun forecastColors(code: Int, day: Boolean, light: Boolean): ForecastColors {
+    val (sky, horizon) = when {
+        !day -> if (light) 0xFFE5E1FF to 0xFFD3DEFF else 0xFF20234F to 0xFF343E75
+        code in 95..99 -> if (light) 0xFFEBDFFF to 0xFFDAD5FA else 0xFF392755 to 0xFF504477
+        code in 71..77 || code in 85..86 -> if (light) 0xFFE5F5FF to 0xFFCFEBF5 else 0xFF15384E to 0xFF26516A
+        code in 51..67 || code in 80..82 -> if (light) 0xFFCBF1EC to 0xFFBFE4FA else 0xFF124049 to 0xFF1E4F68
+        code == 3 || code == 45 || code == 48 -> if (light) 0xFFE1EAFB to 0xFFD5E0F4 else 0xFF29384F to 0xFF3D4D69
+        else -> if (light) 0xFFC9E9FF to 0xFFFFE6B1 else 0xFF123D69 to 0xFF315586
+    }
+    return if (light) ForecastColors(Color(sky), Color(horizon), Color(0xFF12253D), Color(0xFF344B65), Color(0xFF795000), Color(0xFF005A75))
+    else ForecastColors(Color(sky), Color(horizon), Color(0xFFF6F8FF), Color(0xFFD1DDF3), Color(0xFFFFD477), Color(0xFF8EE6FF))
+}
+
+@Composable
+private fun ForecastSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = colors.surfaceContainer,
+        contentColor = colors.onSurface) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            content()
+        }
+    }
+}
+
 @Composable
 fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
-    val today = w.days.firstOrNull()
+    val now = LocalDateTime.now()
+    val date = now.toLocalDate()
+    val today = w.days.firstOrNull { it.date == date }
     val speed = if (w.fahrenheit) "mph" else "km/h"
     val rainPct = WeatherRepository.rainChanceAhead(w)
     val rainAmt = WeatherRepository.rainAmountAhead(w)
     val updated = SimpleDateFormat(if (s.use24h) "HH:mm" else "h:mm a", Locale.US).format(Date(w.fetchedAt))
+    val stats = buildList {
+        add("Rain, next 12 h" to withAmount(rainPct, rainAmt, w.fahrenheit))
+        add("Wind" to "${w.wind.roundToInt()} $speed")
+        if (w.humidity > 0) add("Humidity" to "${w.humidity}%")
+        if (today != null && today.windMax > 0) add("Gusts today up to" to "${today.windMax.roundToInt()} $speed")
+        if (today != null && today.uvMax > 0) add("UV index max" to String.format(Locale.US, "%.0f", today.uvMax))
+        w.sunrise?.let { add("Sunrise" to hm(it, s.use24h)) }
+        w.sunset?.let { add("Sunset" to hm(it, s.use24h)) }
+    }
     DetailDialog(TextArea.FORECAST, s.weatherPlace.substringBefore(',').ifBlank { "Weather" }, "Updated $updated \u00B7 ${w.source}", onDismiss) {
         val colors = MaterialTheme.colorScheme
         val type = MaterialTheme.typography
         val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(weatherGradient(w.code, w.isDay)).padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    WeatherGlyph(w.code, w.isDay, Modifier.size(42.dp), describe = false)
-                    Text("${w.temp.roundToInt()}\u00B0", color = OnSky, style = type.displaySmall, fontWeight = FontWeight.Light)
+        val light = colors.background.luminance() > 0.5f
+        val c = remember(w.code, w.isDay, light) { forecastColors(w.code, w.isDay, light) }
+        val sun = if (light) Color(0xFF795000) else Color(0xFFFFD477)
+        val rain = if (light) Color(0xFF005A75) else Color(0xFF8EE6FF)
+        val nowHour = now.withMinute(0).withSecond(0).withNano(0)
+        val hours = w.hours.filter { !it.time.isBefore(nowHour) }.take(48)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
+                .background(Brush.horizontalGradient(listOf(c.sky, c.horizon))).padding(16.dp)) {
+                val narrow = maxWidth < 320.dp * font
+                @Composable fun Reading() {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WeatherGlyph(w.code, w.isDay, Modifier.size(if (narrow) 32.dp else 48.dp), c.muted,
+                            describe = false, celestial = c.sun, precipitation = c.rain)
+                        Text("${w.temp.roundToInt()}\u00B0", color = c.ink, style = if (narrow) type.displaySmall else type.displayMedium,
+                            fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
                 }
-                Text(w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second }, color = OnSky, style = type.titleMedium)
-                Text("Feels like ${w.feelsLike.roundToInt()}\u00B0", color = OnSkyDim, style = type.bodyMedium)
-                if (today != null) Text("High ${today.max.roundToInt()}\u00B0 \u00B7 Low ${today.min.roundToInt()}\u00B0", color = OnSkyDim, style = type.bodyMedium)
+                @Composable fun Summary() {
+                    Text(w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second }, color = c.ink, style = type.titleMedium)
+                    Text("Feels like ${w.feelsLike.roundToInt()}\u00B0", color = c.muted, style = type.bodyMedium)
+                    if (today != null) Text("High ${today.max.roundToInt()}\u00B0 \u00B7 Low ${today.min.roundToInt()}\u00B0", color = c.muted, style = type.bodyMedium)
+                }
+                if (narrow) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { Reading(); Summary() }
+                else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Reading()
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { Summary() }
+                }
             }
-            SpreadRow(Modifier.fillMaxWidth(), fill = true, minGap = 8.dp, lineGap = 8.dp) {
-                Stat("Rain, next 12 h", withAmount(rainPct, rainAmt, w.fahrenheit))
-                if (w.humidity > 0) Stat("Humidity", "${w.humidity}%")
-                Stat("Wind", "${w.wind.roundToInt()} $speed")
-                if (today != null && today.windMax > 0) Stat("Gusts today up to", "${today.windMax.roundToInt()} $speed")
-                if (today != null && today.uvMax > 0) Stat("UV index max", String.format(Locale.US, "%.0f", today.uvMax))
-                w.sunrise?.let { Stat("Sunrise", hm(it, s.use24h)) }
-                w.sunset?.let { Stat("Sunset", hm(it, s.use24h)) }
-            }
-            val nowHour = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
-            val hours = w.hours.filter { !it.time.isBefore(nowHour) }.take(48)
-            if (hours.isNotEmpty()) {
-                Text("Hourly forecast", style = type.titleMedium)
-                Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(colors.surfaceContainer)
-                    .horizontalScroll(rememberScrollState()).padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (hours.isNotEmpty()) ForecastSection("Hourly forecast") {
+                val hasRain = hours.any { it.precipPct > 0 }
+                val hasAmount = hours.any { it.precipAmount > 0 }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     hours.forEach { h ->
-                        Column(Modifier.width(68.dp * font), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(h.time.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()), color = colors.onSurfaceVariant, style = type.labelSmall)
-                            Text(if (h.time == nowHour) "Now" else hm(h.time, s.use24h), style = type.labelMedium, maxLines = 1)
-                            WeatherGlyph(h.code, h.isDay, Modifier.size(25.dp), colors.onSurface)
-                            Text("${h.temp.roundToInt()}\u00B0", style = type.titleMedium)
-                            if (h.precipPct > 0) Text("${h.precipPct}%", color = colors.primary, style = type.labelSmall)
-                            if (h.precipAmount > 0) Text(WeatherRepository.amountText(h.precipAmount, w.fahrenheit), color = colors.onSurfaceVariant, style = type.labelSmall)
+                        val current = h.time == nowHour
+                        val ink = if (current) c.ink else colors.onSurface
+                        val muted = if (current) c.muted else colors.onSurfaceVariant
+                        Column(Modifier.width(78.dp * font).clip(MaterialTheme.shapes.medium)
+                            .background(if (current) c.horizon else Color.Transparent).padding(vertical = 5.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(h.time.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()), color = muted, style = type.labelSmall)
+                            Text(if (current) "Now" else hm(h.time, s.use24h), color = ink, style = type.labelMedium, maxLines = 1)
+                            WeatherGlyph(h.code, h.isDay, Modifier.size(24.dp), muted, celestial = sun, precipitation = rain)
+                            Text("${h.temp.roundToInt()}\u00B0", color = ink, style = type.titleMedium, maxLines = 1)
+                            if (hasRain) Text(if (h.precipPct > 0) "${h.precipPct}%" else " ", color = rain, style = type.labelSmall, maxLines = 1)
+                            if (hasAmount) Text(if (h.precipAmount > 0) WeatherRepository.amountText(h.precipAmount, w.fahrenheit) else " ",
+                                color = muted, style = type.labelSmall, maxLines = 1)
                         }
                     }
                 }
             }
-            if (w.days.isNotEmpty()) {
-                Text("Daily forecast", style = type.titleMedium)
+            if (w.days.isNotEmpty()) ForecastSection("Daily forecast") {
                 val min = w.days.minOf { it.min }
                 val span = (w.days.maxOf { it.max } - min).coerceAtLeast(1.0)
-                Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(colors.surfaceContainer).padding(horizontal = 12.dp)) {
-                    w.days.forEachIndexed { index, d ->
-                        if (index > 0) HorizontalDivider(color = colors.outlineVariant)
-                        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            WeatherGlyph(d.code, true, Modifier.size(24.dp), colors.onSurface, describe = false)
-                            Column(Modifier.weight(1f)) {
-                                Text(if (d.date == LocalDate.now()) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault()), style = type.titleSmall)
-                                Text(WeatherRepository.describe(d.code).second, color = colors.onSurfaceVariant, style = type.bodySmall)
-                                if (d.precipPct > 0) Text("Rain ${withAmount(d.precipPct, d.precipAmount, w.fahrenheit)}", color = colors.primary, style = type.labelSmall)
+                w.days.forEachIndexed { index, d ->
+                    if (index > 0) HorizontalDivider(color = colors.outlineVariant)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        WeatherGlyph(d.code, true, Modifier.size(24.dp), colors.onSurfaceVariant, describe = false,
+                            celestial = sun, precipitation = rain)
+                        Column(Modifier.weight(1f)) {
+                            Text(if (d.date == date) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault()),
+                                color = if (d.date == date) colors.primary else colors.onSurface, style = type.titleSmall)
+                            Text(WeatherRepository.describe(d.code).second, color = colors.onSurfaceVariant, style = type.bodySmall)
+                            if (d.precipPct > 0) Text("Rain ${withAmount(d.precipPct, d.precipAmount, w.fahrenheit)}", color = rain, style = type.labelSmall)
+                        }
+                        Column(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${d.min.roundToInt()}\u00B0", color = colors.onSurfaceVariant, style = type.labelLarge)
+                                Text("${d.max.roundToInt()}\u00B0", color = colors.onSurface, style = type.labelLarge)
                             }
-                            Column(Modifier.weight(0.75f)) {
-                                Text("${d.min.roundToInt()}\u00B0 / ${d.max.roundToInt()}\u00B0", style = type.labelLarge)
-                                Row(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(colors.surfaceContainerHighest)) {
-                                    val start = ((d.min - min) / span).toFloat().coerceIn(0f, 0.98f)
-                                    val length = ((d.max - d.min) / span).toFloat().coerceAtLeast(0.02f).coerceAtMost(1f - start)
-                                    val end = 1f - start - length
-                                    if (start > 0f) Spacer(Modifier.weight(start))
-                                    Box(Modifier.weight(length).fillMaxHeight().clip(CircleShape).background(colors.primary))
-                                    if (end > 0f) Spacer(Modifier.weight(end))
+                            Row(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.surfaceContainerHighest)) {
+                                val start = ((d.min - min) / span).toFloat().coerceIn(0f, 0.98f)
+                                val length = ((d.max - d.min) / span).toFloat().coerceAtLeast(0.02f).coerceAtMost(1f - start)
+                                val end = 1f - start - length
+                                if (start > 0f) Spacer(Modifier.weight(start))
+                                Box(Modifier.weight(length).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(colors.primary, sun))))
+                                if (end > 0f) Spacer(Modifier.weight(end))
+                            }
+                        }
+                    }
+                }
+            }
+            ForecastSection("Weather details") {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val count = if (maxWidth >= 620.dp * font) 4 else if (maxWidth >= 250.dp * font) 2 else 1
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        stats.chunked(count).forEach { row ->
+                            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                row.forEach { (label, value) ->
+                                    Surface(Modifier.weight(1f).fillMaxHeight(), shape = MaterialTheme.shapes.medium,
+                                        color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
+                                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(label, style = type.labelMedium)
+                                            Text(value, style = type.titleMedium)
+                                        }
+                                    }
                                 }
+                                repeat(count - row.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
