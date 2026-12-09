@@ -595,9 +595,9 @@ private fun TileContent(
         }
         // Your PIN-locked shortcut into the Kasa / Tapo apps.
         "kasa" -> KasaTile(activity, settings, modifier)
-        // A long, low music tile (like a strip under the camera) gets the wide player bar;
-        // a squarer one keeps the regular card.
-        "music" -> if (tileW >= 460.dp && tileW > tileH * 3f) {
+        // A tile wider than it is tall gets the one-row player bar (album art with the controls
+        // beside it, more shown as it gets wider); a squarer or taller one keeps the regular card.
+        "music" -> if (tileW > tileH * 1.4f) {
             MusicStrip(modifier)
         } else {
             PanelItemView(activity, settings, PanelItem.Music, compact = true, modifier = modifier)

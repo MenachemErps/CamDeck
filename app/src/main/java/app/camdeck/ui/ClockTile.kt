@@ -88,7 +88,9 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
     val events = remember(minute, s.customEvents, s.eventsInClock) { EventStore.clockItems(s) }
     // Only when something would actually show: candle lighting / Shabbos end set to show around
     // Shabbos only leave their spot (and give the events their room back) the rest of the week.
-    val hasZmanim = remember(minute, zst, months, s.zFields) { clockZmanimShowing(s, zst, months) }
+    val hasZmanim = remember(minute, zst, months, s.zFields) {
+        clockZmanimShowing(s, DailyZmanim.current(zst, LocalDate.now()), months)
+    }
     val pattern = when {
         s.use24h && s.showSeconds -> "HH:mm:ss"
         s.use24h -> "HH:mm"
@@ -244,11 +246,10 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
  * Candle lighting / Shabbos ends count only on the days Settings → Zmanim lets them show; a
  * missing day of data still counts, so the warning about it is seen.
  */
-private fun clockZmanimShowing(s: AppSettings, st: DailyZmanim.State, months: Map<String, List<HolidayItem>>): Boolean {
+private fun clockZmanimShowing(s: AppSettings, day: DailyZmanim.Day?, months: Map<String, List<HolidayItem>>): Boolean {
     val fields = s.zFields.filter { it.spot == ZSpot.CLOCK }
     if (fields.isEmpty()) return false
     val now = LocalDateTime.now()
-    val day = DailyZmanim.current(st, now.toLocalDate())
     val weekly = upcomingTimes(months, now)
     val weeklyOn = weeklyVisible(weekly, now.toLocalDate())
     return fields.any { f ->
