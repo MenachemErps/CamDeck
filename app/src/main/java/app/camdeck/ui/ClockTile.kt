@@ -49,6 +49,7 @@ import app.camdeck.info.WeatherRepository
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Date
@@ -85,6 +86,9 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
     }
     val extras = remember(months, minute / 10, s.hebrewDateHebrew) { tileExtras(months, s.hebrewDateHebrew) }
     val events = remember(minute, s.customEvents, s.eventsInClock) { EventStore.clockItems(s) }
+    // Only when something would actually show: candle lighting / Shabbos end set to show around
+    // Shabbos only leave their spot (and give the events their room back) the rest of the week.
+    val hasZmanim = remember(minute, zst, months, s.zFields) { clockZmanimShowing(s, zst, months) }
     val pattern = when {
         s.use24h && s.showSeconds -> "HH:mm:ss"
         s.use24h -> "HH:mm"
@@ -115,7 +119,6 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
         fun f(v: Float): TextUnit = (v * k).sp
         fun d(v: Float): Dp = (v * k).dp
 
-        val hasZmanim = s.zFields.any { it.spot == ZSpot.CLOCK }
         // Read here: Row / Column scopes can't see BoxWithConstraints' maxHeight.
         val eventLines = if (maxHeight / k < 70.dp) 2 else 3
         // Zmanim take their natural width, but never more than this, so the Hebrew date keeps room.
@@ -233,6 +236,25 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                 )
             }
         }
+    }
+}
+
+/**
+ * True when at least one zman set to "Next to the time" has something to show right now.
+ * Candle lighting / Shabbos ends count only on the days Settings → Zmanim lets them show; a
+ * missing day of data still counts, so the warning about it is seen.
+ */
+private fun clockZmanimShowing(s: AppSettings, st: DailyZmanim.State, months: Map<String, List<HolidayItem>>): Boolean {
+    val fields = s.zFields.filter { it.spot == ZSpot.CLOCK }
+    if (fields.isEmpty()) return false
+    val now = LocalDateTime.now()
+    val day = DailyZmanim.current(st, now.toLocalDate())
+    val weekly = upcomingTimes(months, now)
+    val weeklyOn = weeklyVisible(weekly, now.toLocalDate())
+    return fields.any { f ->
+        val key = DailyZmanim.canonicalKey(f.key)
+        if (key in DailyZmanim.WEEKLY_KEYS) weeklyOn && weekly[key] != null
+        else day == null || day.entries.any { it.key == key }
     }
 }
 
