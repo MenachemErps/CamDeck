@@ -16,6 +16,13 @@ internal enum class TextArea(val label: String) {
     FORECAST("Full weather forecast"), CALENDAR("Full calendar"),
 }
 
+internal enum class ClockText(val label: String) {
+    TIME("Time"), DATE("Civil date"), HEBREW("Hebrew date"), PARSHA("Parsha and holidays"),
+    EVENTS("Upcoming events"), ZMANIM("Zmanim"),
+    ;
+    val key: String get() = "clock:$name"
+}
+
 private val tileAreas = listOf(
     "clock" to "Clock & Hebrew date", "weather" to "Weather", "month" to "Month calendar",
     "agenda" to "Upcoming events", "zmanim" to "Zmanim card", "music" to "Music player",
@@ -33,6 +40,13 @@ internal fun DeckTextSize(area: TextArea, content: @Composable () -> Unit) {
 @Composable
 internal fun HomeTileTextSize(key: String, content: @Composable () -> Unit) {
     if (tileAreas.any { it.first == key }) ScaledText("tile:$key", LocalDensity.current, content) else content()
+}
+
+internal fun ClockText.scale(sizes: Map<String, Int>): Float = (sizes[key] ?: 100) / 100f
+
+@Composable
+internal fun ClockLineTextSize(line: ClockText, content: @Composable () -> Unit) {
+    ScaledText(line.key, LocalDensity.current, content)
 }
 
 @Composable
@@ -61,11 +75,25 @@ internal fun TextSizeSettings() {
         SettingsCard {
             tileAreas.forEach { (key, label) -> SizeChoice("tile:$key", label, x.textSizes) }
             Hint("If larger text doesn't fit, enlarge the tile from Edit home screen.")
-            if (x.textSizes.keys.any { it.startsWith("tile:") }) {
-                OutlinedButton(onClick = { ExtraPrefs.update { it.copy(textSizes = it.textSizes.filterKeys { key -> !key.startsWith("tile:") }) } }) { Text("Reset tile text sizes") }
+            ResetSizes("Reset tile text sizes", "tile:", x.textSizes)
+        }
+        var expanded by remember { androidx.compose.runtime.mutableStateOf(false) }
+        SectionHeader("Grid clock text", "Adjust individual lines in both clock tile shapes. Classic mode uses the dashboard text size.")
+        SettingsCard {
+            SwitchRow("Show individual clock text controls", null, expanded) { expanded = it }
+            if (expanded) {
+                ClockText.entries.forEach { line -> SizeChoice(line.key, line.label, x.textSizes) }
+                ResetSizes("Reset clock line sizes", "clock:", x.textSizes)
             }
         }
     }
+}
+
+@Composable
+private fun ResetSizes(label: String, prefix: String, sizes: Map<String, Int>) {
+    if (sizes.keys.any { it.startsWith(prefix) }) OutlinedButton(onClick = {
+        ExtraPrefs.update { current -> current.copy(textSizes = current.textSizes.filterKeys { !it.startsWith(prefix) }) }
+    }) { Text(label) }
 }
 
 @Composable
