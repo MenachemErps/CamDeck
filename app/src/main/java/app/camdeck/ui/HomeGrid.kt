@@ -559,6 +559,8 @@ private fun TileContent(
                 ClockBar(settings, updateReady, setupIncomplete, onOpenSettings)
             }
         }
+        // Your PIN-locked shortcut into the Kasa app.
+        "kasa" -> KasaTile(activity, settings, modifier)
         else -> {
             val item: PanelItem? = when (t.key) {
                 "weather" -> PanelItem.Weather
