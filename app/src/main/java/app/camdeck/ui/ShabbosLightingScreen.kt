@@ -193,13 +193,15 @@ private fun StatusSection(cfg: LightConfig, report: SyncReport?, busy: Boolean) 
             OutlinedButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = {
                 note = "Removing\u2026"
                 scope.launch {
-                    note = cfg.devices.joinToString("\n") { d ->
-                        try {
+                    val lines = ArrayList<String>()
+                    for (d in cfg.devices) {
+                        lines += try {
                             LightSync.clearDevice(d)
                         } catch (e: Exception) {
                             "${d.name}: ${e.message ?: "failed"}"
                         }
                     }
+                    note = lines.joinToString("\n")
                     LightStore.update { it.copy(enabled = false) }
                 }
             }) { Text("Remove CamDeck's rules from all switches") }
