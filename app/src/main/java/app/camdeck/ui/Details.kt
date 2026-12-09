@@ -1,6 +1,7 @@
 package app.camdeck.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -71,19 +72,24 @@ private fun DetailDialog(area: TextArea, title: String, subtitle: String, onDism
         Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f).trackTouches(), shape = MaterialTheme.shapes.extraLarge,
                 color = colors.surface, contentColor = colors.onSurface) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (subtitle.isNotBlank()) Text(subtitle, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BoxWithConstraints {
+                    // Wide dialogs keep the actions (month arrows) in the title row; narrow ones put them on their own row.
+                    val inline = maxWidth >= 560.dp
+                    Column(Modifier.fillMaxSize().padding(12.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (subtitle.isNotBlank()) Text(subtitle, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (inline && actions != null) Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+                            IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close $title") }
                         }
-                        IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close $title") }
+                        if (!inline && actions != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically, content = actions)
+                        Spacer(Modifier.height(6.dp))
+                        content()
                     }
-                    if (actions != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically, content = actions)
-                    Spacer(Modifier.height(6.dp))
-                    content()
                 }
             }
         }
@@ -199,30 +205,36 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
             if (w.days.isNotEmpty()) ForecastSection("Daily forecast") {
                 val min = w.days.minOf { it.min }
                 val span = (w.days.maxOf { it.max } - min).coerceAtLeast(1.0)
-                w.days.forEachIndexed { index, d ->
-                    if (index > 0) HorizontalDivider(color = colors.outlineVariant)
-                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        WeatherGlyph(d.code, true, Modifier.size(24.dp), colors.onSurfaceVariant, describe = false,
-                            celestial = sun, precipitation = rain)
-                        Column(Modifier.weight(1f)) {
-                            Text(if (d.date == date) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault()),
-                                color = if (d.date == date) colors.primary else colors.onSurface, style = type.titleSmall)
-                            Text(WeatherRepository.describe(d.code).second, color = colors.onSurfaceVariant, style = type.bodySmall)
-                            if (d.precipPct > 0) Text("Rain ${withAmount(d.precipPct, d.precipAmount, w.fahrenheit)}", color = rain, style = type.labelSmall)
-                        }
-                        Column(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${d.min.roundToInt()}\u00B0", color = colors.onSurfaceVariant, style = type.labelLarge)
-                                Text("${d.max.roundToInt()}\u00B0", color = colors.onSurface, style = type.labelLarge)
-                            }
-                            Row(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.surfaceContainerHighest)) {
-                                val start = ((d.min - min) / span).toFloat().coerceIn(0f, 0.98f)
-                                val length = ((d.max - d.min) / span).toFloat().coerceAtLeast(0.02f).coerceAtMost(1f - start)
-                                val end = 1f - start - length
-                                if (start > 0f) Spacer(Modifier.weight(start))
-                                Box(Modifier.weight(length).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(colors.primary, sun))))
-                                if (end > 0f) Spacer(Modifier.weight(end))
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // On wide screens the day name gets a fixed column so the temperature bar fills the rest of the row.
+                    val roomy = maxWidth >= 560.dp * font
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        w.days.forEachIndexed { index, d ->
+                            if (index > 0) HorizontalDivider(color = colors.outlineVariant)
+                            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                WeatherGlyph(d.code, true, Modifier.size(24.dp), colors.onSurfaceVariant, describe = false,
+                                    celestial = sun, precipitation = rain)
+                                Column(if (roomy) Modifier.width(170.dp * font) else Modifier.weight(1f)) {
+                                    Text(if (d.date == date) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault()),
+                                        color = if (d.date == date) colors.primary else colors.onSurface, style = type.titleSmall)
+                                    Text(WeatherRepository.describe(d.code).second, color = colors.onSurfaceVariant, style = type.bodySmall)
+                                    if (d.precipPct > 0) Text("Rain ${withAmount(d.precipPct, d.precipAmount, w.fahrenheit)}", color = rain, style = type.labelSmall)
+                                }
+                                Column(Modifier.weight(if (roomy) 1f else 0.8f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("${d.min.roundToInt()}\u00B0", color = colors.onSurfaceVariant, style = type.labelLarge)
+                                        Text("${d.max.roundToInt()}\u00B0", color = colors.onSurface, style = type.labelLarge)
+                                    }
+                                    Row(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.surfaceContainerHighest)) {
+                                        val start = ((d.min - min) / span).toFloat().coerceIn(0f, 0.98f)
+                                        val length = ((d.max - d.min) / span).toFloat().coerceAtLeast(0.02f).coerceAtMost(1f - start)
+                                        val end = 1f - start - length
+                                        if (start > 0f) Spacer(Modifier.weight(start))
+                                        Box(Modifier.weight(length).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(colors.primary, sun))))
+                                        if (end > 0f) Spacer(Modifier.weight(end))
+                                    }
+                                }
                             }
                         }
                     }
@@ -230,7 +242,10 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
             }
             ForecastSection("Weather details") {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val count = if (maxWidth >= 620.dp * font) 4 else if (maxWidth >= 250.dp * font) 2 else 1
+                    val maxCols = if (maxWidth >= 620.dp * font) 4 else if (maxWidth >= 250.dp * font) 2 else 1
+                    // Balance the rows (3 + 2 instead of 4 + 1) so a lone tile never sits by itself on the last row.
+                    val rowCount = ((stats.size + maxCols - 1) / maxCols).coerceAtLeast(1)
+                    val count = ((stats.size + rowCount - 1) / rowCount).coerceAtLeast(1)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         stats.chunked(count).forEach { row ->
                             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -369,7 +384,9 @@ private fun BigDayCell(cell: MonthCell, today: LocalDate, selected: LocalDate, h
     }
     val lines = holidays.filter { it.category != "candles" && it.category != "havdalah" }
     val sorted = events.sortedWith(compareBy({ !it.allDay }, { it.begin }))
-    Column(Modifier.fillMaxSize().clip(MaterialTheme.shapes.small).background(bg).semantics { this.selected = isSelected }
+    Column(Modifier.fillMaxSize().clip(MaterialTheme.shapes.small).background(bg)
+        .then(if (isSelected) Modifier.border(1.5.dp, colors.primary, MaterialTheme.shapes.small) else Modifier)
+        .semantics { this.selected = isSelected }
         .clickable(role = Role.Button, onClickLabel = "Show schedule for ${cell.date}", onClick = onClick).padding(horizontal = 3.dp, vertical = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val isToday = cell.date == today
@@ -393,10 +410,18 @@ private fun BigDayCell(cell: MonthCell, today: LocalDate, selected: LocalDate, h
             visibleHolidays.forEach { h -> Text(itemTitle(h, s.hebrewDateHebrew), color = itemColor(h), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             visibleEvents.forEach { ev ->
                 val c = evColor(ev)
-                Text(if (ev.allDay) ev.title else "${timeText(ev.startTime(), s.use24h)} ${ev.title}",
-                    color = if (ev.allDay) onColor(c) else colors.onSurface, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = if (ev.allDay) Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraSmall).background(c).padding(horizontal = 3.dp) else Modifier,
-                    style = bidiStyle())
+                if (ev.allDay) {
+                    Text(ev.title, color = onColor(c), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraSmall).background(c).padding(horizontal = 3.dp),
+                        style = bidiStyle())
+                } else {
+                    // The time keeps its own slot so a long Hebrew or mixed-direction title is cut at its end, not through the time.
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(timeText(ev.startTime(), s.use24h), color = colors.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                        Text(ev.title, color = colors.onSurface, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f), style = bidiStyle())
+                    }
+                }
             }
             val more = lines.size + events.size - visibleHolidays.size - visibleEvents.size
             if (more > 0) Text("+$more more", color = colors.onSurfaceVariant, fontSize = 9.sp, maxLines = 1)
