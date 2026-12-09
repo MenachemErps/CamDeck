@@ -17,7 +17,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -163,10 +162,11 @@ fun PanelItemView(activity: MainActivity, settings: AppSettings, item: PanelItem
     }
 }
 
+/** Tonal card: same surface and corner radius as the clock and weather tiles, no outline. */
 @Composable
 fun PanelCard(modifier: Modifier = Modifier, padding: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
-    val shape = MaterialTheme.shapes.large
-    Column(modifier.clip(shape).background(Palette.Card).border(1.dp, Palette.Stroke, shape).padding(padding), content = content)
+    val shape = MaterialTheme.shapes.extraLarge
+    Column(modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainer).padding(padding), content = content)
 }
 
 @Composable
@@ -299,7 +299,7 @@ fun MiniClockOverlay(s: AppSettings, modifier: Modifier) {
 internal fun weatherGradient(code: Int, isDay: Boolean): Brush {
     val colors = when {
         !isDay -> listOf(Color(0xFF152440), Color(0xFF304674))
-        code in 95..99 -> listOf(Color(0xFF292F48), Color(0xFF454D6C))
+        code in 95..99 -> listOf(Color(0xFF263040), Color(0xFF414E62))
         code in setOf(71, 73, 75, 77, 85, 86) -> listOf(Color(0xFF314A64), Color(0xFF4A6380))
         code in 51..67 || code in 80..82 -> listOf(Color(0xFF263F5B), Color(0xFF465F7B))
         code in setOf(3, 45, 48) -> listOf(Color(0xFF344759), Color(0xFF526578))
@@ -370,8 +370,8 @@ private data class WeatherTileColors(val sky: Color, val horizon: Color, val pan
 
 private fun tileWeatherColors(code: Int, isDay: Boolean, light: Boolean): WeatherTileColors {
     val (sky, horizon) = when {
-        !isDay -> if (light) 0xFFE5E1FF to 0xFFD3DEFF else 0xFF20234F to 0xFF343E75
-        code in 95..99 -> if (light) 0xFFEBDFFF to 0xFFDAD5FA else 0xFF392755 to 0xFF504477
+        !isDay -> if (light) 0xFFDCE8FF to 0xFFCBDDF7 else 0xFF14284A to 0xFF2A4272
+        code in 95..99 -> if (light) 0xFFE3E8F0 to 0xFFD5DCE8 else 0xFF263040 to 0xFF3E4C61
         code in 71..77 || code in 85..86 -> if (light) 0xFFE5F5FF to 0xFFCFEBF5 else 0xFF15384E to 0xFF26516A
         code in 51..67 || code in 80..82 -> if (light) 0xFFCBF1EC to 0xFFBFE4FA else 0xFF124049 to 0xFF1E4F68
         code == 3 || code == 45 || code == 48 -> if (light) 0xFFE1EAFB to 0xFFD5E0F4 else 0xFF29384F to 0xFF3D4D69
@@ -596,23 +596,26 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
     }
     val colors = MaterialTheme.colorScheme
     val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    PanelCard(modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = "Open full calendar") { detail = true }.then(swipe),
+    PanelCard(modifier.clip(MaterialTheme.shapes.extraLarge).clickable(onClickLabel = "Open full calendar") { detail = true }.then(swipe),
         padding = if (compact) 8.dp else 12.dp) {
-        if (!slim) Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!slim) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(shown.month.getDisplayName(if (compact) TextStyle.SHORT else TextStyle.FULL, Locale.getDefault()) + " " + shown.year,
-                    color = colors.onSurface, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(hebrewHeader, color = colors.primary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    color = colors.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(hebrewHeader, color = colors.tertiary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             NavText("\u2039") { shown = shown.minusMonths(1) }
             if (shown != thisMonth) NavText("Today") { shown = thisMonth }
             NavText("\u203A") { shown = shown.plusMonths(1) }
         }
-        Row(Modifier.fillMaxWidth()) {
+        // Weekday names sit in a tonal band, like the Hourly and Daily bands on the weather tile.
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 3.dp).clip(MaterialTheme.shapes.medium).background(colors.surfaceContainerHigh)) {
             (listOf(DayOfWeek.SUNDAY) + DayOfWeek.entries.filter { it != DayOfWeek.SUNDAY }).forEach { dow ->
                 Text(dow.getDisplayName(if (compact) TextStyle.NARROW else TextStyle.SHORT, Locale.getDefault()),
-                    color = if (dow == DayOfWeek.SATURDAY) colors.primary else colors.onSurfaceVariant, fontSize = 10.sp,
-                    textAlign = TextAlign.Center, maxLines = 1, modifier = Modifier.weight(1f).padding(vertical = 3.dp))
+                    color = if (dow == DayOfWeek.SATURDAY) colors.tertiary else colors.onSurfaceVariant, fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 1,
+                    modifier = Modifier.weight(1f).padding(vertical = 4.dp))
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth().then(if (compact) Modifier.weight(1f) else Modifier)) {
@@ -657,6 +660,7 @@ internal fun NavText(label: String, onClick: () -> Unit) {
     }
 }
 
+/** Filled tonal day: today uses the primary container, holidays the teal container, Shabbos a raised surface. No outlines. */
 @Composable
 private fun DayCell(cell: MonthCell?, shabbos: Boolean, today: LocalDate, holidays: List<HolidayItem>?, hasEvent: Boolean,
     hasCustom: Boolean, hebrewLetters: Boolean, modifier: Modifier) {
@@ -669,10 +673,17 @@ private fun DayCell(cell: MonthCell?, shabbos: Boolean, today: LocalDate, holida
             val holiday = holidays?.any { it.category == "holiday" } == true
             val roshChodesh = holidays?.any { it.category == "roshchodesh" } == true
             val shape = MaterialTheme.shapes.small
-            val outline = when {
-                major -> colors.tertiary.copy(alpha = if (past) 0.35f else 0.65f)
-                shabbos -> colors.outlineVariant
+            val bg = when {
+                isToday -> colors.primaryContainer
+                major -> colors.tertiaryContainer.copy(alpha = if (past) 0.55f else 1f)
+                shabbos -> colors.surfaceContainerHigh
                 else -> Color.Transparent
+            }
+            val ink = when {
+                isToday -> colors.onPrimaryContainer
+                major -> colors.onTertiaryContainer
+                past -> colors.onSurfaceVariant
+                else -> colors.onSurface
             }
             val heb = when {
                 cell.hDay == 1 && hebrewLetters -> cell.hMonthHe
@@ -680,20 +691,15 @@ private fun DayCell(cell: MonthCell?, shabbos: Boolean, today: LocalDate, holida
                 hebrewLetters -> HebrewDate.gematria(cell.hDay)
                 else -> "${cell.hDay}"
             }
-            Column(Modifier.fillMaxSize().clip(shape).background(if (major) colors.tertiary.copy(alpha = 0.08f) else Color.Transparent)
-                .then(if (outline != Color.Transparent) Modifier.border(1.dp, outline, shape) else Modifier).padding(vertical = 2.dp),
+            Column(Modifier.fillMaxSize().clip(shape).background(bg).padding(vertical = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.clip(CircleShape).background(if (isToday) colors.primary else Color.Transparent)
                     .padding(horizontal = 4.dp, vertical = 2.dp), contentAlignment = Alignment.Center) {
-                    Text("${cell.date.dayOfMonth}", color = when {
-                        isToday -> colors.onPrimary
-                        holiday -> colors.tertiary
-                        past -> colors.onSurfaceVariant
-                        else -> colors.onSurface
-                    }, fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                    Text("${cell.date.dayOfMonth}", color = if (isToday) colors.onPrimary else ink,
+                        fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                 }
-                Text(heb, color = if (cell.hDay == 1) colors.tertiary else colors.onSurfaceVariant,
-                    fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                Text(heb, color = ink.copy(alpha = 0.75f), fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false,
+                    overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (holiday) Dot(colors.tertiary)
