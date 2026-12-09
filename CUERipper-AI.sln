@@ -1,0 +1,30 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CUERipper.AI", "src\CUERipper.AI\CUERipper.AI.csproj", "{47BB4DC7-A507-4E60-8EAE-D2748CD2CB65}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CUERipper.AI.Tests", "tests\CUERipper.AI.Tests\CUERipper.AI.Tests.csproj", "{5951AE56-749E-402C-95EC-FDC7D9C4F341}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CUERipper.AI.LegacyBridge", "integration\CUERipper.AI.LegacyBridge.csproj", "{1716821B-1361-4541-A2BA-43CC42C7FB2C}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{47BB4DC7-A507-4E60-8EAE-D2748CD2CB65}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{47BB4DC7-A507-4E60-8EAE-D2748CD2CB65}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{47BB4DC7-A507-4E60-8EAE-D2748CD2CB65}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{47BB4DC7-A507-4E60-8EAE-D2748CD2CB65}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5951AE56-749E-402C-95EC-FDC7D9C4F341}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5951AE56-749E-402C-95EC-FDC7D9C4F341}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5951AE56-749E-402C-95EC-FDC7D9C4F341}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5951AE56-749E-402C-95EC-FDC7D9C4F341}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1716821B-1361-4541-A2BA-43CC42C7FB2C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1716821B-1361-4541-A2BA-43CC42C7FB2C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1716821B-1361-4541-A2BA-43CC42C7FB2C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1716821B-1361-4541-A2BA-43CC42C7FB2C}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

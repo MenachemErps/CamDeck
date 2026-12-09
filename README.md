@@ -1,113 +1,71 @@
-# CamDeck
+# CUERipper AI + NFS fork — GitHub-ready source package
 
-CamDeck turns an Android tablet into an always-on wall display: one or more live security cameras, with the time, the Hebrew date, zmanim, weather and your calendar arranged around them. It's built for a tablet that stays plugged in on a wall or shelf and should never need touching.
+This repository is the upload-ready source package for an AI-assisted Windows CD-ripping fork based on [CUETools / CUERipper](https://github.com/gchudov/cuetools.net).
 
-## Features
+It contains the complete custom AI/NFS source, bridge, tests, reproducible upstream lock, Windows build scripts, and GitHub Actions workflow. The workflow checks out the pinned CUETools revision during CI so the original GPL project and its submodules are built from their authoritative source instead of duplicating a large generated snapshot in this repository.
 
-**Home screen you arrange yourself.** Cameras, clock, weather, month calendar, upcoming events, zmanim, music, photos, the Shabbos lighting shortcut and Android widgets can be tiles. Tap the edit icon or press and hold an empty spot. Drag a tile to move it or drag its corner to resize it. Overlapping tiles move down if there's room; if a move would push another tile outside the saved grid, the layout stays unchanged. Use **Add**, **Undo**, **Tidy up**, or **Layouts** for presets (Classic, Camera focus, Balanced, Info wall, Camera only). Editing asks for the Settings PIN if you set one and saves and closes after inactivity. Switch back to the classic side panel under **Settings → Screen layout → Home screen grid**. Grid mode keeps your Classic placement and size preferences for when you switch back. In Grid mode the **Settings gear sits in the top-right corner of the screen**, over whichever tile is there, so the clock tile keeps its full width; it hides while you edit.
+## Upload and build
 
-**Cameras.** RTSP streams through libVLC (default) or Media3 ExoPlayer, chosen per camera. Optional username and password, a low-resolution sub-stream for the grid, hardware or software decoding. UniFi Protect `rtsps://…:7441/…?enableSrtp` links are played as plain `rtsp://…:7447/…` automatically. Several cameras tile; tap one to enlarge it.
+1. Extract the ZIP.
+2. Create an empty GitHub repository.
+3. Upload the **contents** of this `CUERipper-AI-Fork` folder to the repository root. Do not upload only the ZIP file.
+4. Commit the files, including the hidden `.github` folder.
+5. Open **Actions → Build CUERipper AI Fork**.
 
-**Honest LIVE status.** A camera only says LIVE while new pictures are reaching the screen. A frozen picture gets a red frame and a NOT LIVE banner with the time of the last real picture. Stalled streams reconnect with backoff (2 → 4 → 8 → 16 → 30 s), wait quietly while Wi-Fi is down, and switch to software decoding if the hardware decoder keeps freezing.
+Every push and pull request starts a Windows build. A successful run produces the downloadable artifact `CUERipper-AI-Windows-x64`. See [BUILDING.md](BUILDING.md) for local build commands and details.
 
-**Clock and text sizing.** The wide Grid clock is three colored blocks in one row: time and date, the Hebrew date (with the parsha or holiday under it), and your next event. The Hebrew date lines up against the right edge of its block, and the Fact and Vort buttons sit at the end of that block, one above the other (Fact on top; Vort appears on Fridays, or any day in vort test mode, and a lone Fact button is drawn larger). On a narrow tile the Hebrew block gets its own row with the two buttons side by side, and the event becomes a chip below. When the tile is taller than its content the blocks grow with it, up to 120 dp. Grid and Classic share the time, Hebrew date, event formatting, and the Fact/Vort shortcut. Choose Hebrew or English and roll the Hebrew date at shkiah, tzeis or midnight (with an optional ליל label). Under **Settings → Screen layout → Clock text**, turn on **Show individual clock text controls** to size the time, civil date, Hebrew date, parsha and holidays, upcoming events, and zmanim separately. The camera overlay uses the same settings for the time, Hebrew date, and event text it shows, and still omits seconds. Tall Grid clocks scroll when their details don't fit. The same settings screen has separate dashboard, settings, built-in Grid tile, and detail-view text sizes. Third-party widgets draw their own text.
+## Included AI workflow
 
-**Colors.** **Settings → Colors** sets the color and strength of the colored parts of the home screen: the clock tile's three blocks (time and date, Hebrew date, events), the month calendar tile (its background and its holiday days) and the Zmanim card (its background, the box around each zman, and the next-time box). Pick one of nine presets or type a hex code; strength runs from 10 to 100%, and below 100% what is behind the block shows through. *Automatic* keeps the theme color. The text on a block switches between dark and light by how bright the result is, so it stays readable. The Zmanim colors apply to the Zmanim card, not to zmanim shown next to the clock or under the camera. The built-in palette uses blue, teal and slate and has no purple; wallpaper (dynamic) colors keep their own primary and secondary but get a teal third accent.
+- A pre-insert dialog asks the user to photograph the CD cover before inserting the disc.
+- The user can open Windows Camera or choose a JPEG, PNG, WebP, or GIF.
+- Vision analysis supports user-configured OpenAI-compatible, Anthropic, and Gemini APIs.
+- Visible artist, album, date, label, catalog number, barcode, track titles, and other printed text are extracted as suggestions.
+- MusicBrainz is used as a second-stage release lookup for official release metadata and track lists.
+- Cover Art Archive is used for official front cover art when available.
+- Existing ripper metadata has priority; verified release data fills blanks next; unverified AI observations are the final fallback.
+- Metadata is presented for review and editing before use.
+- Completed albums can be exported transactionally to a configured Windows NFS mount. Export uses a `.partial-*` directory, verifies copied file sizes, and renames only after success.
 
-**Icons.** The Fact, Vort and invitation-scan buttons use three vector drawables (`ic_hebrew_calendar`, `ic_scroll_voice`, `ic_email`) with a pink-to-violet-to-cyan gradient. Recolor all three by editing `icon_c1`, `icon_c2` and `icon_c3` in `res/values/icon_colors.xml`. On the Light theme the buttons get a soft dark disc behind the picture so the pastel gradient stays visible.
+## Runtime configuration
 
-**Zmanim.** From Hebcal (official, free, by location) or Chabad.org (by US ZIP code), with automatic fallback to the other source and a visible note when that happens. Each zman can sit next to the time, under the camera or in its own card, with English or Hebrew names. The next zman today is highlighted with a countdown; candle lighting and the end of Shabbos/Yom Tov show all week. In the Zmanim card the times are laid out in a balanced grid that fills the card (four times make 2 × 2, five make 3 + 2, six make 3 + 3), centered, and the text shrinks as far as it must so that even the Shabbos times fit. The card only scrolls when nothing fits at the smallest size. Today plus the next seven days are kept on the tablet, and sunset/tzeis are also calculated offline so the Hebrew date still rolls over without internet.
+No deployment value is hard-coded. Configure these in the app:
 
-**Weather.** US National Weather Service (default, free), Google Weather (needs your own key) or Open-Meteo. The tile and full forecast use drawn condition icons. The tile measures itself and shows the most it can without cutting anything off: the temperature header with Feels, Rain (only when it is worth showing), Sunrise and Sunset chips, then a compact Hourly band, then a Daily band under it. When the tile is short, the bands lose their titles, then the chips fold into the header, then the Daily band is dropped. If the chips are too wide for the tile, the least important ones are left out (Rain, then Sunrise, then Feels) rather than scrolled. The full forecast opens from the tile; on a wide screen its banner also shows the weather numbers (rain, wind, humidity, sunrise, sunset and more) next to the temperature.
+- AI provider protocol
+- AI base URL and vision model
+- API key
+- AI timeout
+- MusicBrainz and Cover Art Archive endpoints
+- NFS server and export path
+- Windows NFS mount point and mount options
+- Local staging directory
+- Automatic mount behavior
+- Keep-local-copy behavior
 
-**Calendar and events.** A month card with Hebrew dates and holidays, drawn with filled tonal cells (today, holidays and Shabbos get their own fill) and a weekday band, plus a full calendar with labeled month navigation and a selected-day schedule that sits below the grid on narrow screens. Events come from the tablet's calendars and from CamDeck's own event list, which can be synced to a tablet calendar without displaying a second copy in CamDeck. The event editor puts the invitation photo above the form on narrow screens, and its date and time pickers follow the app theme.
+The API key is protected with Windows DPAPI for the current user. Only encrypted ciphertext is stored in `%APPDATA%\CUERipperAI\settings.json`.
 
-**Invitation scanner (optional).** Photograph an invitation and an AI model of your choice (OpenAI, Google Gemini, Anthropic or OpenRouter, with your own API key) fills in the event. Hebrew dates are converted on the tablet, not by the AI, and nothing is saved until you review it.
+## Repository layout
 
-**Fact of the day and Friday vort (optional).** Using the same AI key: an interesting fact about the Hebrew date, and on Fridays a short vort on the parsha. Limited to two requests of each per day; answers are saved.
-
-**Music and photos.** The music browser highlights the current folder and has labeled navigation. The photo tile shows pictures from your Immich server in one of two ways (**Settings → Photos → Which photos**):
-
-- *Immich's memories (default):* Immich's own "on this day" pictures, chosen by English date.
-- *Same Hebrew date in earlier years:* CamDeck works out, offline, the English date of today's Hebrew date in each earlier Hebrew year and asks Immich only for the pictures taken that day (a Hebrew day runs from the evening before, following your "moves to the next day" setting). It asks once per Hebrew day, one small question per year, and each picture is labeled with its Hebrew date and "N years ago". This mode needs an Immich API key that also has the `asset.read` permission; the Test button tells you if it doesn't. Details: [docs/photos-by-hebrew-date.md](docs/photos-by-hebrew-date.md).
-
-Small thumbnails are saved as soon as the list is built. Between **2:00 and 5:59 AM** the card also downloads the full-size picture of every photo in the list, one at a time and only while the cameras are settled, so the slideshow and viewer open instantly in the morning. Pictures that are not in the current list are deleted as soon as the list changes, so the tablet holds about one day of pictures (never more than 300 MB). The overnight download runs while the Photos card is on the home screen; Refresh now in Settings does it immediately. The viewer has a wrapping toolbar and its own text size. Set the tile's size in **Edit home screen** in Grid mode, or use the applicable Classic card controls.
-
-**Appearance and widgets.** Choose Light, Dark or System appearance. Text uses the system sans-serif with bolder titles and a little extra spacing on small text. The settings PIN keypad uses the active theme and can scroll when space is tight. CamDeck reports measured widget dimensions to Android on resize and reattach; whether a widget changes its layout is up to its provider.
-
-**Built to stay on screen.** Can be the Home app, starts on boot, runs a foreground keep-alive service, relaunches after a crash (with back-off and a safe mode if it keeps crashing), dims at night, and locks Settings behind a PIN. Optional device-owner kiosk mode.
-
-**Backups.** Settings and events are saved automatically to `Download/CamDeck/` on the tablet (newest seven kept) and can be restored from Settings → Backup. API keys and tokens are never included.
-
-## Install
-
-1. Download the latest `CamDeck-x.y.z.apk` from this repository's Releases on the tablet.
-2. Allow your browser or file manager to install apps when Android asks.
-3. Open CamDeck → Settings → **Cameras** → *Add camera* and paste your stream link.
-4. Settings → **Always on** walks you through the permissions that keep it running (Home app, display over other apps, unrestricted battery, Samsung "Never sleeping apps", notifications).
-
-### Optional: device-owner kiosk mode
-
-Remove all accounts from the tablet, enable USB debugging, then:
-
-```
-adb shell dpm set-device-owner app.camdeck/.kiosk.AdminReceiver
-```
-
-Undo it from Settings → Always on, or:
-
-```
-adb shell am broadcast -a app.camdeck.CLEAR_DEVICE_OWNER -n app.camdeck/.kiosk.AdminCommandReceiver
-```
-
-Forgot the Settings PIN:
-
-```
-adb shell am broadcast -a app.camdeck.RESET_PIN -n app.camdeck/.kiosk.AdminCommandReceiver
-```
-
-These broadcasts are only accepted from the adb shell.
-
-## Updates
-
-Settings → **Updates** checks this repository's Releases and installs newer APKs (Android shows a confirmation unless CamDeck is device owner). You can point it at your own fork. Android only accepts an update signed with the same key as the installed app.
-
-**Latest release:** `v1.0.141` (the merge of PR #61, commit `2943177`) includes the Dec 9 redesign: the Colors settings, the new Fact, Vort and invitation icons, Hebrew-date photos with the overnight preload, the settings gear in the top-right corner and the Sunrise chip. The APK build and release unit tests passed. None of it has been checked on the tablet yet; see the [tablet acceptance checks](docs/tablet-ui-acceptance.md). Earlier: `v1.0.112` (PR #51, UI audit).
-
-## Building
-
-GitHub Actions runs release unit tests and builds the APK on eligible pushes to `main` (`.github/workflows/android.yml`). Test branches (`material3`, `redesign/**`) upload artifacts only. To publish signed releases, add three repository secrets:
-
-| Secret | Value |
+| Path | Purpose |
 |---|---|
-| `CAMDECK_KEYSTORE_B64` | Base64 of a PKCS12 keystore containing a key with alias `camdeck` |
-| `CAMDECK_STORE_PASSWORD` | Keystore password |
-| `CAMDECK_KEY_PASSWORD` | Key password |
+| `.github/workflows/*.yml` or `*.yaml` | Windows CI build, test, publish, and artifact upload (the included file is `build.yml`, but static checks accept any workflow filename) |
+| `src/CUERipper.AI` | .NET 8 Windows Forms AI/settings/NFS sidecar |
+| `integration/LegacyBridge.cs` | .NET Framework bridge used by the CUERipper host |
+| `integration/CUERipper.AI.LegacyBridge.csproj` | Compile validation for the legacy bridge |
+| `tests/CUERipper.AI.Tests` | Metadata, matching, parsing, and path-safety tests |
+| `scripts/Prepare-Upstream.ps1` | Applies required third-party upstream patches |
+| `scripts/Build-Upstream.ps1` | Builds pinned CUERipper and dependencies |
+| `scripts/Collect-Release.ps1` | Creates the runnable Windows artifact |
+| `UPSTREAM.lock.json` | Exact upstream repository and commit |
 
-Create a key once and keep a copy offline:
+## Metadata precedence and safety
 
-```
-keytool -genkeypair -keystore camdeck-release.jks -storetype PKCS12 -alias camdeck -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=CamDeck"
-base64 -w0 camdeck-release.jks
-```
+1. Preserve nonblank metadata already found by CUERipper/CDDB/MusicBrainz.
+2. Fill remaining blanks from a verified MusicBrainz release.
+3. Fill any remaining blanks from user-reviewed AI observations.
+4. Never generate album art; use only art associated with the matched release.
+5. Never overwrite an existing destination album directory.
+6. Never remove the local rip unless export completed successfully and **Keep local copy** is disabled.
 
-Without these secrets the workflow still builds a debug-signed APK as an artifact but doesn't publish a release. Never commit a keystore; `.gitignore` excludes them.
+## License
 
-Locally: JDK 17, Android SDK 36 and Gradle 8.14, then `gradle :app:testReleaseUnitTest :app:assembleRelease` (set `CAMDECK_KEYSTORE`, `CAMDECK_STORE_PASSWORD` and `CAMDECK_KEY_PASSWORD` to sign).
-
-`scripts/restore-urls.py` repairs web addresses that some AI upload tools replace with a placeholder: in a few named XML and Kotlin files, and in the namespace lines of every XML file under `res/`, so a new drawable or layout needs no list entry. It's harmless when nothing needs fixing, and it fails the build if a placeholder is left anywhere else.
-
-## Privacy
-
-No ads, no analytics, no account. Camera addresses and logins, API keys, events and invitation photos are stored on the tablet. CamDeck contacts the services you configure, including camera, weather, zmanim, network music and Immich sources, plus GitHub for update checks. If you use an AI feature, CamDeck sends the request to your chosen provider; an invitation scan sends the photo for processing. Backup files contain camera addresses and logins, so keep them private.
-
-## Data sources and licenses
-
-- CamDeck is licensed under the Apache License 2.0 (see `LICENSE`).
-- Third-party libraries and data sources are listed in `NOTICE.md`.
-- Zmanim from Chabad.org use the same unofficial service as the Chabad.org website; it may change without notice, and Hebcal is used automatically when it fails. Hebcal is the recommended source.
-- AI-written facts and vorts can be wrong; check before relying on them.
-
-## Contributing
-
-See [AGENTS.md](AGENTS.md) for the source map, UI design decisions, and verification rules.
+The upstream project is GPL-licensed. This fork package is distributed under GPL-2.0-only for compatibility. See [LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [UPSTREAM.md](UPSTREAM.md).
