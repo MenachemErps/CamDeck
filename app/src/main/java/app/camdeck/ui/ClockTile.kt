@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -116,6 +118,8 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
         val hasZmanim = s.zFields.any { it.spot == ZSpot.CLOCK }
         // Read here: Row / Column scopes can't see BoxWithConstraints' maxHeight.
         val eventLines = if (maxHeight / k < 70.dp) 2 else 3
+        // Zmanim take their natural width, but never more than this, so the Hebrew date keeps room.
+        val zmanimMax = maxWidth * 0.45f
         val datePattern = if (maxWidth < d(520f)) "EEE, MMM d" else "EEEE, MMM d"
         val dateFmt = remember(datePattern) { SimpleDateFormat(datePattern, Locale.getDefault()) }
 
@@ -152,9 +156,10 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                 Bar()
                 // The Hebrew date gets its own full line (never cut off); the fact / vort buttons
                 // sit on the second line, after the holiday / parsha, which shortens first.
-                Column(Modifier.weight(if (events.isNotEmpty() || hasZmanim) 1.6f else 1f)) {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        hebDate, color = Palette.Accent, fontSize = f(22f), lineHeight = f(26f), fontWeight = FontWeight.Medium,
+                        hebDate, color = Palette.Accent, fontSize = f(if (hasZmanim) 19f else 22f), lineHeight = f(if (hasZmanim) 22f else 26f),
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis
                     )
                     Row(Modifier.padding(top = d(4f)), verticalAlignment = Alignment.CenterVertically) {
@@ -169,11 +174,22 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                         TileChip("\uD83D\uDCA1", f(12f), d(7f), d(2f), { torah = TorahBits.Kind.FACT }, Modifier)
                         if (isVortDay(today)) TileChip("\uD83D\uDCDC Vort", f(12f), d(7f), d(2f), { torah = TorahBits.Kind.VORT }, Modifier.padding(start = d(5f)))
                     }
+                    if (hasZmanim && events.isNotEmpty()) {
+                        val (day, ev) = events.first()
+                        val more = if (events.size > 1) "  +${events.size - 1}" else ""
+                        Text(
+                            tileEventLine(day, ev, s.use24h) + more, color = Color(EventStore.RED),
+                            fontSize = f(14f), lineHeight = f(17f),
+                            fontWeight = if (day == LocalDate.now()) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = d(2f))
+                        )
+                    }
                 }
             }
 
-            // Your events in red: as many lines as the tile's height allows (up to 3).
-            if (events.isNotEmpty()) {
+            // Your events in red: as many lines as the tile's height allows (up to 3). When zmanim
+            // are in the bar too, the events go under the Hebrew date instead (see above).
+            if (events.isNotEmpty() && !(hasZmanim && s.showHebrewDate)) {
                 Bar()
                 val lines = eventLines
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -192,7 +208,9 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
 
             if (hasZmanim) {
                 Bar()
-                ZmanimClockItems(s, Modifier.weight(1f))
+                // Natural width (one line, side by side) instead of a squeezed share that made
+                // them stack. The Hebrew date and events share what is left.
+                ZmanimClockItems(s, Modifier.widthIn(max = zmanimMax).width(IntrinsicSize.Max))
             } else if (!s.showHebrewDate && events.isEmpty()) {
                 Spacer(Modifier.weight(1f))
             }

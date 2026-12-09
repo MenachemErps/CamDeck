@@ -51,7 +51,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -67,17 +66,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,7 +97,6 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // ------------------------------------------------------------------ which tiles
@@ -332,7 +327,11 @@ fun HomeGrid(
                             drag.reset()
                         },
                         onCancel = { drag.reset() },
-                        onRemove = { commit(draft.value.filter { it.key != t.key }) },
+                        onRemove = {
+                            // Removing the Zmanim card keeps its zmanim on screen, next to the time.
+                            if (t.key == "zmanim") zmanimTo(ZSpot.CLOCK, onlyFrom = ZSpot.CARD)
+                            commit(draft.value.filter { it.key != t.key })
+                        },
                     )
                 }
             }
@@ -482,6 +481,9 @@ fun HomeGrid(
     if (showAdd) {
         val available = (HomeLayout.BUILT_IN + settings.widgets.map { "w${it.id}" }).filter { k -> draft.value.none { it.key == k } }
         AddTileDialog(available, { k -> tileTitle(k, context) }, onPick = { k ->
+            // Adding the Zmanim card moves your zmanim into it, so it isn't empty and nothing
+            // shows twice. (Settings -> Zmanim can still put single ones elsewhere.)
+            if (k == "zmanim") zmanimTo(ZSpot.CARD)
             commit(HomeLayout.add(draft.value, k))
             showAdd = false
         }, onDismiss = { showAdd = false })
@@ -492,6 +494,21 @@ fun HomeGrid(
             commit(HomeLayout.preset(p, settings, cards))
             showPresets = false
         }, onDismiss = { showPresets = false })
+    }
+}
+
+/**
+ * Moves the chosen zmanim to [spot] (all of them, or only those now in [onlyFrom]). Used when the
+ * Zmanim card is added or removed on the home screen, so the card is never empty and the zmanim
+ * never disappear.
+ */
+private fun zmanimTo(spot: ZSpot, onlyFrom: ZSpot? = null) {
+    app.camdeck.data.Prefs.update { st ->
+        val base = st.zFields.ifEmpty { app.camdeck.data.DEFAULT_ZFIELDS }
+        st.copy(
+            zFields = base.map { f -> if (onlyFrom == null || f.spot == onlyFrom) f.copy(spot = spot) else f },
+            zPlacement = if (spot == ZSpot.CARD && st.zPlacement == Placement.OFF) Placement.SIDE else st.zPlacement
+        )
     }
 }
 
@@ -581,35 +598,6 @@ private fun TileContent(
                 NoteTile("Widget paused", "Safe mode: Android widgets are off.", modifier)
             } else {
                 PanelItemView(activity, settings, item, compact = true, modifier = modifier)
-            }
-        }
-    }
-}
-
-/**
- * Lays [content] out at its natural height, then scales it (both ways, so nothing stretches) to
- * fill the tile's height, between 0.6× and [maxScale]×. The width it is given shrinks by the same
- * factor, so after scaling it fills the tile's width exactly. (No longer used by the clock tile.)
- */
-@Suppress("unused")
-@Composable
-private fun ScaleToFit(modifier: Modifier, maxScale: Float = 2.4f, content: @Composable () -> Unit) {
-    var natural by remember { mutableIntStateOf(0) }
-    Layout(content, modifier) { measurables, c ->
-        val w = c.maxWidth
-        val s = if (natural <= 0 || !c.hasBoundedHeight) 1f else (c.maxHeight.toFloat() / natural).coerceIn(0.6f, maxScale)
-        val p = measurables.firstOrNull()?.measure(Constraints(maxWidth = (w / s).toInt().coerceAtLeast(1)))
-        if (p != null && abs(p.height - natural) > 2) natural = p.height
-        val h = if (c.hasBoundedHeight) c.maxHeight else ((p?.height ?: 0) * s).toInt()
-        layout(w, h) {
-            if (p != null) {
-                val px = ((w - p.width * s) / 2f).toInt().coerceAtLeast(0)
-                val py = ((h - p.height * s) / 2f).toInt().coerceAtLeast(0)
-                p.placeWithLayer(px, py) {
-                    scaleX = s
-                    scaleY = s
-                    transformOrigin = TransformOrigin(0f, 0f)
-                }
             }
         }
     }
@@ -861,8 +849,8 @@ private fun AddTileDialog(keys: List<String>, name: (String) -> String, onPick: 
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp
             )
         }
-        // Shortcuts first, so they're never hidden at the bottom of the list.
-        val ordered = keys.sortedBy { if (it == "kasa") 0 else 1 }
+        // Shortcuts and the Zmanim card first, so they're never hidden at the bottom of the list.
+        val ordered = keys.sortedBy { when (it) { "kasa" -> 0; "zmanim" -> 1; else -> 2 } }
         FlowRowSimple(ordered.map { k ->
             @Composable {
                 val (w, h) = HomeLayout.defaultSize(k)
