@@ -37,10 +37,14 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             // On a wide tile the event is a third block in the same row, so the row never grows taller than the tile.
             val inlineEvent = !narrow && clock.events.isNotEmpty()
             fun size(sp: Int, line: ClockText) = (sp * line.scale(x.textSizes)).sp
+            // When the tile is taller than its content, the colored blocks grow with it (a little, up to 120 dp).
+            // Extra rows below the blocks (narrow layout, zmanim) use the space instead, so the blocks stay as they are.
+            val extraRows = clock.hasZmanim || (narrow && (s.showHebrewDate || clock.events.isNotEmpty()))
+            val rowMin = if (constraints.hasBoundedHeight && !extraRows) (maxHeight - 12.dp).coerceIn(0.dp, 120.dp * font) else 0.dp
             val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
                 else Modifier.fillMaxWidth()
             Column(body.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
+                Row(Modifier.fillMaxWidth().heightIn(min = rowMin).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     GearButton(setupIncomplete, onOpenSettings)
                     Surface(Modifier.weight(1f).fillMaxHeight(), shape = MaterialTheme.shapes.large,
@@ -100,7 +104,7 @@ private fun ClockEventBlock(s: AppSettings, clock: GridClockContent, modifier: M
 
 /**
  * The Hebrew date block. With the date in Hebrew letters the date and the parsha / holiday line fill the block and are
- * aligned to its right edge, next to the star button. In English letters they stay on the left.
+ * aligned to its right edge, next to the fact and vort icons, which sit one above the other at the end of the block.
  */
 @Composable
 private fun ClockHebrewBlock(s: AppSettings, clock: GridClockContent, modifier: Modifier, tight: Boolean) {
@@ -117,7 +121,7 @@ private fun ClockHebrewBlock(s: AppSettings, clock: GridClockContent, modifier: 
                     fontSize = ((if (tight) 12f else 13f) * ClockText.PARSHA.scale(sizes)).sp, textAlign = align,
                     maxLines = if (tight) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
             }
-            GridClockTorahAction(clock)
+            GridClockTorahAction(clock, stacked = true)
         }
     }
 }

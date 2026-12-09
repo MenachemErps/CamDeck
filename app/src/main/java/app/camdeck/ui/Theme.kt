@@ -21,7 +21,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.camdeck.data.DeckTheme
 import app.camdeck.data.ExtraPrefs
 
@@ -95,6 +98,33 @@ private val CamDeckShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
+/**
+ * Type scale: the system sans-serif (so Hebrew falls back to the tablet's own Hebrew font), with a bolder title and
+ * label weight, slightly more open letter spacing on small text, and a light display weight for big numbers.
+ * A different typeface needs a font file added to the app; the scale below then only needs the family changed.
+ */
+private val CamDeckTypography: Typography = run {
+    val d = Typography()
+    val f = FontFamily.SansSerif
+    Typography(
+        displayLarge = d.displayLarge.copy(fontFamily = f, fontWeight = FontWeight.Light),
+        displayMedium = d.displayMedium.copy(fontFamily = f, fontWeight = FontWeight.Light),
+        displaySmall = d.displaySmall.copy(fontFamily = f, fontWeight = FontWeight.Normal),
+        headlineLarge = d.headlineLarge.copy(fontFamily = f, fontWeight = FontWeight.Medium),
+        headlineMedium = d.headlineMedium.copy(fontFamily = f, fontWeight = FontWeight.Medium),
+        headlineSmall = d.headlineSmall.copy(fontFamily = f, fontWeight = FontWeight.Medium),
+        titleLarge = d.titleLarge.copy(fontFamily = f, fontWeight = FontWeight.SemiBold),
+        titleMedium = d.titleMedium.copy(fontFamily = f, fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp),
+        titleSmall = d.titleSmall.copy(fontFamily = f, fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp),
+        bodyLarge = d.bodyLarge.copy(fontFamily = f, letterSpacing = 0.2.sp),
+        bodyMedium = d.bodyMedium.copy(fontFamily = f, letterSpacing = 0.2.sp),
+        bodySmall = d.bodySmall.copy(fontFamily = f, letterSpacing = 0.25.sp),
+        labelLarge = d.labelLarge.copy(fontFamily = f, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
+        labelMedium = d.labelMedium.copy(fontFamily = f, fontWeight = FontWeight.Medium, letterSpacing = 0.3.sp),
+        labelSmall = d.labelSmall.copy(fontFamily = f, fontWeight = FontWeight.Medium, letterSpacing = 0.3.sp),
+    )
+}
+
 @Composable
 fun CamDeckTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
@@ -111,7 +141,7 @@ fun CamDeckTheme(content: @Composable () -> Unit) {
         } else if (dark) CamDeckFallbackScheme else CamDeckLightScheme
     }
     SideEffect { Palette.applyFrom(scheme, dark) }
-    MaterialTheme(colorScheme = scheme, typography = Typography(), shapes = CamDeckShapes) {
+    MaterialTheme(colorScheme = scheme, typography = CamDeckTypography, shapes = CamDeckShapes) {
         // Plain Text and Icon calls outside cards should inherit the active theme's foreground.
         Surface(Modifier.fillMaxSize(), color = scheme.background, contentColor = scheme.onBackground, content = content)
     }
