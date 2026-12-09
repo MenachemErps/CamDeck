@@ -550,14 +550,12 @@ private fun TileContent(
             CameraArea(cams, focusedId, onFocus, settings, t.w >= t.h, onOpenSettings, Modifier.fillMaxSize())
             ZmanimUnderFeed(settings, Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 8.dp), overlay = true)
         }
-        // A tall, not-too-wide tile gets the big clock; otherwise the clock bar (with the event,
-        // vort and update chips) is scaled up to fill the tile instead of floating in the middle.
+        // A tall, not-too-wide tile gets the big clock; otherwise the clock bar, with every font
+        // sized from the tile (see ClockTileBar), so nothing is cut off or left floating.
         "clock" -> if (tileH >= 150.dp && tileW < tileH * 2.6f) {
             BigClockTile(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         } else {
-            ScaleToFit(modifier) {
-                ClockBar(settings, updateReady, setupIncomplete, onOpenSettings)
-            }
+            ClockTileBar(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         }
         // Your PIN-locked shortcut into the Kasa app.
         "kasa" -> KasaTile(activity, settings, modifier)
@@ -585,8 +583,9 @@ private fun TileContent(
 /**
  * Lays [content] out at its natural height, then scales it (both ways, so nothing stretches) to
  * fill the tile's height, between 0.6× and [maxScale]×. The width it is given shrinks by the same
- * factor, so after scaling it fills the tile's width exactly.
+ * factor, so after scaling it fills the tile's width exactly. (No longer used by the clock tile.)
  */
+@Suppress("unused")
 @Composable
 private fun ScaleToFit(modifier: Modifier, maxScale: Float = 2.4f, content: @Composable () -> Unit) {
     var natural by remember { mutableIntStateOf(0) }
