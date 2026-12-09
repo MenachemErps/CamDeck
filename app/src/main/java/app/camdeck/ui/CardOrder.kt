@@ -1,6 +1,7 @@
 package app.camdeck.ui
 
 import android.appwidget.AppWidgetManager
+import android.os.Build
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -18,19 +19,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.data.AppSettings
+import app.camdeck.data.DeckTheme
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Placement
 
-/**
- * The order of the cards on the dashboard (side panel top to bottom, strips left to right).
- * Stored as a list of card keys in [app.camdeck.data.Extras.cardOrder]; a card that isn't in
- * the list yet (new card, new widget) keeps its usual place after the ordered ones.
- */
 object CardOrder {
-    /** The usual order, used for cards you haven't moved. */
     val DEFAULT = listOf("weather", "month", "agenda", "zmanim", "music", "photos")
 
-    /** All card keys in their current order: your order first, then everything else as usual. */
     fun fullOrder(s: AppSettings): List<String> {
         val all = DEFAULT + s.widgets.map { "w${it.id}" }
         val saved = ExtraPrefs.current.cardOrder.filter { it in all }
@@ -42,7 +37,6 @@ object CardOrder {
         return items.sortedBy { order.indexOf(it.sizeKey).let { i -> if (i < 0) Int.MAX_VALUE else i } }
     }
 
-    /** Swaps [key] with its neighbour among [visible] (the cards in the same place). */
     fun move(s: AppSettings, visible: List<String>, key: String, delta: Int) {
         val i = visible.indexOf(key)
         val j = i + delta
@@ -64,31 +58,42 @@ private val PLACES = listOf(
     Placement.BOTTOM to "Below the camera (left to right)",
 )
 
-/** Settings → Screen layout → Home screen, then Card order (classic layout). */
 @Composable
 fun CardOrderSettings(s: AppSettings) {
     val context = LocalContext.current
     val x = ExtraPrefs.current
 
-    SectionHeader("Home screen", "Your cards as tiles on a grid you can drag and resize, like a phone's home screen.")
+    SectionHeader("Appearance", "Choose how CamDeck looks on this tablet.")
     SettingsCard {
-        SwitchRow(
-            "Home screen grid",
-            "Off: the classic layout (side panel, strips above and below the camera).",
-            x.homeGrid
-        ) { v -> ExtraPrefs.update { it.copy(homeGrid = v) } }
-        Hint(
-            "To change it: tap \u270E in the bottom corner of the main screen, or press and hold an empty spot " +
-                "(asks for the Settings PIN if you set one). Drag a tile to move it, drag its round corner to resize, " +
-                "\u2715 removes it and + Add brings cards back. Layouts has ready-made arrangements. Done saves; " +
-                "if nobody touches the screen, it saves and leaves edit mode by itself."
-        )
-        if (x.homeTiles.isNotEmpty()) {
-            OutlinedButton(onClick = { ExtraPrefs.update { it.copy(homeTiles = emptyList()) } }) {
-                Text("Rebuild the grid from the classic layout")
+        Text("Theme", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        FlowRowSimple(listOf(DeckTheme.DARK to "Dark", DeckTheme.LIGHT to "Light", DeckTheme.SYSTEM to "Follow device").map { (mode, label) ->
+            @Composable {
+                androidx.compose.material3.FilterChip(
+                    selected = x.theme == mode,
+                    onClick = { ExtraPrefs.update { it.copy(theme = mode) } },
+                    label = { Text(label) }
+                )
+            }
+        })
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            SwitchRow("Wallpaper colors", "Use Material You colors from the tablet wallpaper.", x.wallpaperColors) { v ->
+                ExtraPrefs.update { it.copy(wallpaperColors = v) }
             }
         }
     }
+
+    SectionHeader("Home screen", "Choose the editable grid or keep your classic dashboard.")
+    SettingsCard {
+        SwitchRow("Home screen grid", "Off: use the classic side panel and strips.", x.homeGrid) { v ->
+            ExtraPrefs.update { it.copy(homeGrid = v) }
+        }
+        if (x.homeGrid) {
+            Hint("To move or resize cards and widgets, tap Edit home screen in the bottom corner of the dashboard, or hold an empty spot. Drag a card's corner to resize it, then tap Done.")
+        } else {
+            Hint("Classic card order and sizes apply only to the classic dashboard. Switching layouts keeps your saved grid.")
+        }
+    }
+    if (x.homeGrid) return
 
     fun name(key: String): String = when (key) {
         "weather" -> "Weather"
@@ -100,15 +105,10 @@ fun CardOrderSettings(s: AppSettings) {
         else -> key.removePrefix("w").toIntOrNull()?.let { id ->
             try {
                 AppWidgetManager.getInstance(context).getAppWidgetInfo(id)?.loadLabel(context.packageManager)
-            } catch (_: Exception) {
-                null
-            }?.let { "Widget: $it" } ?: "Widget #$id"
+            } catch (_: Exception) { null }?.let { "Widget: $it" } ?: "Widget #$id"
         } ?: key
     }
-    SectionHeader(
-        "Card order",
-        if (x.homeGrid) "For the classic layout (and the first grid built from it)." else "Move cards up or down. The side panel scrolls when they don't all fit."
-    )
+    SectionHeader("Classic card order", "Move cards up or down. The side panel scrolls when they don't all fit.")
     var any = false
     PLACES.forEach { (place, title) ->
         val keys = panelItems(s, place).map { it.sizeKey }
@@ -119,20 +119,20 @@ fun CardOrderSettings(s: AppSettings) {
             keys.forEachIndexed { i, key ->
                 if (i > 0) ThinDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${i + 1}.  " + name(key), color = Palette.Text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Text(name(key), color = Palette.Text, fontSize = 15.sp, modifier = Modifier.weight(1f))
                     IconButton(onClick = { CardOrder.move(s, keys, key, -1) }, enabled = i > 0) {
-                        Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = if (i > 0) Palette.Accent else Palette.TextDim)
+                        Icon(Icons.Filled.KeyboardArrowUp, "Move ${name(key)} up")
                     }
                     IconButton(onClick = { CardOrder.move(s, keys, key, 1) }, enabled = i < keys.size - 1) {
-                        Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = if (i < keys.size - 1) Palette.Accent else Palette.TextDim)
+                        Icon(Icons.Filled.KeyboardArrowDown, "Move ${name(key)} down")
                     }
                 }
             }
         }
     }
     if (!any) {
-        SettingsCard { Hint("No cards are on the dashboard. Each card's position is set in its own section.") }
-    } else if (ExtraPrefs.current.cardOrder.isNotEmpty()) {
-        OutlinedButton(onClick = { ExtraPrefs.update { it.copy(cardOrder = emptyList()) } }) { Text("Reset card order") }
+        SettingsCard { Hint("No cards are on the classic dashboard. Set each card's position in its own section.") }
+    } else if (x.cardOrder.isNotEmpty()) {
+        OutlinedButton(onClick = { ExtraPrefs.update { it.copy(cardOrder = emptyList()) } }) { Text("Reset classic card order") }
     }
 }

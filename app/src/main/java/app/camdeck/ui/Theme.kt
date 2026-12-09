@@ -1,6 +1,7 @@
 package app.camdeck.ui
 
 import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -8,110 +9,90 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import app.camdeck.data.DeckTheme
+import app.camdeck.data.ExtraPrefs
 
-/**
- * Colors for screens that draw their own surfaces.
- *
- * [CamDeckTheme] fills these from the active Material 3 color scheme before any screen is
- * composed, so every existing `Palette.X` reference follows Material You (wallpaper colors)
- * without each screen having to change at once. Screens are being moved to
- * `MaterialTheme.colorScheme` directly, stage by stage.
- *
- * The initial values are the original CamDeck colors, which stay in use on Android 11 and older.
- * Good / Warn are status colors and intentionally do not follow the wallpaper.
- */
+/** Compatibility palette for older screens. Snapshot reads also invalidate legacy drawing code. */
 object Palette {
-    var Bg = Color(0xFF0A0E13)
-    var Surface = Color(0xFF111821)
-    var Card = Color(0xFF16202B)
-    var CardHi = Color(0xFF1D2A37)
-    var Stroke = Color(0xFF243243)
-    var Accent = Color(0xFF5CC8FF)
-    var OnAccent = Color(0xFF00131F)
-    var Accent2 = Color(0xFF9D8CFF)
-    var Text = Color(0xFFF1F5F9)
-    var TextDim = Color(0xFF94A3B8)
-    var Good = Color(0xFF34D399)
-    var Warn = Color(0xFFFBBF24)
-    var Bad = Color(0xFFF87171)
+    private data class Colors(val scheme: ColorScheme, val dark: Boolean)
+    private val active = mutableStateOf(Colors(CamDeckFallbackScheme, true))
+    val Bg get() = active.value.scheme.background
+    val Surface get() = active.value.scheme.surface
+    val Card get() = active.value.scheme.surfaceContainer
+    val CardHi get() = active.value.scheme.surfaceContainerHighest
+    val Stroke get() = active.value.scheme.outlineVariant.copy(alpha = 0.55f)
+    val Accent get() = active.value.scheme.primary
+    val OnAccent get() = active.value.scheme.onPrimary
+    val Accent2 get() = active.value.scheme.tertiary
+    val Text get() = active.value.scheme.onSurface
+    val TextDim get() = active.value.scheme.onSurfaceVariant
+    val Good get() = if (active.value.dark) Color(0xFF34D399) else Color(0xFF006B47)
+    val Warn get() = if (active.value.dark) Color(0xFFFBBF24) else Color(0xFF765600)
+    val Bad get() = active.value.scheme.error
 
-    internal fun applyFrom(s: ColorScheme) {
-        Bg = s.background
-        Surface = s.surface
-        Card = s.surfaceContainer
-        CardHi = s.surfaceContainerHighest
-        // Hairline card edges: present but quiet, so the cards read as soft panels, not boxes.
-        Stroke = s.outlineVariant.copy(alpha = 0.55f)
-        Accent = s.primary
-        OnAccent = s.onPrimary
-        Accent2 = s.tertiary
-        Text = s.onSurface
-        TextDim = s.onSurfaceVariant
-        Bad = s.error
-    }
+    internal fun applyFrom(s: ColorScheme, dark: Boolean) { active.value = Colors(s, dark) }
 }
 
-/** Original CamDeck look as a full Material 3 dark scheme (used when dynamic color is unavailable). */
 private val CamDeckFallbackScheme = darkColorScheme(
-    primary = Color(0xFF5CC8FF),
-    onPrimary = Color(0xFF00131F),
-    primaryContainer = Color(0xFF004C6B),
-    onPrimaryContainer = Color(0xFFC6E7FF),
-    secondary = Color(0xFF9D8CFF),
-    onSecondary = Color(0xFF1B0F4D),
-    secondaryContainer = Color(0xFF2E2A55),
-    onSecondaryContainer = Color(0xFFE4DFFF),
-    tertiary = Color(0xFF9D8CFF),
-    onTertiary = Color(0xFF1B0F4D),
-    tertiaryContainer = Color(0xFF2E2A55),
-    onTertiaryContainer = Color(0xFFE4DFFF),
-    background = Color(0xFF0A0E13),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF111821),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF16202B),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    surfaceContainerLowest = Color(0xFF070A0E),
-    surfaceContainerLow = Color(0xFF0E141B),
-    surfaceContainer = Color(0xFF16202B),
-    surfaceContainerHigh = Color(0xFF1D2A37),
-    surfaceContainerHighest = Color(0xFF243243),
-    outline = Color(0xFF3A4A5C),
-    outlineVariant = Color(0xFF243243),
-    error = Color(0xFFF87171),
-    onError = Color(0xFF3B0A0A),
+    primary = Color(0xFF5CC8FF), onPrimary = Color(0xFF00131F),
+    primaryContainer = Color(0xFF004C6B), onPrimaryContainer = Color(0xFFC6E7FF),
+    secondary = Color(0xFF9D8CFF), onSecondary = Color(0xFF1B0F4D),
+    secondaryContainer = Color(0xFF2E2A55), onSecondaryContainer = Color(0xFFE4DFFF),
+    tertiary = Color(0xFF9D8CFF), onTertiary = Color(0xFF1B0F4D),
+    tertiaryContainer = Color(0xFF2E2A55), onTertiaryContainer = Color(0xFFE4DFFF),
+    background = Color(0xFF0A0E13), onBackground = Color(0xFFF1F5F9),
+    surface = Color(0xFF111821), onSurface = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFF16202B), onSurfaceVariant = Color(0xFF94A3B8),
+    surfaceContainerLowest = Color(0xFF070A0E), surfaceContainerLow = Color(0xFF0E141B),
+    surfaceContainer = Color(0xFF16202B), surfaceContainerHigh = Color(0xFF1D2A37),
+    surfaceContainerHighest = Color(0xFF243243), outline = Color(0xFF3A4A5C),
+    outlineVariant = Color(0xFF243243), error = Color(0xFFF87171), onError = Color(0xFF3B0A0A),
+)
+
+private val CamDeckLightScheme = lightColorScheme(
+    primary = Color(0xFF00658D), onPrimary = Color.White,
+    primaryContainer = Color(0xFFC6E7FF), onPrimaryContainer = Color(0xFF001E2D),
+    secondary = Color(0xFF455D70), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD4E5F6), onSecondaryContainer = Color(0xFF102333),
+    tertiary = Color(0xFF5D4D83), onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFE9DDFF), onTertiaryContainer = Color(0xFF221443),
+    background = Color(0xFFF5F8FC), onBackground = Color(0xFF171D24),
+    surface = Color(0xFFF8FAFD), onSurface = Color(0xFF171D24),
+    surfaceVariant = Color(0xFFDFE7F0), onSurfaceVariant = Color(0xFF414B57),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF0F4F9),
+    surfaceContainer = Color(0xFFE9EEF5), surfaceContainerHigh = Color(0xFFE2E9F1),
+    surfaceContainerHighest = Color(0xFFDCE4ED), outline = Color(0xFF717B87), outlineVariant = Color(0xFFC1CAD5),
 )
 
 private val CamDeckShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
+    extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )
 
-/**
- * Material 3 theme. Android 12+ uses Material You dynamic color taken from the wallpaper;
- * older Android keeps the original CamDeck colors. Always dark: this is a wall display.
- */
 @Composable
 fun CamDeckTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val scheme = remember(context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) dynamicDarkColorScheme(context)
-        else CamDeckFallbackScheme
+    val appearance = ExtraPrefs.current
+    val dark = when (appearance.theme) {
+        DeckTheme.DARK -> true
+        DeckTheme.LIGHT -> false
+        DeckTheme.SYSTEM -> isSystemInDarkTheme()
     }
-    // Plain fields (not Compose state): set before children compose, same values every pass.
-    Palette.applyFrom(scheme)
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = Typography(),
-        shapes = CamDeckShapes,
-        content = content
-    )
+    val scheme = remember(context, dark, appearance.wallpaperColors) {
+        if (appearance.wallpaperColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        } else if (dark) CamDeckFallbackScheme else CamDeckLightScheme
+    }
+    SideEffect { Palette.applyFrom(scheme, dark) }
+    MaterialTheme(colorScheme = scheme, typography = Typography(), shapes = CamDeckShapes, content = content)
 }

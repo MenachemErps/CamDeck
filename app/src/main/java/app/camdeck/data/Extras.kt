@@ -5,36 +5,29 @@ import androidx.compose.runtime.mutableStateOf
 import app.camdeck.AppState
 import org.json.JSONObject
 
-/**
- * Settings added after the main settings format: the music tile, the Shabbos music lock, when the
- * Shabbos zmanim show, the vort test mode, the invitation-scan limits, the network-music cache and
- * the Immich photo card, the order of the dashboard cards and the home screen grid. Kept in their
- * own small store so the main settings format didn't change.
- * Backed by Compose state, so every screen that reads [ExtraPrefs.current] redraws as soon as one
- * changes. Included in the automatic backup file (under "extras"), not in Settings → Backup → Export.
- * The Immich API key is NOT here: it is kept encrypted by [app.camdeck.info.ImmichMemories].
- */
+enum class DeckTheme { DARK, LIGHT, SYSTEM }
+
+/** Newer settings, persisted together and included in automatic backups under extras. */
 data class Extras(
     val musicPlacement: Placement = Placement.SIDE,
     val musicShabbosBlock: Boolean = true,
     val musicBlockBeforeMin: Int = 20,
     val musicBlockAfterMin: Int = 10,
-    val zShabbosDays: Int = 7,          // candle lighting / Shabbos ends shown within this many days (7 = all week)
+    val zShabbosDays: Int = 7,
     val vortTestMode: Boolean = false,
-    val inviteDailyLimit: Int = 0,      // invitation scans per day (0 = no limit)
-    val inviteMonthlyLimit: Int = 0,    // invitation scans per calendar month (0 = no limit)
-    val musicCacheMb: Int = 1024,       // network music kept on the tablet (0 = off)
+    val inviteDailyLimit: Int = 0,
+    val inviteMonthlyLimit: Int = 0,
+    val musicCacheMb: Int = 1024,
     val immichPlacement: Placement = Placement.OFF,
     val immichUrl: String = "",
-    val immichRange: Int = 0,           // 0 = today's memories, 1 = the last 7 days
+    val immichRange: Int = 0,
     val immichSlideSec: Int = 10,
-    val immichCardDp: Int = 240,        // card height in the side panel
-    /** Order of the cards on the dashboard, by card key ("weather", "month", "photos", "w12"…). Missing keys go last. */
+    val immichCardDp: Int = 240,
     val cardOrder: List<String> = emptyList(),
-    /** Main screen as a drag-and-drop grid of tiles (false = the classic side panel / strips layout). */
     val homeGrid: Boolean = true,
-    /** The grid. Empty = built from the classic layout settings until you edit it. */
     val homeTiles: List<HomeTile> = emptyList(),
+    val theme: DeckTheme = DeckTheme.DARK,
+    val wallpaperColors: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
@@ -47,6 +40,8 @@ data class Extras(
         .put("cardOrder", org.json.JSONArray(cardOrder))
         .put("homeGrid", homeGrid)
         .put("homeTiles", HomeLayout.toJson(homeTiles))
+        .put("theme", theme.name)
+        .put("wallpaperColors", wallpaperColors)
 
     companion object {
         fun fromJson(o: JSONObject): Extras {
@@ -69,20 +64,17 @@ data class Extras(
                 cardOrder = o.optJSONArray("cardOrder")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.distinct() } ?: d.cardOrder,
                 homeGrid = o.optBoolean("homeGrid", d.homeGrid),
                 homeTiles = HomeLayout.fromJson(o.optJSONArray("homeTiles")),
+                theme = enumOr(o.optString("theme"), d.theme),
+                wallpaperColors = o.optBoolean("wallpaperColors", d.wallpaperColors),
             )
         }
     }
 }
 
 object ExtraPrefs {
-    /** Defaults (lock on) used only if something asks before the saved settings are loaded. Never saved. */
     private val fallback: MutableState<Extras> = mutableStateOf(Extras())
     @Volatile private var holder: MutableState<Extras>? = null
 
-    /**
-     * The saved settings, loaded on first use after [Prefs.init]. Before, a read that happened before
-     * Prefs was loaded would have kept the defaults for the rest of the run and ignored your choices.
-     */
     private fun state(): MutableState<Extras> {
         holder?.let { return it }
         if (!Prefs.ready) return fallback
