@@ -47,14 +47,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,14 +88,9 @@ import app.camdeck.data.HomeLayout
 import app.camdeck.data.HomeTile
 import app.camdeck.data.Placement
 import app.camdeck.data.ZSpot
-import app.camdeck.info.DailyZmanim
-import app.camdeck.info.HebrewDate
 import app.camdeck.kiosk.CrashGuard
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
 
 // ------------------------------------------------------------------ which tiles
@@ -586,14 +579,14 @@ private fun TileContent(
             CameraArea(cams, focusedId, onFocus, settings, t.w >= t.h, onOpenSettings, Modifier.fillMaxSize())
             ZmanimUnderFeed(settings, Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 8.dp), overlay = true)
         }
-        // A tall, not-too-wide tile gets the big clock; otherwise the clock bar, with every font
-        // sized from the tile (see ClockTileBar), so nothing is cut off or left floating.
+        // A tall, not-too-wide tile gets the big clock (BigClockTile.kt); otherwise the clock bar,
+        // with every font sized from the tile (see ClockTileBar).
         "clock" -> if (tileH >= 150.dp && tileW < tileH * 2.6f) {
             BigClockTile(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         } else {
             ClockTileBar(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         }
-        // Your PIN-locked shortcut into the Kasa / Tapo apps.
+        // Your PIN-locked shortcut into the Kasa / Tapo apps and CamDeck's own schedules.
         "kasa" -> KasaTile(activity, settings, modifier)
         // A tile wider than it is tall gets the one-row player bar (album art with the controls
         // beside it, more shown as it gets wider); a squarer or taller one keeps the regular card.
@@ -627,92 +620,6 @@ private fun NoteTile(title: String, text: String, modifier: Modifier) {
     PanelCard(modifier, padding = 14.dp) {
         Text(title, color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Text(text, color = Palette.TextDim, fontSize = 13.sp)
-    }
-}
-
-/**
- * A big, glanceable clock for a tall clock tile: the time sized to the tile, the date, the
- * Hebrew date (rolling over at shkiah / tzeis like the clock bar) and any zmanim you put
- * "next to the time".
- */
-@Composable
-private fun BigClockTile(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit, modifier: Modifier) {
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            value = System.currentTimeMillis()
-            delay(1000 - (value % 1000))
-        }
-    }
-    val zst by DailyZmanim.state.collectAsState()
-    val minute = now / 60_000
-    val rolled = remember(minute, zst, s.hebChange) { hebRolled(s, DailyZmanim.current(zst)) }
-    val hebDate = remember(minute, rolled, s.hebrewDateHebrew, s.hebNightLabel) {
-        HebrewDate.clockText(now, rolled, s.hebrewDateHebrew, s.hebNightLabel)
-    }
-    val date = Date(now)
-    val pattern = when {
-        s.use24h && s.showSeconds -> "HH:mm:ss"
-        s.use24h -> "HH:mm"
-        s.showSeconds -> "h:mm:ss"
-        else -> "h:mm"
-    }
-    val shape = RoundedCornerShape(24.dp)
-    BoxWithConstraints(
-        modifier
-            .clip(shape)
-            .background(Brush.linearGradient(listOf(Palette.CardHi, Palette.Card)))
-            .border(1.dp, Palette.Stroke.copy(alpha = 0.6f), shape)
-    ) {
-        val density = LocalDensity.current
-        val hasZmanim = s.zFields.any { it.spot == ZSpot.CLOCK }
-        val bigDp = minOf(maxHeight * (if (hasZmanim) 0.34f else 0.42f), maxWidth * (if (s.showSeconds) 0.15f else 0.2f))
-        val big = with(density) { bigDp.toSp() }
-        Column(
-            Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    SimpleDateFormat(pattern, Locale.getDefault()).format(date),
-                    color = Palette.Text, fontSize = big, lineHeight = big, fontWeight = FontWeight.Light,
-                    maxLines = 1, softWrap = false
-                )
-                if (!s.use24h) {
-                    Text(
-                        SimpleDateFormat("a", Locale.US).format(date).lowercase(),
-                        color = Palette.TextDim, fontSize = 18.sp, maxLines = 1,
-                        modifier = Modifier.padding(start = 6.dp, bottom = 8.dp)
-                    )
-                }
-            }
-            Text(
-                SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(date),
-                color = Palette.TextDim, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-            if (s.showHebrewDate) {
-                Text(
-                    hebDate, color = Palette.Accent, fontSize = 22.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp)
-                )
-            }
-            if (hasZmanim) {
-                Spacer(Modifier.height(8.dp))
-                ZmanimClockItems(s, Modifier.fillMaxWidth())
-            }
-        }
-        GearButton(setupIncomplete, onOpenSettings, Modifier.align(Alignment.TopEnd).alpha(0.7f))
-        if (updateReady) {
-            Text(
-                "Update", color = Palette.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(12.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Palette.Good)
-                    .clickable { onOpenSettings() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            )
-        }
     }
 }
 

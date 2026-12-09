@@ -75,16 +75,19 @@ import app.camdeck.info.HebcalMonth
 import app.camdeck.info.WeatherRepository
 import app.camdeck.kiosk.CrashGuard
 import app.camdeck.kiosk.KioskHelper
+import app.camdeck.lights.LightSync
 import app.camdeck.player.CameraSession
 import app.camdeck.player.StreamState
 import app.camdeck.player.StreamStatus
 import app.camdeck.player.VideoHealth
 import app.camdeck.update.UpdateManager
+import app.camdeck.util.EventLog
 import app.camdeck.util.NetBudget
 import app.camdeck.util.NetworkMonitor
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.YearMonth
 import java.util.Date
 import java.util.Locale
@@ -180,30 +183,40 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
             delay(if (ok) 60_000L else 5 * 60_000L)
         }
     }
-    // This month and next month of Hebcal data (parsha and holidays next to the date, the week's
-    // candle lighting / Shabbos-ends zmanim), loaded even when the month calendar card is hidden.
+    // Last month, this month and next month of Hebcal data (parsha and holidays next to the date,
+    // the week's candle lighting / Shabbos-ends zmanim, the Shabbos music lock), loaded even when the
+    // month calendar card is hidden. Last month too, so a Yom Tov that started at the end of last
+    // month still locks the music after a restart early in the month.
     LaunchedEffect(settings.weatherLat, settings.weatherLon, settings.candleMinutes, online) {
         delay(6_000)
         while (true) {
             val ym = YearMonth.now()
             NetBudget.awaitQuiet()
+            HebcalMonth.load(ym.minusMonths(1), Prefs.current)
             HebcalMonth.load(ym, Prefs.current)
             HebcalMonth.load(ym.plusMonths(1), Prefs.current)
             delay(3 * 3600_000L)
         }
     }
     // Update check: 2 minutes after start, then every 6 hours. An automatic update downloads in
-    // the background at a gentle pace.
+    // the background at a gentle pace. No automatic install from Thursday noon until Shabbos /
+    // Yom Tov is over, so a new version can't restart the tablet right before or during it; a
+    // waiting update is checked again every hour and installs once it's over. Settings → Updates
+    // still installs by hand at any time.
     LaunchedEffect(settings.updateRepo, settings.updateToken, settings.autoUpdate) {
         delay(120_000)
         while (true) {
             NetBudget.awaitQuiet()
             val current = Prefs.current
             val rel = UpdateManager.check(current, quiet = true)
-            if (rel != null && current.autoUpdate && UpdateManager.canInstall(context)) {
+            val frozen = try { LightSync.planner().updateFrozen(LocalDateTime.now()) } catch (_: Exception) { false }
+            val waiting = rel != null && current.autoUpdate && frozen
+            if (rel != null && current.autoUpdate && !frozen && UpdateManager.canInstall(context)) {
                 UpdateManager.startInstall(context, current, rel, background = true)
+            } else if (waiting) {
+                EventLog.log("Update", "Automatic update waits until after Shabbos / Yom Tov")
             }
-            delay(6 * 3600_000L)
+            delay(if (waiting) 3600_000L else 6 * 3600_000L)
         }
     }
     val updateState by UpdateManager.state.collectAsState()
@@ -331,6 +344,18 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
                     activity.widgetHost.startListening()
                 },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 760.dp)
+            )
+        }
+        if (Prefs.loadFailed) {
+            Text(
+                "Your saved settings couldn't be read, so defaults are in use. Restore them in Settings \u2192 Backup before changing anything.",
+                color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(12.dp)
+                    .widthIn(max = 760.dp)
+                    .background(Color(0xF0B00020), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             )
         }
     }
@@ -637,7 +662,7 @@ private fun EmptyCameraCard(onOpenSettings: () -> Unit, modifier: Modifier) {
             Text("\uD83D\uDCF9", fontSize = 56.sp)
             Text("No camera yet", color = Palette.Text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "Add your RTSP stream (for example rtsp://10.0.0.1:7447/\u2026) in Settings.",
+                "Add your RTSP stream (for example rtsp\u003A//10.0.0.1:7447/\u2026) in Settings.",
                 color = Palette.TextDim, fontSize = 15.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 40.dp)
             )
