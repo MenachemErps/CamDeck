@@ -2,10 +2,12 @@ package app.camdeck.ui
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -15,7 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.camdeck.data.DeckTheme
@@ -82,17 +86,21 @@ private val CamDeckShapes = Shapes(
 @Composable
 fun CamDeckTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val appearance = ExtraPrefs.current
     val dark = when (appearance.theme) {
         DeckTheme.DARK -> true
         DeckTheme.LIGHT -> false
         DeckTheme.SYSTEM -> isSystemInDarkTheme()
     }
-    val scheme = remember(context, dark, appearance.wallpaperColors) {
+    val scheme = remember(context, configuration, dark, appearance.wallpaperColors) {
         if (appearance.wallpaperColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         } else if (dark) CamDeckFallbackScheme else CamDeckLightScheme
     }
     SideEffect { Palette.applyFrom(scheme, dark) }
-    MaterialTheme(colorScheme = scheme, typography = Typography(), shapes = CamDeckShapes, content = content)
+    MaterialTheme(colorScheme = scheme, typography = Typography(), shapes = CamDeckShapes) {
+        // Plain Text and Icon calls outside cards should inherit the active theme's foreground.
+        Surface(Modifier.fillMaxSize(), color = scheme.background, contentColor = scheme.onBackground, content = content)
+    }
 }
