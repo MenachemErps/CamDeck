@@ -16,9 +16,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,8 +41,14 @@ import app.camdeck.data.AppSettings
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.delay
 
-/** Opens the TP-Link Kasa app (or its Play Store page if it isn't installed). */
+/** The TP-Link apps the "Set Shabbos lighting" tile can open: Kasa and Tapo. */
 object KasaShortcut {
+    data class LightApp(val name: String, val pkg: String)
+
+    val APPS = listOf(
+        LightApp("Kasa", "com.tplink.kasa_android"),
+        LightApp("Tapo", "com.tplink.iot"),
+    )
     const val PACKAGE = "com.tplink.kasa_android"
 
     // Built with Uri.Builder and a host in pieces: some upload paths replace anything that looks
@@ -45,47 +56,56 @@ object KasaShortcut {
     // (see scripts/restore-urls.py). This way the file contains no web address at all.
     private val STORE_HOST = listOf("play", "google", "com").joinToString(".")
 
-    private fun storeWebPage(): Uri = Uri.Builder()
+    private fun storeWebPage(pkg: String): Uri = Uri.Builder()
         .scheme("https")
         .authority(STORE_HOST)
         .path("store/apps/details")
-        .appendQueryParameter("id", PACKAGE)
+        .appendQueryParameter("id", pkg)
         .build()
 
-    fun installed(activity: Activity): Boolean =
-        try { activity.packageManager.getLaunchIntentForPackage(PACKAGE) != null } catch (_: Exception) { false }
+    fun installed(activity: Activity, pkg: String = PACKAGE): Boolean =
+        try { activity.packageManager.getLaunchIntentForPackage(pkg) != null } catch (_: Exception) { false }
 
-    fun open(activity: Activity): Boolean {
-        val launch = try { activity.packageManager.getLaunchIntentForPackage(PACKAGE) } catch (_: Exception) { null }
-        val store = Intent(Intent.ACTION_VIEW, Uri.Builder().scheme("market").authority("details").appendQueryParameter("id", PACKAGE).build())
-        val web = Intent(Intent.ACTION_VIEW, storeWebPage())
+    fun installedApps(activity: Activity): List<LightApp> = APPS.filter { installed(activity, it.pkg) }
+
+    /**
+     * Opens [app], or its Play Store page when it isn't installed. The app is started with an
+     * "open this package's main screen" request rather than looked up first, so it works for
+     * Tapo too without listing it in the manifest (Android hides other apps from lookups, but
+     * not from being started).
+     */
+    fun open(activity: Activity, app: LightApp = APPS.first()): Boolean {
+        val pkg = app.pkg
+        val launch = (try { activity.packageManager.getLaunchIntentForPackage(pkg) } catch (_: Exception) { null })
+            ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+        val store = Intent(Intent.ACTION_VIEW, Uri.Builder().scheme("market").authority("details").appendQueryParameter("id", pkg).build())
+        val web = Intent(Intent.ACTION_VIEW, storeWebPage(pkg))
         // Setting up lights takes a while: don't let auto-return pull the screen back mid-way.
         AppState.suppressAutoReturn(15 * 60_000L)
         try { activity.stopLockTask() } catch (_: Exception) {}
         for (i in listOfNotNull(launch, store, web)) {
             try {
                 activity.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                EventLog.log("Shortcut", if (i === launch) "Opened Kasa" else "Kasa not installed, opened the store")
+                EventLog.log("Shortcut", if (i === launch) "Opened ${app.name}" else "${app.name} not installed, opened the store")
                 return true
             } catch (_: Exception) {
             }
         }
-        EventLog.log("Shortcut", "Could not open Kasa")
+        EventLog.log("Shortcut", "Could not open ${app.name}")
         return false
     }
 }
 
 /**
- * "Set Shabbos lighting": a home-screen tile that asks for the PIN and then opens the Kasa app.
+ * "Set Shabbos lighting": a home-screen tile that asks for the PIN, then lets you pick Kasa or
+ * Tapo (both always offered; one that isn't installed opens its Play Store page).
  * With no PIN set it refuses, so the lights can't be changed by anyone passing by.
  */
 @Composable
 internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: Modifier) {
     var askPin by remember { mutableStateOf(false) }
+    var choose by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
-    // Re-checked each time CamDeck comes back, so installing Kasa updates the tile.
-    val resumeTick by AppState.resumeTick.collectAsState()
-    val installed = remember(resumeTick) { KasaShortcut.installed(activity) }
 
     LaunchedEffect(note) {
         if (note != null) {
@@ -109,7 +129,7 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
         val iconSp = with(density) { minOf(maxHeight * (if (wide) 0.45f else 0.3f), 56.dp).toSp() }
         val titleSp = with(density) { minOf(maxHeight * (if (wide) 0.2f else 0.14f), 24.dp).coerceAtLeast(13.dp).toSp() }
         val subSp = with(density) { (titleSp.toDp() * 0.62f).coerceAtLeast(11.dp).toSp() }
-        val sub = note ?: if (installed) "\uD83D\uDD12 PIN \u00B7 opens Kasa" else "Kasa isn't installed \u00B7 opens the Play Store"
+        val sub = note ?: "\uD83D\uDD12 PIN \u00B7 Kasa or Tapo"
         val subColor = if (note != null) Palette.Bad else Palette.TextDim
 
         @Composable
@@ -150,9 +170,53 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
             expected = settings.pin,
             onSuccess = {
                 askPin = false
-                if (!KasaShortcut.open(activity)) note = "Couldn't open Kasa"
+                choose = true
             },
             onDismiss = { askPin = false }
         )
+    }
+
+    if (choose) {
+        ReturnWhenIdle(60) { choose = false }
+        LightAppPicker(
+            onPick = { app ->
+                choose = false
+                if (!KasaShortcut.open(activity, app)) note = "Couldn't open ${app.name}"
+            },
+            onDismiss = { choose = false }
+        )
+    }
+}
+
+/** After the PIN: one big button per app. Kasa first. */
+@Composable
+private fun LightAppPicker(onPick: (KasaShortcut.LightApp) -> Unit, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.trackTouches()) {
+            Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Set Shabbos lighting", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text("Open which app?", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    KasaShortcut.APPS.forEach { app ->
+                        Column(
+                            Modifier
+                                .width(150.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .clickable { onPick(app) }
+                                .padding(vertical = 18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("\uD83D\uDCA1", fontSize = 30.sp)
+                            Text(app.name, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("Open \u00B7 or install", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                }
+            }
+        }
     }
 }
