@@ -1,5 +1,7 @@
 package app.camdeck.ui
 
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -11,28 +13,57 @@ internal enum class TextArea(val label: String) {
     DASHBOARD("Dashboard text"), SETTINGS("Settings text"),
 }
 
+private val tileAreas = listOf(
+    "clock" to "Clock & Hebrew date", "weather" to "Weather", "month" to "Month calendar",
+    "agenda" to "Upcoming events", "zmanim" to "Zmanim card", "music" to "Music player",
+    "photos" to "Photos", "camera" to "Camera labels & overlays", "kasa" to "Lighting shortcut",
+)
+private val sizeOptions = listOf(90 to "Smaller", 100 to "Default", 110 to "Larger", 120 to "Largest")
+
 @Composable
-internal fun DeckTextSize(area: TextArea, content: @Composable () -> Unit) {
+internal fun DeckTextSize(area: TextArea, content: @Composable () -> Unit) = ScaledText(area.name, content)
+
+@Composable
+internal fun HomeTileTextSize(key: String, content: @Composable () -> Unit) {
+    if (tileAreas.any { it.first == key }) ScaledText("tile:$key", content) else content()
+}
+
+@Composable
+private fun ScaledText(key: String, content: @Composable () -> Unit) {
     val base = LocalDensity.current
-    val percent = ExtraPrefs.current.textSizes[area.name] ?: 100
+    val percent = ExtraPrefs.current.textSizes[key] ?: 100
     val adjusted = remember(base, percent) {
-        if (percent == 100) base else Density(base.density, base.fontScale * percent / 100f)
+        if (percent == 100) base else Density(base.density, (base.fontScale * percent / 100f).coerceAtMost(maxOf(base.fontScale, 2.5f)))
     }
     CompositionLocalProvider(LocalDensity provides adjusted, content = content)
 }
 
 @Composable
 internal fun TextSizeSettings() {
-    val sizes = ExtraPrefs.current.textSizes
-    SectionHeader("Text size", "Change dashboard and settings text independently. This doesn't resize tiles or change text drawn by Android widgets.")
+    val x = ExtraPrefs.current
+    SectionHeader("Text size", "Change dashboard and settings text independently without resizing the tiles.")
     SettingsCard {
-        TextArea.entries.forEach { area ->
-            ChoiceRow(area.label, listOf(90 to "Smaller", 100 to "Default", 110 to "Larger", 120 to "Largest"), sizes[area.name] ?: 100) { percent ->
-                ExtraPrefs.update { current ->
-                    current.copy(textSizes = if (percent == 100) current.textSizes - area.name else current.textSizes + (area.name to percent))
+        TextArea.entries.forEach { area -> SizeChoice(area.name, area.label, x.textSizes) }
+    }
+    if (x.homeGrid) {
+        SectionHeader("Home tile text", "Fine-tune each built-in tile on top of the dashboard text size. Android widgets draw their own text.")
+        SettingsCard {
+            tileAreas.forEach { (key, label) -> SizeChoice("tile:$key", label, x.textSizes) }
+            Hint("If larger text doesn't fit, enlarge the tile from Edit home screen.")
+            if (x.textSizes.keys.any { it.startsWith("tile:") }) {
+                OutlinedButton(onClick = { ExtraPrefs.update { it.copy(textSizes = it.textSizes.filterKeys { key -> !key.startsWith("tile:") }) } }) {
+                    Text("Reset tile text sizes")
                 }
             }
         }
-        Hint("If larger text is clipped in a small grid tile, enlarge the tile from Edit home screen.")
+    }
+}
+
+@Composable
+private fun SizeChoice(key: String, label: String, sizes: Map<String, Int>) {
+    ChoiceRow(label, sizeOptions, sizes[key] ?: 100) { percent ->
+        ExtraPrefs.update { current ->
+            current.copy(textSizes = if (percent == 100) current.textSizes - key else current.textSizes + (key to percent))
+        }
     }
 }
