@@ -4,11 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
 
-/**
- * One tile on the home screen grid, in grid cells: column [x], row [y], [w] columns wide and
- * [h] rows tall. [key] is the same card key used everywhere else ("camera", "clock", "weather",
- * "month", "agenda", "zmanim", "music", "photos", "kasa", or "w<widgetId>" for an Android widget).
- */
+/** A tile in home-screen grid cells. Widget keys are w<widgetId>. */
 data class HomeTile(val key: String, val x: Int, val y: Int, val w: Int, val h: Int) {
     val right: Int get() = x + w
     val bottom: Int get() = y + h
@@ -22,40 +18,23 @@ data class HomeTile(val key: String, val x: Int, val y: Int, val w: Int, val h: 
         fun fromJson(o: JSONObject): HomeTile? {
             val k = o.optString("k")
             if (k.isBlank()) return null
-            // Layouts saved on the old 12 × 8 grid (no "g") are doubled onto the finer 24 × 16 grid,
-            // so they look exactly the same after the update.
-            val f = if (o.optInt("g", 1) >= HomeLayout.GRID_VERSION) 1 else 2
-            return HomeTile(
-                k,
-                (o.optInt("x", 0) * f).coerceIn(0, HomeLayout.COLS - 1),
-                (o.optInt("y", 0) * f).coerceIn(0, HomeLayout.MAX_ROWS - 1),
-                (o.optInt("w", 2) * f).coerceIn(1, HomeLayout.COLS),
-                (o.optInt("h", 2) * f).coerceIn(1, HomeLayout.MAX_ROWS),
-            )
+            val factor = if (o.optInt("g", 1) >= HomeLayout.GRID_VERSION) 1 else 2
+            fun cell(name: String, fallback: Int): Int =
+                (o.optInt(name, fallback).toLong() * factor).coerceIn(0L, HomeLayout.MAX_ROWS.toLong()).toInt()
+            return HomeLayout.clamp(HomeTile(k, cell("x", 0), cell("y", 0), cell("w", 2), cell("h", 2)))
         }
     }
 }
 
-/**
- * The home screen grid: 24 columns, 16 rows fill the screen; tiles may go lower and the side
- * columns then scroll. Pure layout logic, no Compose, so it is easy to reason about:
- *
- *  - [place] puts one tile where you dropped it and pushes anything it covers straight down
- *    (like gridstack.js / Homarr), never sideways, so the rest of your layout keeps its shape.
- *  - [tidy] floats every tile up into empty space ("Tidy up" in edit mode).
- *  - [classic] builds a grid from the classic layout settings, so switching over looks familiar.
- *  - [regions] splits the grid into the camera column (never scrolls) and the side columns
- *    (scroll on their own).
- */
+/** The home screen grid. All mutations and storage use the same bounds. */
 object HomeLayout {
     const val COLS = 24
     const val ROWS = 16
-    const val MAX_ROWS = 80
-
-    /** 2 = the 24 × 16 grid. Tiles saved without it are from the old 12 × 8 grid. */
+    // Older versions could push cards beyond row 80. Keep space to recover those layouts.
+    const val MAX_ROWS = 512
+    private const val MAX_TILE_HEIGHT = 80
     const val GRID_VERSION = 2
 
-    /** Built-in tiles, in the order they are offered in "Add". */
     val BUILT_IN = listOf("camera", "clock", "weather", "month", "agenda", "zmanim", "music", "photos", "kasa")
 
     fun title(key: String): String = when (key) {
@@ -84,7 +63,6 @@ object HomeLayout {
         else -> "\uD83E\uDDE9"
     }
 
-    /** Smallest size (columns, rows) a tile can be resized to and still be readable. */
     fun minSize(key: String): Pair<Int, Int> = when (key) {
         "camera" -> 5 to 3
         "clock" -> 5 to 2
@@ -98,7 +76,6 @@ object HomeLayout {
         else -> 3 to 2
     }
 
-    /** Size a tile gets when you add it. */
     fun defaultSize(key: String): Pair<Int, Int> = when (key) {
         "camera" -> 16 to 12
         "clock" -> 12 to 2
@@ -114,71 +91,61 @@ object HomeLayout {
 
     fun clamp(t: HomeTile): HomeTile {
         val (mw, mh) = minSize(t.key)
-        val w = t.w.coerceIn(minOf(mw, COLS), COLS)
-        val h = t.h.coerceIn(mh, MAX_ROWS)
+        val w = t.w.coerceIn(mw, COLS)
+        val h = t.h.coerceIn(mh, MAX_TILE_HEIGHT)
         return t.copy(x = t.x.coerceIn(0, COLS - w), y = t.y.coerceIn(0, MAX_ROWS - h), w = w, h = h)
     }
 
-    /**
-     * Puts [moved] exactly where it was dropped (or resized) and pushes every tile it now covers
-     * down, top to bottom, until nothing overlaps. Other tiles never move sideways.
-     */
+    private val byPosition = compareBy<HomeTile>({ it.y }, { it.x })
+
+    /** Keep the column and jump past blockers. Every jump strictly increases y. */
+    private fun pushDown(tile: HomeTile, placed: List<HomeTile>): HomeTile? {
+        var candidate = tile
+        while (candidate.bottom <= MAX_ROWS) {
+            val next = placed.filter { it.overlaps(candidate) }.maxOfOrNull { it.bottom } ?: return candidate
+            candidate = candidate.copy(y = next)
+        }
+        return null
+    }
+
+    /** Reject the entire move if it would push a neighbor outside the saved grid. */
     fun place(tiles: List<HomeTile>, moved: HomeTile): List<HomeTile> {
         val m = clamp(moved)
         val placed = mutableListOf(m)
-        tiles.filter { it.key != m.key }.sortedWith(compareBy({ it.y }, { it.x })).forEach { t ->
-            var c = t
-            var guard = 0
-            while (guard++ < MAX_ROWS * 2) {
-                val hit = placed.filter { it.overlaps(c) }
-                if (hit.isEmpty()) break
-                c = c.copy(y = hit.maxOf { it.bottom })
-            }
-            placed += c
+        for (t in tiles.filter { it.key != m.key }.sortedWith(byPosition)) {
+            placed += pushDown(clamp(t), placed) ?: return tiles
         }
         return placed
     }
 
-    /** Floats every tile up as far as it can go, keeping columns. */
     fun tidy(tiles: List<HomeTile>): List<HomeTile> {
         val out = mutableListOf<HomeTile>()
-        tiles.sortedWith(compareBy({ it.y }, { it.x })).forEach { t ->
-            var c = t.copy(y = 0)
-            while (out.any { it.overlaps(c) }) c = c.copy(y = c.y + 1)
-            out += c
+        for (t in tiles.sortedWith(byPosition)) {
+            out += pushDown(clamp(t).copy(y = 0), out) ?: return tiles
         }
         return out
     }
 
-    /** First empty spot (top to bottom, left to right) for a w×h tile. */
-    fun firstFree(tiles: List<HomeTile>, key: String, w: Int, h: Int): HomeTile {
-        val ww = w.coerceIn(1, COLS)
-        for (y in 0 until MAX_ROWS - h) {
-            for (x in 0..COLS - ww) {
-                val c = HomeTile(key, x, y, ww, h)
+    /** First empty spot, including the last legal starting row. */
+    fun firstFree(tiles: List<HomeTile>, key: String, w: Int, h: Int): HomeTile? {
+        val size = clamp(HomeTile(key, 0, 0, w, h))
+        for (y in 0..MAX_ROWS - size.h) {
+            for (x in 0..COLS - size.w) {
+                val c = size.copy(x = x, y = y)
                 if (tiles.none { it.overlaps(c) }) return c
             }
         }
-        return HomeTile(key, 0, (tiles.maxOfOrNull { it.bottom } ?: 0), ww, h)
+        return null
     }
 
     fun add(tiles: List<HomeTile>, key: String): List<HomeTile> {
         if (tiles.any { it.key == key }) return tiles
         val (w, h) = defaultSize(key)
-        return tiles + firstFree(tiles, key, w, h)
+        return firstFree(tiles, key, w, h)?.let { tiles + it } ?: tiles
     }
 
-    /** Rows used by the tiles (at least a full screen). */
     fun rowsUsed(tiles: List<HomeTile>): Int = max(ROWS, tiles.maxOfOrNull { it.bottom } ?: 0)
 
-    // ------------------------------------------------------------------ scrolling regions
-
-    /**
-     * The home screen split for scrolling. [fixed] = every tile that shares a column with the
-     * camera (the camera itself, the clock above it, zmanim under it): these never scroll.
-     * [left] / [right] = tiles fully beside the camera; each side scrolls on its own.
-     * The left side is columns 0 until [endLeft], the right side [startRight] until COLS.
-     */
     data class Regions(
         val fixed: List<HomeTile>,
         val left: List<HomeTile>,
@@ -186,11 +153,9 @@ object HomeLayout {
         val endLeft: Int,
         val startRight: Int,
     ) {
-        /** A tile in the camera column hangs below the screen, so that column has to scroll after all. */
         val fixedOverflows: Boolean get() = (fixed.maxOfOrNull { it.bottom } ?: 0) > ROWS
     }
 
-    /** Null when there is no camera tile: then the whole screen scrolls as one. */
     fun regions(tiles: List<HomeTile>): Regions? {
         val cam = tiles.firstOrNull { it.key == "camera" } ?: return null
         val fixed = tiles.filter { it.x < cam.right && cam.x < it.right }
@@ -199,34 +164,31 @@ object HomeLayout {
         return Regions(fixed, left, right, cam.x, cam.right)
     }
 
-    // ------------------------------------------------------------------ storage
-
     fun toJson(tiles: List<HomeTile>): JSONArray = JSONArray().also { a -> tiles.forEach { a.put(it.toJson()) } }
 
     fun fromJson(a: JSONArray?): List<HomeTile> {
         if (a == null) return emptyList()
-        return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { HomeTile.fromJson(it) } }
+        val decoded = (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { HomeTile.fromJson(it) } }
             .distinctBy { it.key }
+        val placed = mutableListOf<HomeTile>()
+        for (tile in decoded) {
+            // Valid saved layouts keep their exact positions and order. Only repair collisions.
+            val recovered = pushDown(tile, placed) ?: firstFree(placed, tile.key, tile.w, tile.h)
+            if (recovered != null) placed += recovered
+        }
+        return placed
     }
 
-    // ------------------------------------------------------------------ starting layouts
-
-    /** Stacks [cards] in one column, sharing [rows] rows, then continues below. */
     private fun column(cards: List<String>, x: Int, w: Int, top: Int, rows: Int): List<HomeTile> {
         if (cards.isEmpty()) return emptyList()
         val each = maxOf(4, rows / cards.size)
         var y = top
-        return cards.mapIndexed { i, k ->
-            val last = i == cards.lastIndex && y + each < top + rows
-            val h = if (last) top + rows - y else each
-            HomeTile(k, x, y, w, maxOf(h, minSize(k).second)).also { y += it.h }
+        return cards.mapNotNull { k ->
+            val h = maxOf(if (k == cards.last() && y + each < top + rows) top + rows - y else each, minSize(k).second)
+            if (y + h > MAX_ROWS) null else HomeTile(k, x, y, w, h).also { y += h }
         }
     }
 
-    /**
-     * The classic layout as a grid: clock above the camera, the side-panel cards stacked beside it
-     * on the same side and with roughly the same width, strip cards after them.
-     */
     fun classic(s: AppSettings, cards: List<String>): List<HomeTile> {
         if (s.layout == LayoutMode.FULLSCREEN) {
             val top = if (s.clockPlacement != ClockPlacement.OFF) listOf(HomeTile("clock", 0, 0, COLS, 2)) else emptyList()
@@ -251,7 +213,6 @@ object HomeLayout {
         return out
     }
 
-    /** Ready-made layouts offered in edit mode → Layouts. */
     enum class Preset(val label: String, val blurb: String) {
         CLASSIC("Classic", "Like the old screen: clock and camera, cards in a column"),
         CAMERA_FOCUS("Camera focus", "A big camera with a slim column of cards"),
@@ -277,15 +238,11 @@ object HomeLayout {
                 column(cards, 18, 6, 0, ROWS)
             Preset.BALANCED -> fill(
                 listOf(HomeTile("camera", 0, 0, 14, 10), HomeTile("clock", 14, 0, 10, 4)),
-                listOf(
-                    Triple(14, 4, 10 to 6), Triple(0, 10, 8 to 6), Triple(8, 10, 6 to 6), Triple(14, 10, 10 to 6),
-                )
+                listOf(Triple(14, 4, 10 to 6), Triple(0, 10, 8 to 6), Triple(8, 10, 6 to 6), Triple(14, 10, 10 to 6)),
             )
             Preset.INFO_WALL -> fill(
                 listOf(HomeTile("clock", 0, 0, 8, 4), HomeTile("camera", 8, 0, 16, 10)),
-                listOf(
-                    Triple(0, 4, 8 to 6), Triple(0, 10, 8 to 6), Triple(8, 10, 8 to 6), Triple(16, 10, 8 to 6),
-                )
+                listOf(Triple(0, 4, 8 to 6), Triple(0, 10, 8 to 6), Triple(8, 10, 8 to 6), Triple(16, 10, 8 to 6)),
             )
             Preset.CAMERA_ONLY -> listOf(HomeTile("camera", 0, 0, COLS, ROWS))
         }
