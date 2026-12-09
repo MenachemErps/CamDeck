@@ -20,6 +20,11 @@ import app.camdeck.data.ExtraPrefs
 import app.camdeck.info.WeatherRepository
 import kotlin.math.roundToInt
 
+/**
+ * The clock tile of the home grid. The settings gear is not part of it any more: the grid draws it once in its top-right
+ * corner, so the blocks here get the whole width. [setupIncomplete] is kept in the signature for the callers.
+ */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit, modifier: Modifier) {
     val weather by WeatherRepository.state.collectAsState()
@@ -46,7 +51,6 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             Column(body.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = rowMin).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GearButton(setupIncomplete, onOpenSettings)
                     Surface(Modifier.weight(1f).fillMaxHeight(), shape = MaterialTheme.shapes.large,
                         color = timeColors.fill, contentColor = timeColors.ink) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {

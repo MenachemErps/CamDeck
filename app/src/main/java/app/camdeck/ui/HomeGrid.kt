@@ -304,8 +304,10 @@ fun HomeGrid(
             SideColumn(regions.left, regions.fixed, 0, regions.endLeft, leftScroll)
             SideColumn(regions.right, regions.fixed, regions.startRight, HomeLayout.COLS, rightScroll)
         }
-        if (!editing && shown.none { it.key == "clock" }) {
-            GearButton(setupIncomplete, onOpenSettings, Modifier.align(Alignment.TopEnd).padding(4.dp).alpha(0.5f))
+        // The settings gear always sits in the top-right corner of the screen, over whichever tile is there (the weather tile in
+        // the usual layout). It is drawn above the tiles, so it needs no room in the clock tile.
+        if (!editing) {
+            GearButton(setupIncomplete, onOpenSettings, Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).zIndex(4f).alpha(0.75f))
         }
         if (!editing) {
             val colors = MaterialTheme.colorScheme

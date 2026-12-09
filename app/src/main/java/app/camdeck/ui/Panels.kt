@@ -472,6 +472,42 @@ private fun ageText(min: Int): String = when {
 internal fun hm(t: LocalDateTime, use24h: Boolean): String =
     t.format(DateTimeFormatter.ofPattern(if (use24h) "HH:mm" else "h:mm a", Locale.US)).lowercase(Locale.US)
 
+/** One chip under the temperature. [priority]: when the tile is too narrow for every chip, the lowest numbers are left out first. */
+private class WeatherChip(val label: String, val background: Color, val ink: Color, val priority: Int)
+
+/**
+ * A row of chips that never scrolls and never shows a half chip. They keep their order; if they do not all fit the width,
+ * the least important ones ([priorities], same order as the children) are left out until the rest fit. [content] must emit
+ * exactly one child per priority.
+ */
+@Composable
+private fun FitChips(priorities: List<Int>, gap: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Layout(content = content, modifier = modifier) { measurables, c ->
+        val g = gap.roundToPx()
+        val ps = measurables.map { it.measure(Constraints()) }
+        val limit = if (c.hasBoundedWidth) c.maxWidth else Int.MAX_VALUE
+        val keep = BooleanArray(ps.size) { true }
+        fun total(): Int {
+            val n = keep.count { it }
+            return ps.indices.filter { keep[it] }.sumOf { ps[it].width } + g * (n - 1).coerceAtLeast(0)
+        }
+        while (total() > limit && keep.count { it } > 1) {
+            // Lowest priority first; among equals the later chip goes first.
+            val drop = ps.indices.filter { keep[it] }.minByOrNull { priorities.getOrElse(it) { 0 } * 1000 - it } ?: break
+            keep[drop] = false
+        }
+        val h = ps.indices.filter { keep[it] }.maxOfOrNull { ps[it].height } ?: 0
+        layout(if (c.hasBoundedWidth) c.maxWidth else total(), h) {
+            var x = 0
+            for (i in ps.indices) {
+                if (!keep[i]) continue
+                ps[i].placeRelative(x, (h - ps[i].height) / 2)
+                x += ps[i].width + g
+            }
+        }
+    }
+}
+
 /** [chips] false is the slim header: the chip row is dropped and Feels moves into the High/Low line. */
 @Composable
 private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tight: Boolean, short: Boolean, chips: Boolean, date: LocalDate) {
@@ -480,6 +516,7 @@ private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tigh
     val rainPct = WeatherRepository.rainChanceAhead(w)
     val rainAmt = WeatherRepository.rainAmountAhead(w)
     val showRain = WeatherRepository.rainWorthShowing(rainPct, rainAmt, w.fahrenheit)
+    val sunrise = w.sunrise?.takeIf { it.toLocalDate() == date }
     val sunset = w.sunset?.takeIf { it.toLocalDate() == date }
     val highLow = today?.let { "H ${it.max.roundToInt()}\u00B0  L ${it.min.roundToInt()}\u00B0" }
     val detailLine = listOfNotNull(highLow, if (!chips) "Feels ${w.feelsLike.roundToInt()}\u00B0" else null).joinToString("  \u00B7  ")
@@ -496,10 +533,17 @@ private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tigh
                 if (!short && detailLine.isNotEmpty()) Text(detailLine, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (chips && !short) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            WeatherMetric("Feels ${w.feelsLike.roundToInt()}\u00B0", c.panel, c.ink)
-            if (showRain) WeatherMetric("Rain $rainPct%", c.panel, c.rain)
-            if (sunset != null) WeatherMetric("Sunset ${hm(sunset, s.use24h)}", c.selected, c.ink)
+        if (chips && !short) {
+            // Feels, Rain (only when worth showing), Sunrise, Sunset. Sunrise and Sunset share the lighter chip color.
+            val list = buildList {
+                add(WeatherChip("Feels ${w.feelsLike.roundToInt()}\u00B0", c.panel, c.ink, 3))
+                if (showRain) add(WeatherChip("Rain $rainPct%", c.panel, c.rain, 1))
+                if (sunrise != null) add(WeatherChip("Sunrise ${hm(sunrise, s.use24h)}", c.selected, c.ink, 2))
+                if (sunset != null) add(WeatherChip("Sunset ${hm(sunset, s.use24h)}", c.selected, c.ink, 4))
+            }
+            FitChips(list.map { it.priority }, 5.dp, Modifier.fillMaxWidth()) {
+                list.forEach { WeatherMetric(it.label, it.background, it.ink) }
+            }
         }
     }
 }
