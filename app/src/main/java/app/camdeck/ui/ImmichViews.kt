@@ -16,16 +16,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -34,26 +25,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,8 +59,6 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-// ------------------------------------------------------------------ captions
-
 private fun yearsText(p: ImmichMemories.Photo): String = when (val y = p.yearsAgo) {
     0 -> "Earlier this year"
     1 -> "1 year ago"
@@ -98,7 +70,6 @@ private fun takenText(p: ImmichMemories.Photo): String {
     return d.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US))
 }
 
-/** "3 years ago", with the day in front for a memory from earlier this week ("Thu · 3 years ago"). */
 private fun headline(p: ImmichMemories.Photo): String {
     val today = LocalDate.now()
     val day = when (p.forDate) {
@@ -113,20 +84,12 @@ private fun headline(p: ImmichMemories.Photo): String {
 private fun rememberPhoto(id: String, bigPx: Int): Bitmap? {
     val context = LocalContext.current
     val b by produceState<Bitmap?>(null, id, bigPx) {
-        // The small thumbnail first (usually saved already), then the sharp picture.
         value = ImmichMemories.image(context, id, false, 360)
         ImmichMemories.image(context, id, true, bigPx)?.let { value = it }
     }
     return b
 }
 
-// ------------------------------------------------------------------ the card
-
-/**
- * The photo card: Immich's memories for today (or the last week) as a slow slideshow, the way
- * the Google Photos memories widget shows them. Tap it for the big viewer. Nothing outside the
- * memory list can be opened from here.
- */
 @Composable
 fun ImmichCard(modifier: Modifier) {
     val context = LocalContext.current
@@ -135,7 +98,6 @@ fun ImmichCard(modifier: Modifier) {
     val keyTick by ImmichMemories.keyTick.collectAsState()
     val online by NetworkMonitor.online.collectAsState()
     val configured = remember(keyTick, x.immichUrl) { ImmichMemories.configured() }
-    // The list is downloaded at most once a day / every 6 hours; this loop only checks whether it's due.
     LaunchedEffect(x.immichUrl, x.immichRange, keyTick, online) {
         while (true) {
             ImmichMemories.refresh(context)
@@ -156,40 +118,32 @@ fun ImmichCard(modifier: Modifier) {
     }
     var openId by remember { mutableStateOf<String?>(null) }
     openId?.let { id -> ImmichViewer(id) { openId = null } }
-    val shape = RoundedCornerShape(20.dp)
-    Box(
-        modifier.clip(shape).background(Palette.Card).border(1.dp, Palette.Stroke, shape)
-            .clickable(enabled = photos.isNotEmpty()) { openId = photos.getOrNull(index)?.id }
-    ) {
+    val shape = MaterialTheme.shapes.large
+    Box(modifier.clip(shape).background(Palette.Card).border(1.dp, Palette.Stroke, shape)
+        .clickable(enabled = photos.isNotEmpty(), onClickLabel = "Open photo memories") {
+            openId = photos.getOrNull(index.coerceAtMost(photos.lastIndex))?.id
+        }) {
         when {
-            !configured -> CardNote("\uD83D\uDDBC\uFE0F Photos from Immich", "Finish setting it up in Settings \u2192 Photos.")
+            !configured -> CardNote("Photos from Immich", "Finish setting it up in Settings \u2192 Photos.")
             photos.isEmpty() -> CardNote(
-                if (st.loading) "Loading memories\u2026" else "No memories " + if (x.immichRange == 1) "this week" else "today",
-                st.status.ifBlank { "Immich has nothing featured for " + (if (x.immichRange == 1) "the last 7 days" else "today") + ". New ones come every day." }
+                if (st.loading) "Loading memories\u2026" else if (x.immichRange == 1) "No memories this week" else "No memories today",
+                st.status.ifBlank { "Immich has no featured memories for this period." }
             )
             else -> {
-                val p = photos[index.coerceIn(0, photos.size - 1)]
+                val p = photos[index.coerceIn(0, photos.lastIndex)]
                 Crossfade(targetState = p, modifier = Modifier.fillMaxSize(), animationSpec = tween(1200), label = "memory") { ph ->
                     KenBurns(ph, x.immichSlideSec)
                 }
-                Box(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    Column {
-                        Text(headline(p), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val sub = listOf(takenText(p), p.place).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
-                        if (sub.isNotBlank()) Text(sub, color = Color(0xDDFFFFFF), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Text(headline(p), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val sub = listOf(takenText(p), p.place).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
+                    if (sub.isNotBlank()) Text(sub, color = Color(0xFFEEEEEE), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (photos.size > 1) {
-                    Text(
-                        "${index + 1} / ${photos.size}", color = Color.White, fontSize = 11.sp,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
-                            .background(Color(0x88000000), RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
+                if (photos.size > 1) Text("${index.coerceAtMost(photos.lastIndex) + 1} / ${photos.size}", color = Color.White, fontSize = 11.sp,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color(0xB3000000), RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 2.dp))
             }
         }
     }
@@ -198,46 +152,38 @@ fun ImmichCard(modifier: Modifier) {
 @Composable
 private fun CardNote(title: String, text: String) {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.Center) {
-        Text(title, color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Text(text, color = Palette.TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        Text(title, color = Palette.Text, style = MaterialTheme.typography.titleSmall)
+        Text(text, color = Palette.TextDim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
-/** A photo that slowly zooms in while it is shown. */
 @Composable
 private fun KenBurns(p: ImmichMemories.Photo, seconds: Int) {
     val bmp = rememberPhoto(p.id, 1280)
     val zoom = remember(p.id) { Animatable(1f) }
-    LaunchedEffect(p.id) { zoom.animateTo(1.12f, tween(seconds.coerceIn(4, 60) * 1000 + 1500, easing = LinearEasing)) }
+    LaunchedEffect(p.id, seconds) {
+        zoom.snapTo(1f)
+        zoom.animateTo(1.12f, tween(seconds.coerceIn(4, 60) * 1000 + 1500, easing = LinearEasing))
+    }
     Box(Modifier.fillMaxSize()) {
         bmp?.let {
-            Image(
-                it.asImageBitmap(), null,
-                Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value },
-                contentScale = ContentScale.Crop
-            )
+            Image(it.asImageBitmap(), null, Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }, contentScale = ContentScale.Crop)
         }
-        if (p.isVideo) VideoBadge(Modifier.align(Alignment.TopStart).padding(8.dp))
+        if (p.isVideo) Row(Modifier.align(Alignment.TopStart).padding(8.dp).background(Color(0xB3000000), RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(14.dp), tint = Color.White)
+            Text("Video still", color = Color.White, fontSize = 11.sp)
+        }
     }
 }
 
 @Composable
-private fun VideoBadge(modifier: Modifier) {
-    Text(
-        "\u25B6 Video", color = Color.White, fontSize = 11.sp,
-        modifier = modifier.background(Color(0x88000000), RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 2.dp)
-    )
+fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
+    DeckTextSize(TextArea.PHOTO_VIEWER) { ImmichViewerContent(startId, onDismiss) }
 }
 
-// ------------------------------------------------------------------ the big viewer
-
-/**
- * Full-screen viewer for the memory list only: swipe between photos, pinch or double-tap to zoom,
- * a strip of thumbnails grouped by year, and a slideshow button. Goes back to the cameras by
- * itself when nobody touches it.
- */
 @Composable
-fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
+private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     ReturnWhenIdle(Prefs.current.homeReturnSec, minSeconds = 180) { onDismiss() }
     val context = LocalContext.current
     val x = ExtraPrefs.current
@@ -245,7 +191,7 @@ fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
     val photos = st.photos
     LaunchedEffect(photos.isEmpty()) { if (photos.isEmpty()) onDismiss() }
     if (photos.isEmpty()) return
-    val start = remember { photos.indexOfFirst { it.id == startId }.coerceAtLeast(0) }
+    val start = remember(startId) { photos.indexOfFirst { it.id == startId }.coerceAtLeast(0) }
     val pager = rememberPagerState(initialPage = start) { photos.size }
     val scope = rememberCoroutineScope()
     var playing by remember { mutableStateOf(false) }
@@ -255,70 +201,51 @@ fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
     LaunchedEffect(pager.currentPage, photos) {
         zoomed = false
         ImmichMemories.warm(context, (1..2).mapNotNull { photos.getOrNull((pager.currentPage + it) % photos.size)?.id })
-        strip.animateScrollToItem((pager.currentPage - 3).coerceAtLeast(0))
+        strip.animateScrollToItem((pager.currentPage - 3).coerceIn(0, photos.lastIndex))
     }
-    LaunchedEffect(playing, pager.currentPage, photos.size) {
+    LaunchedEffect(playing, pager.currentPage, photos.size, x.immichSlideSec) {
         if (!playing || photos.size < 2) return@LaunchedEffect
         delay(x.immichSlideSec.coerceIn(4, 60) * 1000L)
         pager.animateScrollToPage((pager.currentPage + 1) % photos.size)
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.trackTouches().fillMaxSize().background(Color.Black)) {
-            HorizontalPager(
-                state = pager,
-                userScrollEnabled = !zoomed,
-                key = { photos.getOrNull(it)?.id ?: it },
-                modifier = Modifier.fillMaxSize()
-            ) { page ->
+            HorizontalPager(state = pager, userScrollEnabled = !zoomed,
+                key = { photos.getOrNull(it)?.id ?: it }, modifier = Modifier.fillMaxSize()) { page ->
                 photos.getOrNull(page)?.let { p ->
                     ZoomablePhoto(p, onTap = { chrome = !chrome }, onZoom = { z -> if (page == pager.currentPage) zoomed = z })
                 }
             }
-            val cur = photos.getOrNull(pager.currentPage.coerceIn(0, photos.size - 1))
-            if (chrome && cur != null) {
-                Row(
-                    Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(headline(cur), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val sub = listOf(takenText(cur), cur.place, if (cur.isVideo) "Video (picture only)" else "").filter { it.isNotBlank() }.joinToString(" \u00B7 ")
-                        Text(sub, color = Color(0xDDFFFFFF), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val page = pager.currentPage.coerceIn(0, photos.lastIndex)
+            val cur = photos[page]
+            if (chrome) {
+                val colors = MaterialTheme.colorScheme
+                Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 880.dp).fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large, color = colors.surfaceContainerHigh, contentColor = colors.onSurface) {
+                    Column(Modifier.padding(start = 14.dp, end = 6.dp, bottom = 4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(headline(cur), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val sub = listOf(takenText(cur), cur.place, if (cur.isVideo) "Video still" else "")
+                                    .filter { it.isNotBlank() }.joinToString(" \u00B7 ")
+                                Text(sub, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("${page + 1} / ${photos.size}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 8.dp))
+                            IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close photos") }
+                        }
+                        FlowRowSimple(listOf<@Composable () -> Unit>(
+                            { FilterChip(selected = x.immichRange == 0, onClick = { ExtraPrefs.update { it.copy(immichRange = 0) }; scope.launch { ImmichMemories.refresh(context) } }, label = { Text("Today") }) },
+                            { FilterChip(selected = x.immichRange == 1, onClick = { ExtraPrefs.update { it.copy(immichRange = 1) }; scope.launch { ImmichMemories.refresh(context) } }, label = { Text("This week") }) },
+                            { FilterChip(selected = playing, enabled = photos.size > 1, onClick = { playing = !playing; AppState.touch() }, label = { Text(if (playing) "Pause slideshow" else "Play slideshow") }) }
+                        ))
                     }
-                    FilterChip(
-                        selected = x.immichRange == 0,
-                        onClick = { ExtraPrefs.update { it.copy(immichRange = 0) }; scope.launch { ImmichMemories.refresh(context) } },
-                        label = { Text("Today") }
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    FilterChip(
-                        selected = x.immichRange == 1,
-                        onClick = { ExtraPrefs.update { it.copy(immichRange = 1) }; scope.launch { ImmichMemories.refresh(context) } },
-                        label = { Text("This week") }
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    FilterChip(
-                        selected = playing, onClick = { playing = !playing; AppState.touch() },
-                        label = { Text(if (playing) "\u23F8 Slideshow" else "\u25B6 Slideshow") }
-                    )
-                    Text(
-                        "${pager.currentPage + 1} / ${photos.size}", color = Color.White, fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
-                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White) }
                 }
-                LazyRow(
-                    state = strip,
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                LazyRow(state = strip, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                    .padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     itemsIndexed(photos, key = { _, p -> p.id }) { i, p ->
                         val firstOfGroup = i == 0 || photos[i - 1].year != p.year || photos[i - 1].forDate != p.forDate
-                        StripThumb(p, i == pager.currentPage, if (firstOfGroup) p.year.toString() else null) {
+                        StripThumb(p, i == page, if (firstOfGroup) p.year.toString() else null) {
                             scope.launch { pager.animateScrollToPage(i) }
                             AppState.touch()
                         }
@@ -334,23 +261,16 @@ private fun StripThumb(p: ImmichMemories.Photo, current: Boolean, label: String?
     val context = LocalContext.current
     val bmp by produceState<Bitmap?>(null, p.id) { value = ImmichMemories.image(context, p.id, false, 200) }
     val shape = RoundedCornerShape(10.dp)
-    Box(
-        Modifier.size(72.dp).clip(shape)
-            .border(if (current) 3.dp else 0.dp, if (current) MaterialTheme.colorScheme.primary else Color.Transparent, shape)
-            .background(Color(0xFF222222)).clickable { onClick() }
-    ) {
+    Box(Modifier.size(72.dp).clip(shape)
+        .border(if (current) 3.dp else 0.dp, if (current) MaterialTheme.colorScheme.primary else Color.Transparent, shape)
+        .background(Color(0xFF222222)).clickable(onClickLabel = "Open memory from ${p.year}", onClick = onClick)) {
         bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        if (label != null) {
-            Text(
-                label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.TopStart).background(Color(0x99000000), RoundedCornerShape(bottomEnd = 8.dp))
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
-            )
-        }
+        if (label != null) Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.TopStart).background(Color(0xB3000000), RoundedCornerShape(bottomEnd = 8.dp))
+                .padding(horizontal = 5.dp, vertical = 1.dp))
     }
 }
 
-/** One photo in the viewer. Pinch or double-tap to zoom; while zoomed, drag to look around. */
 @Composable
 private fun ZoomablePhoto(p: ImmichMemories.Photo, onTap: () -> Unit, onZoom: (Boolean) -> Unit) {
     val bmp = rememberPhoto(p.id, 2048)
@@ -358,69 +278,46 @@ private fun ZoomablePhoto(p: ImmichMemories.Photo, onTap: () -> Unit, onZoom: (B
     var offset by remember(p.id) { mutableStateOf(Offset.Zero) }
     val isZoomed = scale > 1.01f
     LaunchedEffect(isZoomed) { onZoom(isZoomed) }
-    Box(
-        Modifier.fillMaxSize()
-            .pointerInput(p.id) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = { pos ->
-                        if (scale > 1.01f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            val s = 2.5f
-                            val maxX = size.width * (s - 1f) / 2f
-                            val maxY = size.height * (s - 1f) / 2f
-                            val c = Offset(size.width / 2f, size.height / 2f)
-                            val o = (c - pos) * (s - 1f)
-                            scale = s
-                            offset = Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
-                        }
-                        AppState.touch()
-                    }
-                )
+    Box(Modifier.fillMaxSize().pointerInput(p.id) {
+        detectTapGestures(onTap = { onTap() }, onDoubleTap = { pos ->
+            if (scale > 1.01f) {
+                scale = 1f
+                offset = Offset.Zero
+            } else {
+                val s = 2.5f
+                val maxX = size.width * (s - 1f) / 2f
+                val maxY = size.height * (s - 1f) / 2f
+                val o = (Offset(size.width / 2f, size.height / 2f) - pos) * (s - 1f)
+                scale = s
+                offset = Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
             }
-            .pointerInput(p.id) {
-                // Two fingers zoom; one finger only pans while zoomed in (otherwise it swipes photos).
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val fingers = event.changes.count { it.pressed }
-                        if (fingers > 1 || scale > 1.01f) {
-                            val ns = (scale * event.calculateZoom()).coerceIn(1f, 5f)
-                            val pan = event.calculatePan()
-                            val maxX = size.width * (ns - 1f) / 2f
-                            val maxY = size.height * (ns - 1f) / 2f
-                            scale = ns
-                            offset = if (ns <= 1.01f) Offset.Zero
-                            else Offset((offset.x + pan.x).coerceIn(-maxX, maxX), (offset.y + pan.y).coerceIn(-maxY, maxY))
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        }
-                    } while (event.changes.any { it.pressed })
+            AppState.touch()
+        })
+    }.pointerInput(p.id) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            do {
+                val event = awaitPointerEvent()
+                if (event.changes.count { it.pressed } > 1 || scale > 1.01f) {
+                    val ns = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                    val pan = event.calculatePan()
+                    val maxX = size.width * (ns - 1f) / 2f
+                    val maxY = size.height * (ns - 1f) / 2f
+                    scale = ns
+                    offset = if (ns <= 1.01f) Offset.Zero else Offset((offset.x + pan.x).coerceIn(-maxX, maxX), (offset.y + pan.y).coerceIn(-maxY, maxY))
+                    event.changes.forEach { if (it.positionChanged()) it.consume() }
                 }
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        val b = bmp
-        if (b == null) {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
-        } else {
-            Image(
-                b.asImageBitmap(), null,
-                Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale; scaleY = scale
-                    translationX = offset.x; translationY = offset.y
-                },
-                contentScale = ContentScale.Fit
-            )
+            } while (event.changes.any { it.pressed })
         }
+    }, contentAlignment = Alignment.Center) {
+        val b = bmp
+        if (b == null) CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
+        else Image(b.asImageBitmap(), null, Modifier.fillMaxSize().graphicsLayer {
+            scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
+        }, contentScale = ContentScale.Fit)
     }
 }
 
-// ------------------------------------------------------------------ settings
-
-/** Settings → Photos. */
 @Composable
 fun ImmichSettings() {
     val context = LocalContext.current
@@ -433,82 +330,67 @@ fun ImmichSettings() {
     var key by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    val cs = MaterialTheme.colorScheme
-
-    SectionHeader(
-        "Photos from Immich",
-        "A card with the photos your Immich server features as memories (\u201COn this day\u201D), for today or the last 7 days. " +
-            "Only those photos can be opened; the rest of your library can't be seen from CamDeck."
-    )
+    val colors = MaterialTheme.colorScheme
+    SectionHeader("Photos from Immich", "Show featured memories for today or the last seven days. CamDeck does not browse the rest of your library.")
     SettingsCard {
-        OutlinedTextField(
-            url, { url = it; AppState.touch() }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            label = { Text("Immich server address") }, placeholder = { Text("192.168.1.5:2283") }
-        )
-        OutlinedTextField(
-            key, { key = it; AppState.touch() }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            label = { Text(if (hasKey) "API key (saved; leave empty to keep it)" else "API key") },
-            visualTransformation = PasswordVisualTransformation()
-        )
-        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = {
+        OutlinedTextField(url, { url = it; AppState.touch() }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            label = { Text("Immich server address") }, placeholder = { Text("192.168.1.5:2283") })
+        OutlinedTextField(key, { key = it; AppState.touch() }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            label = { Text(if (hasKey) "API key (saved; leave empty to keep it)" else "API key") }, visualTransformation = PasswordVisualTransformation())
+        FlowRowSimple(listOf<@Composable () -> Unit>(
+            { TextButton(onClick = {
                 busy = true
                 result = "Checking\u2026"
-                scope.launch {
-                    result = ImmichMemories.test(url, key)
-                    busy = false
-                }
-            }, enabled = !busy && url.isNotBlank()) { Text("Test") }
-            Button(onClick = {
-                ExtraPrefs.update { it.copy(immichUrl = ImmichMemories.cleanUrl(url)) }
+                scope.launch { try { result = ImmichMemories.test(url, key) } finally { busy = false } }
+            }, enabled = !busy && url.isNotBlank()) { Text("Test") } },
+            { Button(onClick = {
+                ExtraPrefs.update { old -> old.copy(immichUrl = ImmichMemories.cleanUrl(url)) }
                 if (key.isNotBlank()) ImmichMemories.saveKey(key)
                 key = ""
-                if (ExtraPrefs.current.immichPlacement == Placement.OFF) ExtraPrefs.update { it.copy(immichPlacement = Placement.SIDE) }
-                result = "Saved. The photo card is on; choose where it goes below."
+                result = if (x.homeGrid) "Saved. To show Photos, add it from Edit home screen." else "Saved. Choose a position for the photo card below."
                 scope.launch { ImmichMemories.refresh(context, force = true) }
-            }, enabled = url.isNotBlank() && (hasKey || key.isNotBlank())) { Text("Save") }
-            if (hasKey) {
-                TextButton(onClick = {
-                    ImmichMemories.forget()
-                    ImmichMemories.clearPictures(context)
-                    result = "Key removed and saved photos deleted."
-                }) { Text("Remove key") }
-            }
-        }
-        if (result.isNotBlank()) Text(result, color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
-        Hint(
-            "In Immich: Account settings \u2192 API keys \u2192 New API key. Tick only memory.read and asset.view, so the key " +
-                "can't do anything else even if it were copied. The key is kept encrypted on this tablet and is never " +
-                "included in backups or exports."
-        )
+            }, enabled = !busy && url.isNotBlank() && (hasKey || key.isNotBlank())) { Text("Save") } },
+            { if (hasKey) TextButton(onClick = {
+                ImmichMemories.forget()
+                ImmichMemories.clearPictures(context)
+                result = "Key removed and saved photos deleted."
+            }, enabled = !busy) { Text("Remove key") } }
+        ))
+        if (result.isNotBlank()) Text(result, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Hint("In Immich, open Account settings \u2192 API keys \u2192 New API key. Select only memory.read and asset.view. The key stays encrypted on this tablet and is not included in backups or exports.")
     }
+    SectionHeader("Slideshow")
     SettingsCard {
-        ChoiceRow("Photo card", Placement.entries.map { it to it.label }, x.immichPlacement) { v ->
-            ExtraPrefs.update { it.copy(immichPlacement = v) }
-        }
-        Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Memories from", color = cs.onSurface, fontSize = 15.sp, modifier = Modifier.weight(1f))
-            FilterChip(selected = x.immichRange == 0, onClick = { ExtraPrefs.update { it.copy(immichRange = 0) } }, label = { Text("Today") })
-            FilterChip(selected = x.immichRange == 1, onClick = { ExtraPrefs.update { it.copy(immichRange = 1) } }, label = { Text("The last 7 days") })
+        ChoiceRow("Memories from", listOf(0 to "Today", 1 to "The last 7 days"), x.immichRange) { range ->
+            ExtraPrefs.update { it.copy(immichRange = range) }
         }
         SliderRow("Next photo every", x.immichSlideSec, 4..60, 2, { "$it s" }) { v -> ExtraPrefs.update { it.copy(immichSlideSec = v) } }
-        SliderRow("Card height in the side panel", x.immichCardDp, 140..600, 20, { "$it dp" }) { v -> ExtraPrefs.update { it.copy(immichCardDp = v) } }
         Row(verticalAlignment = Alignment.CenterVertically) {
             val at = if (st.updatedAt > 0) java.text.SimpleDateFormat(if (Prefs.current.use24h) "HH:mm" else "h:mm a", Locale.US).format(java.util.Date(st.updatedAt)) else ""
-            Text(
-                when {
-                    st.loading -> "Loading\u2026"
-                    st.updatedAt == 0L -> "Not loaded yet."
-                    else -> "${st.photos.size} photos \u00B7 updated $at"
-                } + if (st.status.isNotBlank()) "\n" + st.status else "",
-                color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.weight(1f)
-            )
+            Text(when {
+                st.loading -> "Loading\u2026"
+                st.updatedAt == 0L -> "Not loaded yet."
+                else -> "${st.photos.size} photos \u00B7 updated $at"
+            } + if (st.status.isNotBlank()) "\n" + st.status else "", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             TextButton(onClick = { scope.launch { ImmichMemories.refresh(context, force = true) } }, enabled = !st.loading) { Text("Refresh now") }
         }
-        Hint(
-            "The list is downloaded once a day (and every 6 hours), and each photo is saved on the tablet after its first " +
-                "download, so the slideshow doesn't keep using the network. Tap the card for the big viewer: swipe, pinch or " +
-                "double-tap to zoom, and a slideshow button. Videos show as a still picture."
-        )
+        Hint("Photos are cached after the first download. Tap a memory to open the viewer, then swipe or pinch to zoom. Videos show as still pictures.")
+    }
+    SectionHeader("Home screen")
+    SettingsCard {
+        if (x.homeGrid) {
+            Hint("Use Edit home screen to add, move, remove or resize Photos. Your classic placement and height are kept for when you switch back.")
+        } else {
+            ChoiceRow("Photo card position", Placement.entries.map { it to it.label }, x.immichPlacement) { v ->
+                ExtraPrefs.update { it.copy(immichPlacement = v) }
+            }
+            if (x.immichPlacement == Placement.SIDE && Prefs.current.cardHeights["photos"] == null) {
+                SliderRow("Default side-panel height", x.immichCardDp, 140..600, 20, { "$it dp" }) { v ->
+                    ExtraPrefs.update { it.copy(immichCardDp = v) }
+                }
+            } else if (x.immichPlacement == Placement.SIDE) {
+                Hint("A custom height is set in Screen layout \u2192 Classic card sizes.")
+            }
+        }
     }
 }
