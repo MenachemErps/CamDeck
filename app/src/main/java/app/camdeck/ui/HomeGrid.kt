@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,13 +49,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -65,14 +67,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,9 +97,11 @@ import app.camdeck.info.DailyZmanim
 import app.camdeck.info.HebrewDate
 import app.camdeck.kiosk.CrashGuard
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // ------------------------------------------------------------------ which tiles
@@ -159,10 +166,14 @@ private class GridDrag {
 // ------------------------------------------------------------------ the home screen
 
 /**
- * The home screen: every card is a tile on a 12 × 8 grid. Tap ✎ (bottom corner) or press and
+ * The home screen: every card is a tile on a 24 × 16 grid. Tap ✎ (bottom corner) or press and
  * hold an empty spot to edit: drag a tile to move it, drag its corner to resize it, ✕ removes it,
  * + adds one. Tiles you drop on push the others down, like a phone's home screen.
  * Changes are saved only with Done (or automatically when the screen is left alone).
+ *
+ * Scrolling: the camera's column (camera, the clock above it, zmanim under it) stays put. The
+ * cards beside the camera scroll on their own, and every column slides back to the top after
+ * the screen has been left alone for a while.
  */
 @Composable
 fun HomeGrid(
@@ -189,6 +200,10 @@ fun HomeGrid(
     val draft = remember { mutableStateOf(saved) }
     val undo = remember { mutableStateListOf<List<HomeTile>>() }
     val drag = remember { GridDrag() }
+
+    val fixedScroll = rememberScrollState()
+    val leftScroll = rememberScrollState()
+    val rightScroll = rememberScrollState()
 
     fun startEditing() {
         draft.value = saved
@@ -223,6 +238,21 @@ fun HomeGrid(
         PinDialog(expected = settings.pin, onSuccess = { askPin = false; startEditing() }, onDismiss = { askPin = false })
     }
 
+    // Back to the top: when edit mode closes, and whenever the screen has been left alone.
+    LaunchedEffect(editing, settings.homeReturnSec) {
+        if (editing) return@LaunchedEffect
+        fixedScroll.scrollTo(0)
+        val limitMs = (if (settings.homeReturnSec > 0) settings.homeReturnSec else 90).coerceAtLeast(20) * 1000L
+        while (true) {
+            delay(3_000)
+            if (AppState.idleMs() > limitMs) {
+                for (st in listOf(fixedScroll, leftScroll, rightScroll)) {
+                    if (st.value > 0 && !st.isScrollInProgress) launch { st.animateScrollTo(0) }
+                }
+            }
+        }
+    }
+
     val tiles = if (editing) draft.value else saved
     val target = if (editing) drag.target() else null
     val shown = if (target != null) HomeLayout.place(tiles, target) else tiles
@@ -233,30 +263,129 @@ fun HomeGrid(
     }
 
     BoxWithConstraints(modifier.fillMaxSize().homeBackdrop()) {
-        val pad = 10.dp
-        val gap = 10.dp
+        val pad = 8.dp
+        val gap = 8.dp
         val colW = (maxWidth - pad * 2 - gap * (HomeLayout.COLS - 1)) / HomeLayout.COLS
         val rowH = (maxHeight - pad * 2 - gap * (HomeLayout.ROWS - 1)) / HomeLayout.ROWS
+        val screenH = maxHeight
         drag.stepX = with(density) { (colW + gap).toPx() }
         drag.stepY = with(density) { (rowH + gap).toPx() }
-        val rows = HomeLayout.rowsUsed(shown) + if (editing) 2 else 0
-        val canvasH = pad * 2 + rowH * rows + gap * (rows - 1)
 
         fun px(col: Int): Dp = pad + (colW + gap) * col
         fun py(row: Int): Dp = pad + (rowH + gap) * row
         fun pw(cols: Int): Dp = colW * cols + gap * (cols - 1)
         fun ph(rs: Int): Dp = rowH * rs + gap * (rs - 1)
+        fun canvasH(rows: Int): Dp = pad * 2 + rowH * rows + gap * (rows - 1)
 
-        // Same structure in and out of edit mode, so the cameras never restart when you edit.
-        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        // While editing everything is one scrolling sheet, so tiles can be dragged anywhere.
+        val regions = if (editing) null else HomeLayout.regions(shown)
+        val fixedTiles = regions?.fixed ?: shown
+        val fixedRows = if (editing) HomeLayout.rowsUsed(shown) + 4 else HomeLayout.rowsUsed(fixedTiles)
+        val fixedScrolls = regions == null || regions.fixedOverflows
+        val longPress = Modifier.pointerInput(editing, settings.pin) {
+            detectTapGestures(onLongPress = { if (!editing) requestEdit() })
+        }
+
+        @Composable
+        fun Tile(t: HomeTile, originX: Dp, originY: Dp) {
+            val dragging = drag.key == t.key
+            val ax by animateDpAsState(px(t.x) - originX, spring(stiffness = 500f), label = "x")
+            val ay by animateDpAsState(py(t.y) - originY, spring(stiffness = 500f), label = "y")
+            Box(
+                Modifier
+                    .zIndex(if (dragging) 2f else 0f)
+                    .offset(ax, ay)
+                    .size(pw(t.w), ph(t.h))
+            ) {
+                TileContent(
+                    t, activity, settings, cams, focusedId, onFocus,
+                    updateReady, setupIncomplete, onOpenSettings, pw(t.w), ph(t.h),
+                    Modifier.fillMaxSize()
+                )
+                if (editing) {
+                    EditOverlay(
+                        title = tileTitle(t.key, context),
+                        lifted = dragging,
+                        onMoveStart = {
+                            drag.start = draft.value.firstOrNull { it.key == t.key }
+                            drag.mode = DragMode.MOVE
+                            drag.dx = 0f
+                            drag.dy = 0f
+                            drag.key = t.key
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        },
+                        onResizeStart = {
+                            drag.start = draft.value.firstOrNull { it.key == t.key }
+                            drag.mode = DragMode.RESIZE
+                            drag.dx = 0f
+                            drag.dy = 0f
+                            drag.key = t.key
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        },
+                        onDrag = { d ->
+                            drag.dx += d.x
+                            drag.dy += d.y
+                            AppState.touch()
+                        },
+                        onDrop = {
+                            drag.target()?.let { commit(HomeLayout.place(draft.value, it)) }
+                            drag.reset()
+                        },
+                        onCancel = { drag.reset() },
+                        onRemove = { commit(draft.value.filter { it.key != t.key }) },
+                    )
+                }
+            }
+        }
+
+        /** The cards beside the camera, in columns [from] until [to], scrolling on their own. */
+        @Composable
+        fun SideColumn(list: List<HomeTile>, fixed: List<HomeTile>, from: Int, to: Int, state: ScrollState) {
+            if (list.isEmpty() || to <= from) return
+            // A fixed tile reaching over these columns above the cards (a wide clock) keeps its spot:
+            // the scrolling part starts under it.
+            val firstY = list.minOf { it.y }
+            val topRow = fixed.filter { it.x < to && from < it.right && it.bottom <= firstY }.maxOfOrNull { it.bottom } ?: 0
+            val originX = px(from) - pad
+            val originY = if (topRow == 0) 0.dp else py(topRow) - pad
+            val lastRow = list.maxOf { it.bottom }
+            val contentH = py(lastRow) - gap + pad - originY
+            Box(
+                Modifier
+                    .offset(originX, originY)
+                    .width(pw(to - from) + pad * 2)
+                    .height(screenH - originY)
+            ) {
+                Box(Modifier.fillMaxSize().verticalScroll(state)) {
+                    Box(Modifier.fillMaxWidth().height(contentH).then(longPress)) {
+                        list.forEach { t -> key(t.key) { Tile(t, originX, originY) } }
+                    }
+                }
+                // Soft fades show there is more above / below.
+                if (state.value > 0) {
+                    Box(
+                        Modifier.align(Alignment.TopCenter).fillMaxWidth().height(18.dp)
+                            .background(Brush.verticalGradient(listOf(Palette.Bg.copy(alpha = 0.8f), Color.Transparent)))
+                    )
+                }
+                if (state.value < state.maxValue) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(28.dp)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Palette.Bg.copy(alpha = 0.85f))))
+                    )
+                }
+            }
+        }
+
+        // The camera's column. Same place in and out of edit mode, so the cameras never restart
+        // when you edit. It only scrolls while editing (or if a tile in it hangs off the screen).
+        Box(Modifier.fillMaxSize().verticalScroll(fixedScroll, enabled = fixedScrolls)) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(canvasH)
-                    .then(if (editing) Modifier.gridDots(pad, colW, rowH, gap, rows) else Modifier)
-                    .pointerInput(editing, settings.pin) {
-                        detectTapGestures(onLongPress = { if (!editing) requestEdit() })
-                    }
+                    .height(maxOf(canvasH(fixedRows), if (fixedScrolls) 0.dp else screenH))
+                    .then(if (editing) Modifier.gridDots(pad, colW, rowH, gap, fixedRows) else Modifier)
+                    .then(longPress)
             ) {
                 // Where the dragged tile will land.
                 if (target != null) {
@@ -276,58 +405,7 @@ fun HomeGrid(
                     )
                 }
 
-                shown.forEach { t ->
-                    key(t.key) {
-                        val dragging = drag.key == t.key
-                        val ax by animateDpAsState(px(t.x), spring(stiffness = 500f), label = "x")
-                        val ay by animateDpAsState(py(t.y), spring(stiffness = 500f), label = "y")
-                        Box(
-                            Modifier
-                                .zIndex(if (dragging) 2f else 0f)
-                                .offset(ax, ay)
-                                .size(pw(t.w), ph(t.h))
-                        ) {
-                            TileContent(
-                                t, activity, settings, cams, focusedId, onFocus,
-                                updateReady, setupIncomplete, onOpenSettings, rowH,
-                                Modifier.fillMaxSize()
-                            )
-                            if (editing) {
-                                EditOverlay(
-                                    title = tileTitle(t.key, context),
-                                    lifted = dragging,
-                                    onMoveStart = {
-                                        drag.start = draft.value.firstOrNull { it.key == t.key }
-                                        drag.mode = DragMode.MOVE
-                                        drag.dx = 0f
-                                        drag.dy = 0f
-                                        drag.key = t.key
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    },
-                                    onResizeStart = {
-                                        drag.start = draft.value.firstOrNull { it.key == t.key }
-                                        drag.mode = DragMode.RESIZE
-                                        drag.dx = 0f
-                                        drag.dy = 0f
-                                        drag.key = t.key
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    },
-                                    onDrag = { d ->
-                                        drag.dx += d.x
-                                        drag.dy += d.y
-                                        AppState.touch()
-                                    },
-                                    onDrop = {
-                                        drag.target()?.let { commit(HomeLayout.place(draft.value, it)) }
-                                        drag.reset()
-                                    },
-                                    onCancel = { drag.reset() },
-                                    onRemove = { commit(draft.value.filter { it.key != t.key }) },
-                                )
-                            }
-                        }
-                    }
-                }
+                fixedTiles.forEach { t -> key(t.key) { Tile(t, 0.dp, 0.dp) } }
 
                 // The tile under the finger, following it smoothly while the real one snaps.
                 val st = drag.start
@@ -356,6 +434,12 @@ fun HomeGrid(
                     }
                 }
             }
+        }
+
+        // The cards beside the camera.
+        if (regions != null) {
+            SideColumn(regions.left, regions.fixed, 0, regions.endLeft, leftScroll)
+            SideColumn(regions.right, regions.fixed, regions.startRight, HomeLayout.COLS, rightScroll)
         }
 
         // No clock tile: keep a way into Settings.
@@ -436,10 +520,10 @@ private fun Modifier.gridDots(pad: Dp, colW: Dp, rowH: Dp, gap: Dp, rows: Int): 
     val p = pad.toPx()
     val sx = (colW + gap).toPx()
     val sy = (rowH + gap).toPx()
-    val c = Palette.TextDim.copy(alpha = 0.35f)
+    val c = Palette.TextDim.copy(alpha = 0.3f)
     for (r in 0..rows) {
         for (col in 0..HomeLayout.COLS) {
-            drawCircle(c, radius = 2.dp.toPx(), center = Offset(p + col * sx - gap.toPx() / 2, p + r * sy - gap.toPx() / 2))
+            drawCircle(c, radius = 1.6.dp.toPx(), center = Offset(p + col * sx - gap.toPx() / 2, p + r * sy - gap.toPx() / 2))
         }
     }
 }
@@ -457,7 +541,8 @@ private fun TileContent(
     updateReady: Boolean,
     setupIncomplete: Boolean,
     onOpenSettings: () -> Unit,
-    rowH: Dp,
+    tileW: Dp,
+    tileH: Dp,
     modifier: Modifier,
 ) {
     when (t.key) {
@@ -465,10 +550,12 @@ private fun TileContent(
             CameraArea(cams, focusedId, onFocus, settings, t.w >= t.h, onOpenSettings, Modifier.fillMaxSize())
             ZmanimUnderFeed(settings, Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 8.dp), overlay = true)
         }
-        "clock" -> if (rowH * t.h >= 150.dp) {
+        // A tall, not-too-wide tile gets the big clock; otherwise the clock bar (with the event,
+        // vort and update chips) is scaled up to fill the tile instead of floating in the middle.
+        "clock" -> if (tileH >= 150.dp && tileW < tileH * 2.6f) {
             BigClockTile(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         } else {
-            Box(modifier, contentAlignment = Alignment.Center) {
+            ScaleToFit(modifier) {
                 ClockBar(settings, updateReady, setupIncomplete, onOpenSettings)
             }
         }
@@ -488,6 +575,34 @@ private fun TileContent(
                 NoteTile("Widget paused", "Safe mode: Android widgets are off.", modifier)
             } else {
                 PanelItemView(activity, settings, item, compact = true, modifier = modifier)
+            }
+        }
+    }
+}
+
+/**
+ * Lays [content] out at its natural height, then scales it (both ways, so nothing stretches) to
+ * fill the tile's height, between 0.6× and [maxScale]×. The width it is given shrinks by the same
+ * factor, so after scaling it fills the tile's width exactly.
+ */
+@Composable
+private fun ScaleToFit(modifier: Modifier, maxScale: Float = 2.4f, content: @Composable () -> Unit) {
+    var natural by remember { mutableIntStateOf(0) }
+    Layout(content, modifier) { measurables, c ->
+        val w = c.maxWidth
+        val s = if (natural <= 0 || !c.hasBoundedHeight) 1f else (c.maxHeight.toFloat() / natural).coerceIn(0.6f, maxScale)
+        val p = measurables.firstOrNull()?.measure(Constraints(maxWidth = (w / s).toInt().coerceAtLeast(1)))
+        if (p != null && abs(p.height - natural) > 2) natural = p.height
+        val h = if (c.hasBoundedHeight) c.maxHeight else ((p?.height ?: 0) * s).toInt()
+        layout(w, h) {
+            if (p != null) {
+                val px = ((w - p.width * s) / 2f).toInt().coerceAtLeast(0)
+                val py = ((h - p.height * s) / 2f).toInt().coerceAtLeast(0)
+                p.placeWithLayer(px, py) {
+                    scaleX = s
+                    scaleY = s
+                    transformOrigin = TransformOrigin(0f, 0f)
+                }
             }
         }
     }
@@ -624,9 +739,9 @@ private fun EditOverlay(
             }
     ) {
         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("\u2725", color = Color.White, fontSize = 26.sp)
+            Text("\u2725", color = Color.White, fontSize = 22.sp)
             Text(
-                title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 260.dp).padding(horizontal = 8.dp)
             )
         }
@@ -634,20 +749,20 @@ private fun EditOverlay(
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .size(36.dp)
+                .padding(6.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .background(Palette.Bad)
                 .clickable { onRemove() },
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Filled.Close, contentDescription = "Remove $title", tint = Color.White, modifier = Modifier.size(20.dp))
+            Icon(Icons.Filled.Close, contentDescription = "Remove $title", tint = Color.White, modifier = Modifier.size(18.dp))
         }
         // Resize corner: a big touch target with a drawn grip.
         Box(
             Modifier
                 .align(Alignment.BottomEnd)
-                .size(52.dp)
+                .size(48.dp)
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { onResizeStart() },
@@ -660,7 +775,7 @@ private fun EditOverlay(
                 },
             contentAlignment = Alignment.Center
         ) {
-            Box(Modifier.size(34.dp).clip(CircleShape).background(Palette.Accent), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(32.dp).clip(CircleShape).background(Palette.Accent), contentAlignment = Alignment.Center) {
                 val ink = Palette.OnAccent
                 Canvas(Modifier.size(16.dp)) {
                     val w = size.width
