@@ -1,7 +1,8 @@
 # CD ripper: status and design
 
-Status on the branch `redesign/cd-ripper-core`: the engine is in (`app/src/main/java/app/camdeck/rip/`), the app around it is
-not built yet. Nothing here is reachable from the UI, and none of it has been run on a tablet or with a real disc.
+Status on the branch `redesign/cd-ripper-core`: the engine, the album identification and the network writer are in
+(`app/src/main/java/app/camdeck/rip/`). The service that runs a rip in the background and the screens are not built yet.
+Nothing here is reachable from the UI, and none of it has been run on a tablet or with a real disc.
 
 ## What is in
 | File | What it does | Origin |
@@ -11,34 +12,45 @@ not built yet. Nothing here is reachable from the UI, and none of it has been ru
 | `Flac.kt` | Pure Kotlin FLAC encoder, tags, embedded cover, retag | Adapted from UCRT, GPL-3.0 |
 | `DiscId.kt` | MusicBrainz disc ID from the table of contents | New |
 | `Meta.kt` | `AlbumMeta`, where names came from, file and folder naming | New |
-| tests | `DiscIdTest`, `NamesTest`, `FlacTest` | New |
+| `MusicBrainz.kt`, `RipHttp.kt` | MusicBrainz and Cover Art Archive lookups: one request a second, a User-Agent, waits for the camera video to settle, https only | New |
+| `AiVision.kt` | Reads a photo of a CD case (or guesses from a folder name) with the AI key already set up, main key then backups, same rest rules as the invitation scanner | New |
+| `Identify.kt` | Finds the album: disc ID first (no AI), then photo + AI + MusicBrainz by name, then what the AI read | New |
+| `PhotoPrep.kt` | Turns the case photo upright and shrinks it for the AI | New |
+| `RipPrefs.kt`, `RipNas.kt` | The write-enabled rip destination with its own login (password encrypted with the Android Keystore), and a writer that saves each file as `.part`, checks its size and then renames it | New |
+| tests | `DiscIdTest`, `NamesTest`, `FlacTest`, `MusicBrainzTest`, `IdentifyTest`, `AiVisionTest`, `RipNasPathTest` | New |
 | `scripts/discid_check.py` | Reference disc-ID calculation behind the expected test values | New |
 
-## Licence: do this before merging
-The three adapted files are GPL-3.0 and say so in their headers. CamDeck is still Apache-2.0, which is not compatible with
-shipping them. Before this branch is merged:
-1. Replace `LICENSE` with the unmodified GPL-3.0 text.
-2. Update `NOTICE.md` (the project is GPL-3.0; keep the library table; add the UCRT credit).
-3. Update the licence line in `README.md` and the mention in `AGENTS.md`.
-Commit the new `LICENSE` from a computer with git, not through the AI connector: the GPL text contains web addresses and the
-connector replaces those with a placeholder. The libraries CamDeck uses (Apache-2.0, LGPL-2.1-or-later) can be used in a GPL-3.0 app.
+## How a disc is identified
+1. The table of contents gives a disc ID; MusicBrainz is asked about it. An exact match needs no AI and no question.
+2. Otherwise the photo goes to the AI key already set up (main key, then backups), which reads artist, album, year and any printed
+   track list. MusicBrainz is then searched by that name; a hit is only used when it scores 60 or more and has exactly as many
+   tracks as the disc. The real track list and the front cover come from there.
+3. The AI cannot fetch pictures, so the front cover always comes from the Cover Art Archive; the user's own photo is the fallback.
+4. Anything that did not come from an exact disc-ID match asks the user to confirm the names before anything is saved.
+5. If nothing is found, tracks are named "Track 01" and so on and the user types the names.
+
+## Where files go
+`Artist/Album (Year)/NN - Title.flac` and `cover.jpg` on the rip destination (Settings, not built yet): a separate share with its
+own write login. The music-library shares stay read-only. Each file is written as `name.part`, checked against the size sent, and
+renamed only then; writes are paced like other background transfers so the camera stream stays smooth.
+
+## Licence
+The three adapted files are GPL-3.0 and say so in their headers. CamDeck was switched to GPL-3.0 on 2026-12-09 (`LICENSE`,
+`NOTICE.md`). Do not commit `LICENSE` through the AI connector: the GPL text contains web addresses and the connector replaces
+them with a placeholder. If `LICENSE` ever shows the wrong text, restore it from a computer with git.
 
 ## Not built yet
-- Rip service: a foreground service so ripping continues while the dashboard shows or the screen is off.
-- Photo step: before the disc goes in, ask for a photo of the CD or case (optional).
-- Identification: MusicBrainz by disc ID first (no AI when it matches); otherwise the photo goes to the AI key already set up
-  in Settings (main key, then backups) to read artist, album, year and any printed track list; then MusicBrainz by name for
-  the real track list; otherwise "Track 01" and so on. Names from an AI guess ask for confirmation before upload.
-- Cover art: the AI cannot fetch pictures, so its answer is used to look up the front cover in the Cover Art Archive;
-  the user's own photo of the cover is the fallback.
-- NAS output: a separate write-enabled share (its own login) with `Artist/Album (Year)/NN - Title.flac` and `cover.jpg`.
-  The existing music shares stay read-only. Uploads are paced like other background transfers so the camera stream stays smooth;
-  the temporary copy is deleted only after the upload is confirmed.
-- USB flash drives with music files: pick the drive, group by folder, name from tags or from the photo and AI, copy to the same layout.
+- Rip service: a foreground service so ripping continues while the dashboard shows or the screen is off, with a notification,
+  retries, and temporary files deleted only after the upload is confirmed.
+- Rip screen and settings: take a photo first (optional), insert the disc, see the names, confirm, watch progress; the rip
+  destination and its Test button.
+- USB flash drives with music files: pick the drive, group by folder, name from tags or from the AI, copy to the same layout.
 - Hardware notes: a SATA drive on a SATA-to-USB adapter needs an adapter that is not UAS-only (the driver says so if it is) and
   enough power; a powered hub that passes charging through is likely needed.
 
 ## Unverified
-- The Kotlin has never been compiled by the author of this change before this branch's first CI run.
+- None of the Kotlin has been run on a device. The build only proves it compiles and that the unit tests pass.
 - The disc-ID value for the documented 6-track example is not independently confirmed (see `scripts/discid_check.py`).
-- No drive, disc or Android device was used.
+- The request and answer shapes of MusicBrainz and the AI services follow their documentation and the app's existing AI code;
+  they were not run against the live services from here.
+- No drive, disc or Android device was used. The only drive the UCRT project says it tested is a Pioneer BDR-XS07JL.
