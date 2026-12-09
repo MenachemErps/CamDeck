@@ -1,20 +1,17 @@
 package app.camdeck.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.data.AppSettings
@@ -26,87 +23,73 @@ import kotlin.math.roundToInt
 internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit, modifier: Modifier) {
     val weather by WeatherRepository.state.collectAsState()
     val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.extraLarge
     val x = ExtraPrefs.current
     val weatherOnGrid = remember(s, x.homeTiles, x.cardOrder, x.musicPlacement, x.immichPlacement) { homeTiles(s, x).any { it.key == "weather" } }
-    BoxWithConstraints(modifier.clip(shape).background(Brush.linearGradient(listOf(colors.surfaceContainerHigh, colors.surfaceContainer)))
-        .border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), shape)) {
-        val k = minOf(maxHeight / 100.dp, maxWidth / 820.dp).coerceIn(0.65f, 1.3f)
-        fun f(v: Float, line: ClockText? = null): TextUnit = (v * k * (line?.scale(x.textSizes) ?: 1f)).sp
-        fun d(v: Float): Dp = (v * k).dp
-        val narrow = maxWidth < 560.dp
-        val clock = rememberGridClockContent(s, if (narrow) "EEE, MMM d" else "EEEE, MMM d")
-        val eventLines = if (maxHeight / k < 70.dp || ClockText.EVENTS.scale(x.textSizes) > 1f) 2 else 3
-        val zmanimMax = maxWidth * (if (narrow) 0.30f else 0.40f)
-        val timeMax = maxWidth * (if (narrow) 0.34f else 0.36f)
-        val events = clock.events
-        val eventsBeside = events.isNotEmpty() && (!s.showHebrewDate || (!clock.hasZmanim && !narrow))
-
-        @Composable
-        fun Bar() {
-            Box(Modifier.padding(horizontal = d(if (narrow) 6f else 12f)).width(1.dp).fillMaxHeight(0.5f).background(colors.outlineVariant))
+    Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainer,
+        contentColor = colors.onSurface) {
+        BoxWithConstraints {
+            val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val narrow = maxWidth < 380.dp * font
+            val short = maxHeight < 86.dp * font
+            val clock = rememberGridClockContent(s, if (narrow) "EEE, MMM d" else "EEEE, MMM d")
+            fun size(sp: Int, line: ClockText) = (sp * line.scale(x.textSizes)).sp
+            val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
+                else Modifier.fillMaxWidth()
+            Column(body.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GearButton(setupIncomplete, onOpenSettings)
+                    Surface(Modifier.weight(if (s.showHebrewDate && !narrow) 0.9f else 1f),
+                        shape = MaterialTheme.shapes.large, color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(clock.time, fontSize = size(if (short || narrow) 25 else 34, ClockText.TIME),
+                                    fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"),
+                                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                if (clock.ampm.isNotEmpty()) Text(clock.ampm, fontSize = size(12, ClockText.TIME), maxLines = 1)
+                            }
+                            Text(clock.date, fontSize = size(13, ClockText.DATE), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (s.showHebrewDate && !narrow) ClockHebrewBlock(s, clock, Modifier.weight(1.45f))
+                    if (!weatherOnGrid && !narrow && !s.showHebrewDate) weather?.let { w ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            WeatherGlyph(w.code, w.isDay, Modifier.size(20.dp), colors.primary)
+                            Text("${w.temp.roundToInt()}\u00B0", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        }
+                    }
+                    if (updateReady) Surface(onClick = onOpenSettings, shape = CircleShape,
+                        color = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer) {
+                        Text("Update", style = MaterialTheme.typography.labelSmall, maxLines = 1, modifier = Modifier.padding(6.dp))
+                    }
+                }
+                if (s.showHebrewDate && narrow) ClockHebrewBlock(s, clock, Modifier.fillMaxWidth())
+                clock.events.firstOrNull()?.let { (day, ev) ->
+                    val more = if (clock.events.size > 1) "  +${clock.events.size - 1}" else ""
+                    Surface(shape = MaterialTheme.shapes.small, color = colors.errorContainer, contentColor = colors.onErrorContainer) {
+                        Text(gridClockEventLine(day, ev, s.use24h, clock.today) + more, fontSize = size(13, ClockText.EVENTS),
+                            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                    }
+                }
+                if (clock.hasZmanim) ClockLineTextSize(ClockText.ZMANIM) { ZmanimClockItems(s, Modifier.fillMaxWidth()) }
+            }
         }
+    }
+}
 
-        Row(Modifier.fillMaxSize().padding(start = d(4f), end = d(8f)), verticalAlignment = Alignment.CenterVertically) {
-            GearButton(setupIncomplete, onOpenSettings)
-            Column(Modifier.widthIn(max = timeMax).padding(start = 2.dp)) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(clock.time, color = colors.onSurface, fontSize = f(38f, ClockText.TIME), lineHeight = f(40f, ClockText.TIME),
-                        fontWeight = FontWeight.Light, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (clock.ampm.isNotEmpty()) Text(clock.ampm, color = colors.onSurfaceVariant, fontSize = f(14f, ClockText.TIME), maxLines = 1,
-                        modifier = Modifier.padding(start = d(4f), bottom = d(5f)))
-                }
-                Text(clock.date, color = colors.onSurfaceVariant, fontSize = f(15f, ClockText.DATE), lineHeight = f(18f, ClockText.DATE), maxLines = 1, overflow = TextOverflow.Ellipsis)
+@Composable
+private fun ClockHebrewBlock(s: AppSettings, clock: GridClockContent, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val sizes = ExtraPrefs.current.textSizes
+    Surface(modifier, shape = MaterialTheme.shapes.large, color = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer) {
+        Row(Modifier.padding(start = 10.dp, end = 3.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(clock.hebrew, fontSize = (18f * ClockText.HEBREW.scale(sizes)).sp, fontWeight = FontWeight.SemiBold,
+                    style = Bidi.style(clock.hebrew), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (s.clockShowParsha && clock.extras.isNotEmpty()) Text(Bidi.join(clock.extras, "  \u00B7  ", rtl = s.hebrewDateHebrew),
+                    fontSize = (13f * ClockText.PARSHA.scale(sizes)).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            if (s.showHebrewDate) {
-                Bar()
-                Column(Modifier.weight(if (eventsBeside) 1.45f else 1f), horizontalAlignment = Alignment.End) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        GridClockTorahAction(clock)
-                        Text(clock.hebrew, color = colors.primary, fontSize = f(if (clock.hasZmanim) 20f else 23f, ClockText.HEBREW), lineHeight = f(25f, ClockText.HEBREW),
-                            fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = Bidi.style(clock.hebrew), modifier = Modifier.weight(1f).padding(start = d(5f)))
-                    }
-                    if (s.clockShowParsha && clock.extras.isNotEmpty()) {
-                        Text(Bidi.join(clock.extras, "  \u00B7  ", rtl = s.hebrewDateHebrew), color = colors.onSurfaceVariant, fontSize = f(15f, ClockText.PARSHA),
-                            lineHeight = f(18f, ClockText.PARSHA), textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
-                    }
-                    if (!eventsBeside && events.isNotEmpty()) {
-                        val (day, ev) = events.first()
-                        val more = if (events.size > 1) "  +${events.size - 1}" else ""
-                        Text(gridClockEventLine(day, ev, s.use24h, clock.today) + more, color = colors.error, fontSize = f(14f, ClockText.EVENTS), lineHeight = f(17f, ClockText.EVENTS),
-                            textAlign = TextAlign.End, fontWeight = if (day == clock.today) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            }
-            if (eventsBeside) {
-                Bar()
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    val shown = events.take(eventLines)
-                    shown.forEachIndexed { i, (day, ev) ->
-                        val more = if (i == shown.lastIndex && events.size > eventLines) "  +${events.size - eventLines}" else ""
-                        Text(gridClockEventLine(day, ev, s.use24h, clock.today) + more, color = colors.error,
-                            fontSize = f(if (shown.size == 1) 17f else 14f, ClockText.EVENTS), lineHeight = f(if (shown.size == 1) 21f else 18f, ClockText.EVENTS),
-                            fontWeight = if (day == clock.today) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            if (clock.hasZmanim) {
-                Bar()
-                ClockLineTextSize(ClockText.ZMANIM) { ZmanimClockItems(s, Modifier.widthIn(max = zmanimMax).width(IntrinsicSize.Max)) }
-            } else if (!s.showHebrewDate && events.isEmpty()) Spacer(Modifier.weight(1f))
-            val w = weather
-            if (!weatherOnGrid && w != null && !narrow) {
-                Row(Modifier.padding(start = d(8f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    WeatherGlyph(w.code, w.isDay, Modifier.size(d(20f)), colors.onSurface)
-                    Text("${w.temp.roundToInt()}\u00B0", color = colors.onSurface, fontSize = f(20f), maxLines = 1)
-                }
-            }
-            if (updateReady) Surface(onClick = onOpenSettings, shape = RoundedCornerShape(50), color = colors.tertiaryContainer,
-                contentColor = colors.onTertiaryContainer, modifier = Modifier.padding(start = d(6f))) {
-                Text("Update", fontSize = f(12f), fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = d(8f), vertical = d(4f)))
-            }
+            GridClockTorahAction(clock)
         }
     }
 }

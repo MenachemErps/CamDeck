@@ -32,7 +32,6 @@ fun AppRoot(activity: MainActivity) {
     val settings by Prefs.settings.collectAsState()
     var screen by rememberSaveable { mutableStateOf("dash") }
     var askPin by remember { mutableStateOf(false) }
-
     Box(Modifier.fillMaxSize().background(Palette.Bg).trackTouches()) {
         when (screen) {
             "settings" -> {
@@ -47,12 +46,11 @@ fun AppRoot(activity: MainActivity) {
         }
         if (askPin) {
             ReturnWhenIdle(60) { askPin = false }
-            PinDialog(expected = settings.pin, onSuccess = { askPin = false; screen = "settings" }, onDismiss = { askPin = false })
+            PinDialog(settings.pin, onSuccess = { askPin = false; screen = "settings" }, onDismiss = { askPin = false })
         }
     }
 }
 
-/** Big touch-friendly keypad. Locks out for 30 s after 5 wrong tries. */
 @Composable
 fun PinDialog(expected: String, onSuccess: () -> Unit, onDismiss: () -> Unit) {
     var entered by remember { mutableStateOf("") }
@@ -60,7 +58,6 @@ fun PinDialog(expected: String, onSuccess: () -> Unit, onDismiss: () -> Unit) {
     var lockedUntil by remember { mutableLongStateOf(0L) }
     var message by remember { mutableStateOf("Enter PIN") }
     val colors = MaterialTheme.colorScheme
-
     LaunchedEffect(lockedUntil) {
         while (SystemClock.elapsedRealtime() < lockedUntil) {
             message = "Too many tries. Wait ${((lockedUntil - SystemClock.elapsedRealtime()) / 1000) + 1}s"
@@ -68,10 +65,8 @@ fun PinDialog(expected: String, onSuccess: () -> Unit, onDismiss: () -> Unit) {
         }
         if (lockedUntil != 0L) message = "Enter PIN"
     }
-
     fun press(d: String) {
-        if (SystemClock.elapsedRealtime() < lockedUntil) return
-        if (entered.length >= 12) return
+        if (SystemClock.elapsedRealtime() < lockedUntil || entered.length >= 12) return
         entered += d
         if (entered.length >= expected.length) {
             if (entered == expected) onSuccess() else {
@@ -85,7 +80,6 @@ fun PinDialog(expected: String, onSuccess: () -> Unit, onDismiss: () -> Unit) {
             }
         }
     }
-
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainerHigh, contentColor = colors.onSurface,
             modifier = Modifier.padding(12.dp).widthIn(max = 340.dp).fillMaxWidth().trackTouches()) {
@@ -99,25 +93,29 @@ fun PinDialog(expected: String, onSuccess: () -> Unit, onDismiss: () -> Unit) {
                         Box(Modifier.size(10.dp).background(if (i < entered.length) colors.primary else colors.outline, CircleShape))
                     }
                 }
-                val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("\u2715", "0", "\u232B"))
-                rows.forEach { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { key ->
-                            val digit = key[0].isDigit()
-                            Surface(onClick = {
-                                when (key) {
-                                    "\u2715" -> onDismiss()
-                                    "\u232B" -> entered = entered.dropLast(1)
-                                    else -> press(key)
-                                }
-                            }, shape = MaterialTheme.shapes.large,
-                                color = if (digit) colors.secondaryContainer else colors.surfaceContainerHighest,
-                                contentColor = if (digit) colors.onSecondaryContainer else colors.onSurface,
-                                modifier = Modifier.weight(1f).heightIn(min = 54.dp).semantics {
-                                    if (!digit) contentDescription = if (key == "\u2715") "Close PIN keypad" else "Delete last digit"
-                                }) {
-                                Box(Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
-                                    Text(key, style = MaterialTheme.typography.headlineSmall, maxLines = 1)
+                BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    val diameter = ((maxWidth - 20.dp) / 3).coerceIn(48.dp, 72.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf("123", "456", "789", "\u27150\u232B").forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                row.forEach { key ->
+                                    val digit = key.isDigit()
+                                    Surface(onClick = {
+                                        when (key) {
+                                            '\u2715' -> onDismiss()
+                                            '\u232B' -> entered = entered.dropLast(1)
+                                            else -> press(key.toString())
+                                        }
+                                    }, shape = CircleShape,
+                                        color = if (digit) colors.primaryContainer else colors.tertiaryContainer,
+                                        contentColor = if (digit) colors.onPrimaryContainer else colors.onTertiaryContainer,
+                                        modifier = Modifier.size(diameter).semantics {
+                                            if (!digit) contentDescription = if (key == '\u2715') "Close PIN keypad" else "Delete last digit"
+                                        }) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(key.toString(), style = MaterialTheme.typography.headlineSmall, maxLines = 1)
+                                        }
+                                    }
                                 }
                             }
                         }
