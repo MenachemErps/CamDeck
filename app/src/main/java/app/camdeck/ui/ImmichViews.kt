@@ -51,6 +51,7 @@ import app.camdeck.AppState
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Placement
 import app.camdeck.data.Prefs
+import app.camdeck.info.HebrewDate
 import app.camdeck.info.ImmichMemories
 import app.camdeck.util.NetworkMonitor
 import kotlinx.coroutines.delay
@@ -71,6 +72,11 @@ private fun takenText(p: ImmichMemories.Photo): String {
 }
 
 private fun headline(p: ImmichMemories.Photo): String {
+    // Hebrew-date mode: the Hebrew date it was taken on, then how many Hebrew years ago.
+    if (p.hy > 0) {
+        val label = HebrewDate.label(p.hd, p.hm, p.hy, Prefs.current.hebrewDateHebrew)
+        return Bidi.ltrLine(label + " \u00B7 " + yearsText(p))
+    }
     val today = LocalDate.now()
     val day = when (p.forDate) {
         today -> ""
@@ -98,7 +104,7 @@ fun ImmichCard(modifier: Modifier) {
     val keyTick by ImmichMemories.keyTick.collectAsState()
     val online by NetworkMonitor.online.collectAsState()
     val configured = remember(keyTick, x.immichUrl) { ImmichMemories.configured() }
-    LaunchedEffect(x.immichUrl, x.immichRange, keyTick, online) {
+    LaunchedEffect(x.immichUrl, x.immichRange, x.immichMode, keyTick, online) {
         while (true) {
             ImmichMemories.refresh(context)
             delay(30 * 60_000L)
@@ -126,8 +132,13 @@ fun ImmichCard(modifier: Modifier) {
         when {
             !configured -> CardNote("Photos from Immich", "Finish setting it up in Settings \u2192 Photos.")
             photos.isEmpty() -> CardNote(
-                if (st.loading) "Loading memories\u2026" else if (x.immichRange == 1) "No memories this week" else "No memories today",
-                st.status.ifBlank { "Immich has no featured memories for this period." }
+                if (st.loading) "Loading photos\u2026"
+                else if (x.immichMode == 1) "No photos for this Hebrew date"
+                else if (x.immichRange == 1) "No memories this week" else "No memories today",
+                st.status.ifBlank {
+                    if (x.immichMode == 1) "Nothing in Immich was taken on this Hebrew date in earlier years."
+                    else "Immich has no featured memories for this period."
+                }
             )
             else -> {
                 val p = photos[index.coerceIn(0, photos.lastIndex)]
@@ -220,6 +231,16 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
             val cur = photos[page]
             if (chrome) {
                 val colors = MaterialTheme.colorScheme
+                // Today / This week only mean something for Immich's own memories.
+                val todayChip: @Composable () -> Unit = {
+                    FilterChip(selected = x.immichRange == 0, onClick = { ExtraPrefs.update { it.copy(immichRange = 0) }; scope.launch { ImmichMemories.refresh(context) } }, label = { Text("Today") })
+                }
+                val weekChip: @Composable () -> Unit = {
+                    FilterChip(selected = x.immichRange == 1, onClick = { ExtraPrefs.update { it.copy(immichRange = 1) }; scope.launch { ImmichMemories.refresh(context) } }, label = { Text("This week") })
+                }
+                val playChip: @Composable () -> Unit = {
+                    FilterChip(selected = playing, enabled = photos.size > 1, onClick = { playing = !playing; AppState.touch() }, label = { Text(if (playing) "Pause slideshow" else "Play slideshow") })
+                }
                 Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 880.dp).fillMaxWidth(),
                     shape = MaterialTheme.shapes.large, color = colors.surfaceContainerHigh, contentColor = colors.onSurface) {
                     Column(Modifier.padding(start = 14.dp, end = 6.dp, bottom = 4.dp)) {
@@ -233,11 +254,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
                             Text("${page + 1} / ${photos.size}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 8.dp))
                             IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close photos") }
                         }
-                        FlowRowSimple(listOf<@Composable () -> Unit>(
-                            { FilterChip(selected = x.immichRange == 0, onClick = { ExtraPrefs.update { it.copy(immichRange = 0) }; scope.launch { ImmichMemories.refresh(context) } }, label = { Text("Today") }) },
-                            { FilterChip(selected = x.immichRange == 1, onClick = { ExtraPrefs.update { it.copy(immichRange = 1) }; scope.launch { ImmichMemories.refresh(context) } }, label = { Text("This week") }) },
-                            { FilterChip(selected = playing, enabled = photos.size > 1, onClick = { playing = !playing; AppState.touch() }, label = { Text(if (playing) "Pause slideshow" else "Play slideshow") }) }
-                        ))
+                        FlowRowSimple(if (x.immichMode == 0) listOf(todayChip, weekChip, playChip) else listOf(playChip))
                     }
                 }
                 LazyRow(state = strip, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -331,7 +348,7 @@ fun ImmichSettings() {
     var result by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    SectionHeader("Photos from Immich", "Show featured memories for today or the last seven days. CamDeck does not browse the rest of your library.")
+    SectionHeader("Photos from Immich", "Show Immich's featured memories, or pictures from the same Hebrew date in earlier years. CamDeck does not browse the rest of your library.")
     SettingsCard {
         OutlinedTextField(url, { url = it; AppState.touch() }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             label = { Text("Immich server address") }, placeholder = { Text("192.168.1.5:2283") })
@@ -357,13 +374,32 @@ fun ImmichSettings() {
             }, enabled = !busy) { Text("Remove key") } }
         ))
         if (result.isNotBlank()) Text(result, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        Hint("In Immich, open Account settings \u2192 API keys \u2192 New API key. Select only memory.read and asset.view. The key stays encrypted on this tablet and is not included in backups or exports.")
+        Hint("In Immich, open Account settings \u2192 API keys \u2192 New API key. Select memory.read and asset.view. For Hebrew-date photos also select asset.read. The key stays encrypted on this tablet and is not included in backups or exports.")
+    }
+    SectionHeader("Which photos")
+    SettingsCard {
+        ChoiceRow("Show", listOf(0 to "Immich's memories (same English date)", 1 to "Same Hebrew date in earlier years"), x.immichMode) { v ->
+            ExtraPrefs.update { it.copy(immichMode = v) }
+            scope.launch { ImmichMemories.refresh(context, force = true) }
+        }
+        if (x.immichMode == 1) {
+            SliderRow("Look back", x.immichHebYears, 3..40, 1, { "$it years" }) { v ->
+                ExtraPrefs.update { it.copy(immichHebYears = v) }
+                scope.launch { ImmichMemories.refresh(context) }
+            }
+            SliderRow("Most pictures from one year", x.immichHebPerYear, 1..20, 1, { "$it" }) { v ->
+                ExtraPrefs.update { it.copy(immichHebPerYear = v) }
+                scope.launch { ImmichMemories.refresh(context) }
+            }
+            Hint("CamDeck works out the English date of today's Hebrew date in each earlier year, then asks Immich for the pictures taken that day. A Hebrew day runs from the evening before, following Clock \u2192 Moves to the next day. It asks once a day, one small question per year, with a short pause between them, and skips years before your oldest picture. If one year has more pictures than the limit above, they are spread evenly across the day. A date that doesn't exist in some year (30 Cheshvan, 30 Kislev) is skipped for that year.")
+        } else {
+            ChoiceRow("Memories from", listOf(0 to "Today", 1 to "The last 7 days"), x.immichRange) { range ->
+                ExtraPrefs.update { it.copy(immichRange = range) }
+            }
+        }
     }
     SectionHeader("Slideshow")
     SettingsCard {
-        ChoiceRow("Memories from", listOf(0 to "Today", 1 to "The last 7 days"), x.immichRange) { range ->
-            ExtraPrefs.update { it.copy(immichRange = range) }
-        }
         SliderRow("Next photo every", x.immichSlideSec, 4..60, 2, { "$it s" }) { v -> ExtraPrefs.update { it.copy(immichSlideSec = v) } }
         Row(verticalAlignment = Alignment.CenterVertically) {
             val at = if (st.updatedAt > 0) java.text.SimpleDateFormat(if (Prefs.current.use24h) "HH:mm" else "h:mm a", Locale.US).format(java.util.Date(st.updatedAt)) else ""
@@ -374,7 +410,7 @@ fun ImmichSettings() {
             } + if (st.status.isNotBlank()) "\n" + st.status else "", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             TextButton(onClick = { scope.launch { ImmichMemories.refresh(context, force = true) } }, enabled = !st.loading) { Text("Refresh now") }
         }
-        Hint("Photos are cached after the first download. Tap a memory to open the viewer, then swipe or pinch to zoom. Videos show as still pictures.")
+        Hint("Photos are cached after the first download. Tap a photo to open the viewer, then swipe or pinch to zoom. Videos show as still pictures.")
     }
     SectionHeader("Home screen")
     SettingsCard {
