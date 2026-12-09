@@ -408,7 +408,8 @@ fun WeatherCard(s: AppSettings, modifier: Modifier) {
         .clickable(onClickLabel = "Open full forecast") { detail = true }) {
         val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val showHours = !constraints.hasBoundedHeight || maxHeight >= 155.dp * font
-        val showDays = !constraints.hasBoundedHeight || maxHeight >= 250.dp * font
+        // The Daily band is about 300 dp below the top of the tile; below this height it would be cut off, so leave it to the full forecast.
+        val showDays = !constraints.hasBoundedHeight || maxHeight >= 310.dp * font
         val tight = maxWidth < 225.dp * font
         val short = constraints.hasBoundedHeight && maxHeight < 88.dp * font
         val ageMin = ((now - w.fetchedAt) / 60_000).toInt()
