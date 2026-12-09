@@ -7,7 +7,7 @@ import kotlin.math.max
 /**
  * One tile on the home screen grid, in grid cells: column [x], row [y], [w] columns wide and
  * [h] rows tall. [key] is the same card key used everywhere else ("camera", "clock", "weather",
- * "month", "agenda", "zmanim", "music", "photos", or "w<widgetId>" for an Android widget).
+ * "month", "agenda", "zmanim", "music", "photos", "kasa", or "w<widgetId>" for an Android widget).
  */
 data class HomeTile(val key: String, val x: Int, val y: Int, val w: Int, val h: Int) {
     val right: Int get() = x + w
@@ -56,7 +56,7 @@ object HomeLayout {
     const val GRID_VERSION = 2
 
     /** Built-in tiles, in the order they are offered in "Add". */
-    val BUILT_IN = listOf("camera", "clock", "weather", "month", "agenda", "zmanim", "music", "photos")
+    val BUILT_IN = listOf("camera", "clock", "weather", "month", "agenda", "zmanim", "music", "photos", "kasa")
 
     fun title(key: String): String = when (key) {
         "camera" -> "Cameras"
@@ -67,6 +67,7 @@ object HomeLayout {
         "zmanim" -> "Zmanim"
         "music" -> "Music player"
         "photos" -> "Photos (Immich)"
+        "kasa" -> "Set Shabbos lighting"
         else -> "Widget"
     }
 
@@ -79,6 +80,7 @@ object HomeLayout {
         "zmanim" -> "\uD83D\uDD6F\uFE0F"
         "music" -> "\uD83C\uDFB5"
         "photos" -> "\uD83D\uDDBC\uFE0F"
+        "kasa" -> "\uD83D\uDCA1"
         else -> "\uD83E\uDDE9"
     }
 
@@ -92,6 +94,7 @@ object HomeLayout {
         "zmanim" -> 3 to 2
         "music" -> 5 to 2
         "photos" -> 4 to 3
+        "kasa" -> 4 to 2
         else -> 3 to 2
     }
 
@@ -105,6 +108,7 @@ object HomeLayout {
         "zmanim" -> 6 to 3
         "music" -> 8 to 4
         "photos" -> 8 to 6
+        "kasa" -> 8 to 3
         else -> 8 to 6
     }
 
