@@ -36,12 +36,11 @@ internal fun BigClockTile(s: AppSettings, updateReady: Boolean, setupIncomplete:
         val big = with(density) { (bigDp * ClockText.TIME.scale(sizes)).toSp() }
         val inset = if (maxWidth < 220.dp) 12.dp else 22.dp
         val scroll = rememberScrollState()
-        // Center the normal layout. When the lines no longer fit, scroll rather than measuring the last lines at zero height.
         val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize().verticalScroll(scroll).heightIn(min = maxHeight)
             else Modifier.fillMaxWidth()
         Column(body.padding(start = inset, end = inset, top = 10.dp, bottom = if (updateReady) 38.dp else 10.dp),
             verticalArrangement = Arrangement.Center) {
-            Row(Modifier.fillMaxWidth().padding(end = 32.dp), verticalAlignment = Alignment.Bottom) {
+            Row(verticalAlignment = Alignment.Bottom) {
                 Text(clock.time, color = colors.onSurface, fontSize = big, lineHeight = big, fontWeight = FontWeight.Light,
                     maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (clock.ampm.isNotEmpty()) Text(clock.ampm, color = colors.onSurfaceVariant, fontSize = (14f * ClockText.TIME.scale(sizes)).sp, maxLines = 1,
