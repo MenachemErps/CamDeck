@@ -23,12 +23,22 @@ data class Extras(
     val immichRange: Int = 0,
     val immichSlideSec: Int = 10,
     val immichCardDp: Int = 240,
+    /** 0 = Immich's own "on this day" memories, 1 = pictures from the same Hebrew date in earlier years. */
+    val immichMode: Int = 0,
+    /** Hebrew-date mode: how many Hebrew years back to look. */
+    val immichHebYears: Int = 25,
+    /** Hebrew-date mode: most pictures taken from any one year. */
+    val immichHebPerYear: Int = 6,
     val cardOrder: List<String> = emptyList(),
     val homeGrid: Boolean = true,
     val homeTiles: List<HomeTile> = emptyList(),
     val theme: DeckTheme = DeckTheme.DARK,
     val wallpaperColors: Boolean = true,
     val textSizes: Map<String, Int> = emptyMap(),
+    /** Block color per clock-tile slot (opaque ARGB). A slot that is missing uses the theme color. */
+    val tintColors: Map<String, Int> = emptyMap(),
+    /** Block strength per slot in percent (10..100). A slot that is missing is 100, fully solid. */
+    val tintStrength: Map<String, Int> = emptyMap(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
@@ -38,12 +48,15 @@ data class Extras(
         .put("musicCacheMb", musicCacheMb)
         .put("immichPlacement", immichPlacement.name).put("immichUrl", immichUrl)
         .put("immichRange", immichRange).put("immichSlideSec", immichSlideSec).put("immichCardDp", immichCardDp)
+        .put("immichMode", immichMode).put("immichHebYears", immichHebYears).put("immichHebPerYear", immichHebPerYear)
         .put("cardOrder", org.json.JSONArray(cardOrder))
         .put("homeGrid", homeGrid)
         .put("homeTiles", HomeLayout.toJson(homeTiles))
         .put("theme", theme.name)
         .put("wallpaperColors", wallpaperColors)
         .put("textSizes", JSONObject(textSizes))
+        .put("tintColors", JSONObject(tintColors))
+        .put("tintStrength", JSONObject(tintStrength))
 
     companion object {
         fun fromJson(o: JSONObject): Extras {
@@ -52,6 +65,14 @@ data class Extras(
                 values.keys().asSequence().mapNotNull { key ->
                     values.optInt(key, 100).takeIf { it in setOf(90, 110, 120) }?.let { key to it }
                 }.toMap()
+            }.orEmpty()
+            val tints = o.optJSONObject("tintColors")?.let { values ->
+                values.keys().asSequence().mapNotNull { key ->
+                    values.optInt(key, 0).takeIf { it != 0 }?.let { key to it }
+                }.toMap()
+            }.orEmpty()
+            val strengths = o.optJSONObject("tintStrength")?.let { values ->
+                values.keys().asSequence().map { key -> key to values.optInt(key, 100).coerceIn(10, 100) }.toMap()
             }.orEmpty()
             return Extras(
                 musicPlacement = enumOr(o.optString("musicPlacement"), d.musicPlacement),
@@ -68,12 +89,17 @@ data class Extras(
                 immichRange = o.optInt("immichRange", d.immichRange).coerceIn(0, 1),
                 immichSlideSec = o.optInt("immichSlideSec", d.immichSlideSec).coerceIn(4, 60),
                 immichCardDp = o.optInt("immichCardDp", d.immichCardDp).coerceIn(140, 600),
+                immichMode = o.optInt("immichMode", d.immichMode).coerceIn(0, 1),
+                immichHebYears = o.optInt("immichHebYears", d.immichHebYears).coerceIn(3, 40),
+                immichHebPerYear = o.optInt("immichHebPerYear", d.immichHebPerYear).coerceIn(1, 20),
                 cardOrder = o.optJSONArray("cardOrder")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.distinct() } ?: d.cardOrder,
                 homeGrid = o.optBoolean("homeGrid", d.homeGrid),
                 homeTiles = HomeLayout.fromJson(o.optJSONArray("homeTiles")),
                 theme = enumOr(o.optString("theme"), d.theme),
                 wallpaperColors = o.optBoolean("wallpaperColors", d.wallpaperColors),
                 textSizes = sizes,
+                tintColors = tints,
+                tintStrength = strengths,
             )
         }
     }
