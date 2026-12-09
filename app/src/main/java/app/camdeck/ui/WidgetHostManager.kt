@@ -7,17 +7,19 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.util.SizeF
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import app.camdeck.AppState
 import app.camdeck.data.Prefs
 import app.camdeck.data.WidgetSlot
 import app.camdeck.util.EventLog
+import kotlin.math.roundToInt
 
-/**
- * Hosts regular Android home-screen widgets (Google weather, Samsung Calendar, clocks...)
- * inside CamDeck's side panel, using the platform AppWidgetHost API.
- */
+/** Hosts regular Android home-screen widgets in the grid and the classic dashboard. */
 class WidgetHostManager(private val activity: ComponentActivity) {
     val manager: AppWidgetManager = AppWidgetManager.getInstance(activity)
     private val host = AppWidgetHost(activity.applicationContext, HOST_ID)
@@ -75,7 +77,6 @@ class WidgetHostManager(private val activity: ComponentActivity) {
         finish(id)
     }
 
-    /** Called from MainActivity.onActivityResult for the widget configure screen. */
     fun onActivityResult(requestCode: Int, resultCode: Int) {
         if (requestCode != REQ_CONFIGURE) return
         if (resultCode == Activity.RESULT_OK && pendingId != -1) finish(pendingId) else cancelPending()
@@ -106,11 +107,52 @@ class WidgetHostManager(private val activity: ComponentActivity) {
     fun createView(context: Context, id: Int): AppWidgetHostView? {
         val info = manager.getAppWidgetInfo(id) ?: return null
         return try {
-            host.createView(context, id, info).apply { setPadding(0, 0, 0, 0) }
+            host.createView(context, id, info).apply {
+                setPadding(0, 0, 0, 0)
+                reportSizeChanges(this, id)
+            }
         } catch (e: Exception) {
             EventLog.log("Widgets", "Could not create widget $id: ${e.message}")
             null
         }
+    }
+
+    /** Send the actual content area, not the legacy height setting or the grid cell count. */
+    private fun reportSizeChanges(view: AppWidgetHostView, id: Int) {
+        var lastSize: Pair<Int, Int>? = null
+        val publish = Runnable {
+            if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) return@Runnable
+            val density = view.resources.displayMetrics.density
+            val width = ((view.width - view.paddingLeft - view.paddingRight) / density).roundToInt()
+            val height = ((view.height - view.paddingTop - view.paddingBottom) / density).roundToInt()
+            if (width <= 0 || height <= 0 || lastSize == (width to height)) return@Runnable
+            val options = Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, width)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, width)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, height)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, arrayListOf(SizeF(width.toFloat(), height.toFloat())))
+                }
+            }
+            try {
+                manager.updateAppWidgetOptions(id, options)
+                lastSize = width to height
+            } catch (e: Exception) {
+                EventLog.log("Widgets", "Could not report widget $id size: ${e.message}")
+            }
+        }
+        fun schedule() {
+            view.removeCallbacks(publish)
+            view.postDelayed(publish, 250L)
+        }
+        view.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (r - l != oldR - oldL || b - t != oldB - oldT) schedule()
+        }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { schedule() }
+            override fun onViewDetachedFromWindow(v: View) { v.removeCallbacks(publish) }
+        })
     }
 
     fun startListening() { try { host.startListening() } catch (_: Exception) {} }
