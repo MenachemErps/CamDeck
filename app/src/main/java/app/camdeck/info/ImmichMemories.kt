@@ -7,13 +7,18 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.LruCache
+import app.camdeck.data.AppSettings
 import app.camdeck.data.ExtraPrefs
+import app.camdeck.data.HebChange
 import app.camdeck.data.Prefs
+import app.camdeck.ui.hebRolled
 import app.camdeck.util.EventLog
 import app.camdeck.util.HttpException
 import app.camdeck.util.NetBudget
+import app.camdeck.util.SunCalc
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -27,6 +32,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -39,43 +45,59 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Immich "memories" for the photo card: only the photos Immich itself features as memories
- * ("On this day", years ago) for today, or for each day of the last week. Nothing else in the
- * library can be reached from CamDeck:
- *  - the only calls made are GET /api/memories (the list) and GET /api/assets/{id}/thumbnail for
- *    the photos in that list ([image] refuses any other id);
- *  - there is no search, no albums, no timeline and no originals;
- *  - recommended key permissions are only memory.read and asset.view, so the server enforces it too
- *    (the connection test warns when the key can do more).
+ * Pictures from Immich for the photo card, in one of two modes (Settings \u2192 Photos \u2192 Which photos):
+ *
+ *  1. Immich's own "on this day" memories (the default), for today or each day of the last week.
+ *     Immich decides which pictures; the only calls are GET /api/memories and the thumbnails.
+ *  2. The same Hebrew date in earlier years. CamDeck decides the days: it works out, offline, the
+ *     civil date of today's Hebrew date in each earlier Hebrew year (Android's ICU Hebrew calendar),
+ *     and asks Immich for the pictures taken in that one day's window with POST /api/search/metadata
+ *     (takenAfter / takenBefore, nothing else). The window runs from the previous evening's
+ *     shkiah (or tzeis, or midnight) to this one, following the "Moves to the next day" setting, so
+ *     an evening simcha lands on the right Hebrew day. That call needs the API key to have
+ *     asset.read as well.
+ *
+ * Either way nothing else in the library can be reached from CamDeck: there are no albums, no
+ * browsing, no originals, and [image] refuses any picture that is not in the current list.
  *
  * The API key is encrypted with a key kept in the Android Keystore (like the network-share
  * passwords), never logged, never in backups or exports.
  *
- * Network use: the memory list is downloaded once a day (and again every 6 hours, or when you
- * tap Refresh). Pictures are saved on the tablet, so the slideshow never downloads the same picture
- * twice. If the server is down, yesterday's list and the saved pictures keep showing.
- * Every picture download is paced by [NetBudget.bulk], and the batch of small thumbnails saved
- * after a refresh waits until the cameras are settled, so a new list of up to 80 photos is no
- * longer pulled in one full-speed burst next to the live video.
+ * Network use: memories mode downloads the list once a day (and again every 6 hours, or when you
+ * tap Refresh). Hebrew-date mode asks one small question per earlier year, only when the Hebrew
+ * date changes (once a day) or after 24 hours, paced with a short pause between questions, and it
+ * skips years before your oldest picture (checked once a week). Pictures are saved on the tablet, so
+ * the slideshow never downloads the same picture twice. If the server is down, the last list and
+ * the saved pictures keep showing. Every picture download is paced by [NetBudget.bulk], and the
+ * batch of small thumbnails saved after a refresh waits until the cameras are settled.
  */
 object ImmichMemories {
     data class Photo(
         val id: String,
+        /** The civil year the picture was taken. */
         val year: Int,
-        /** The day this memory is for ("On this day" date), e.g. today or 3 days ago. */
+        /** The day this list is shown for (today). */
         val forDate: LocalDate,
         val takenAt: String,
         val isVideo: Boolean,
         val place: String,
+        /** Hebrew-date mode only: day, month (ICU numbering) and year of the Hebrew date it was taken on. 0 = not set. */
+        val hd: Int = 0,
+        val hm: Int = 0,
+        val hy: Int = 0,
+        /** Hebrew-date mode only: how many Hebrew years ago. -1 = use the civil years. */
+        val ago: Int = -1,
     ) {
-        val yearsAgo: Int get() = (forDate.year - year).coerceAtLeast(0)
+        val yearsAgo: Int get() = if (ago >= 0) ago else (forDate.year - year).coerceAtLeast(0)
         fun toJson(): JSONObject = JSONObject().put("id", id).put("y", year).put("d", forDate.toString())
             .put("t", takenAt).put("v", isVideo).put("p", place)
+            .put("hd", hd).put("hm", hm).put("hy", hy).put("a", ago)
 
         companion object {
             fun fromJson(o: JSONObject) = Photo(
                 o.getString("id"), o.optInt("y"), LocalDate.parse(o.getString("d")),
                 o.optString("t"), o.optBoolean("v"), o.optString("p"),
+                o.optInt("hd"), o.optInt("hm"), o.optInt("hy"), o.optInt("a", -1),
             )
         }
     }
@@ -89,14 +111,22 @@ object ImmichMemories {
         /** Which day (or the last day of the week) the list is for. */
         val forDate: LocalDate? = null,
         val week: Boolean = false,
+        /** True when the list is for a Hebrew date rather than Immich's memories. */
+        val hebrew: Boolean = false,
     )
+
+    private class HebTag(val d: Int, val m: Int, val y: Int, val ago: Int)
 
     private const val KEY_ALIAS = "camdeck_immich"
     private const val CACHE_KEY = "immich_memories"
+    private const val EARLIEST_KEY = "immich_earliest"
     private const val SECRET_KEY = "immich_key"
     private const val MAX_PHOTOS = 80
     private const val MAX_DISK = 300L * 1024 * 1024
     private const val REFRESH_MS = 6 * 3600_000L
+    private const val HEB_REFRESH_MS = 24 * 3600_000L
+    private const val EARLIEST_MS = 7 * 86_400_000L
+    private const val NEEDS_READ = "To find photos by Hebrew date, the API key also needs the asset.read permission (Immich \u2192 Account settings \u2192 API keys)."
     /** Written in two parts so upload tools that rewrite web addresses leave this line alone. */
     private const val SCHEME_SEP = ":" + "//"
 
@@ -138,6 +168,7 @@ object ImmichMemories {
     fun forget() {
         Prefs.removeCache(SECRET_KEY)
         Prefs.removeCache(CACHE_KEY)
+        Prefs.removeCache(EARLIEST_KEY)
         _state.value = State()
         mem.evictAll()
         _keyTick.value = _keyTick.value + 1
@@ -224,17 +255,35 @@ object ImmichMemories {
         return c
     }
 
+    private fun readText(c: HttpURLConnection): String {
+        val code = c.responseCode
+        if (code !in 200..299) {
+            val body = try { c.errorStream?.bufferedReader()?.use { it.readText() } } catch (_: Exception) { null }
+            val reason = body?.let { Regex("\"message\"\\s*:\\s*\"([^\"]+)").find(it)?.groupValues?.get(1) }.orEmpty().take(200)
+            throw HttpException(code, reason, body.orEmpty().take(4000))
+        }
+        return c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
+
     private fun getText(url: String, key: String): String {
         val c = open(url, key, 20_000)
         c.setRequestProperty("Accept", "application/json")
         try {
-            val code = c.responseCode
-            if (code !in 200..299) {
-                val body = try { c.errorStream?.bufferedReader()?.use { it.readText() } } catch (_: Exception) { null }
-                val reason = body?.let { Regex("\"message\"\\s*:\\s*\"([^\"]+)").find(it)?.groupValues?.get(1) }.orEmpty().take(200)
-                throw HttpException(code, reason, body.orEmpty().take(4000))
-            }
-            return c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return readText(c)
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun postText(url: String, key: String, json: String): String {
+        val c = open(url, key, 30_000)
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.setRequestProperty("Content-Type", "application/json")
+        c.setRequestProperty("Accept", "application/json")
+        try {
+            c.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+            return readText(c)
         } finally {
             c.disconnect()
         }
@@ -326,12 +375,19 @@ object ImmichMemories {
         }
     }
 
-    private fun addAsset(x: JSONObject, memYear: Int, day: LocalDate, out: MutableList<Photo>, seen: MutableSet<String>) {
+    /** Not deleted, not hidden or locked, and (Hebrew-date mode only) not archived. */
+    private fun usable(x: JSONObject, hebrew: Boolean): Boolean {
+        if (x.optString("id").isBlank() || x.optBoolean("isTrashed")) return false
+        val vis = x.optString("visibility")
+        if (vis == "hidden" || vis == "locked") return false
+        if (hebrew && (vis == "archive" || x.optBoolean("isArchived"))) return false
+        return true
+    }
+
+    private fun addAsset(x: JSONObject, memYear: Int, day: LocalDate, out: MutableList<Photo>, seen: MutableSet<String>, tag: HebTag? = null) {
         val id = x.optString("id")
         if (id.isBlank() || !seen.add(id)) return
-        if (x.optBoolean("isTrashed")) return
-        val vis = x.optString("visibility")
-        if (vis == "hidden" || vis == "locked") return
+        if (!usable(x, tag != null)) return
         val taken = x.optString("localDateTime").ifBlank { x.optString("fileCreatedAt") }
         val year = if (memYear > 0) memYear else taken.take(4).toIntOrNull() ?: day.year
         val exif = x.optJSONObject("exifInfo")
@@ -339,7 +395,7 @@ object ImmichMemories {
             exif?.optString("city")?.takeIf { it.isNotBlank() && it != "null" },
             exif?.optString("country")?.takeIf { it.isNotBlank() && it != "null" },
         ).joinToString(", ")
-        out += Photo(id, year, day, taken, x.optString("type") == "VIDEO", place)
+        out += Photo(id, year, day, taken, x.optString("type") == "VIDEO", place, tag?.d ?: 0, tag?.m ?: 0, tag?.y ?: 0, tag?.ago ?: -1)
     }
 
     private fun restore() {
@@ -352,7 +408,7 @@ object ImmichMemories {
             _state.value = State(
                 photos = list, updatedAt = o.optLong("at"),
                 forDate = o.optString("for").takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) },
-                week = o.optBoolean("week"),
+                week = o.optBoolean("week"), hebrew = o.optBoolean("heb"),
             )
         } catch (_: Exception) {
         }
@@ -364,24 +420,29 @@ object ImmichMemories {
         Prefs.putCache(
             CACHE_KEY,
             JSONObject().put("photos", a).put("at", s.updatedAt).put("for", s.forDate?.toString() ?: "")
-                .put("week", s.week).put("sig", sig).toString()
+                .put("week", s.week).put("heb", s.hebrew).put("sig", sig).toString()
         )
     }
 
     private fun savedSig(): String = try { JSONObject(Prefs.getCache(CACHE_KEY) ?: "{}").optString("sig") } catch (_: Exception) { "" }
 
     /**
-     * Downloads the memory list when it is due: a new day, 6 hours old, a different server or
-     * range, or [force]. Otherwise only the saved list is shown (no network at all).
+     * Downloads the list when it is due, otherwise only the saved list is shown (no network at all).
+     * Memories mode: a new day, 6 hours old, a different server or range, or [force]. Hebrew-date
+     * mode: a different Hebrew date (it changes once a day), different settings, 24 hours old, or [force].
      */
     suspend fun refresh(context: Context, force: Boolean = false) {
         lock.withLock {
             restore()
             val x = ExtraPrefs.current
+            val s = Prefs.current
             val base = cleanUrl(x.immichUrl)
-            val week = x.immichRange == 1
+            val hebrew = x.immichMode == 1
+            val week = !hebrew && x.immichRange == 1
             val today = LocalDate.now()
-            val sig = "$base|$week"
+            val target = if (hebrew) HebrewDate.parts(System.currentTimeMillis(), hebRolled(s)) else null
+            val sig = if (target != null) "$base|heb|${target.year}.${target.month}.${target.day}|${x.immichHebYears}|${x.immichHebPerYear}|${s.hebChange}"
+                else "$base|$week"
             val cur = _state.value
             if (base.isEmpty()) return
             val key = apiKey()
@@ -389,18 +450,22 @@ object ImmichMemories {
                 _state.value = cur.copy(status = "Add your Immich API key in Settings \u2192 Photos.")
                 return
             }
-            val due = force || cur.forDate != today || savedSig() != sig ||
-                System.currentTimeMillis() - cur.updatedAt > REFRESH_MS
+            val age = System.currentTimeMillis() - cur.updatedAt
+            val due = force || savedSig() != sig ||
+                if (hebrew) age > HEB_REFRESH_MS else (cur.forDate != today || age > REFRESH_MS)
             if (!due) return
             // A scheduled refresh waits for the cameras to settle; Refresh in Settings goes now.
             if (!force) NetBudget.awaitQuiet()
             _state.value = cur.copy(loading = true)
             try {
-                val list = withContext(Dispatchers.IO) { download(base, key, today, week) }
-                val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week)
+                val list = withContext(Dispatchers.IO) {
+                    if (target != null) downloadHebrew(base, key, target, today, x.immichHebYears, x.immichHebPerYear, s)
+                    else download(base, key, today, week)
+                }
+                val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew)
                 _state.value = next
                 persist(next, sig)
-                EventLog.log("Photos", "Immich memories: ${list.size} photos for " + if (week) "the last 7 days" else "today")
+                EventLog.log("Photos", "Immich photos: ${list.size} for " + if (hebrew) "the Hebrew date" else if (week) "the last 7 days" else "today")
                 withContext(Dispatchers.IO) {
                     prune(context, list)
                     // Small thumbnails for the strip in the big viewer, saved ahead of time, at the
@@ -414,8 +479,9 @@ object ImmichMemories {
                 _state.value = _state.value.copy(loading = false)
                 throw e
             } catch (e: Exception) {
-                EventLog.log("Photos", "Immich memories failed: ${e.javaClass.simpleName}")
-                _state.value = cur.copy(loading = false, status = friendly(e) + if (cur.photos.isNotEmpty()) " Showing the last saved memories." else "")
+                EventLog.log("Photos", "Immich photos failed: ${e.javaClass.simpleName}")
+                val why = if (hebrew && e is HttpException && e.code == 403) NEEDS_READ else friendly(e)
+                _state.value = cur.copy(loading = false, status = why + if (cur.photos.isNotEmpty()) " Showing the last saved photos." else "")
             }
         }
     }
@@ -457,6 +523,99 @@ object ImmichMemories {
         return out.sortedWith(compareByDescending<Photo> { it.forDate }.thenBy { it.yearsAgo }.thenBy { it.takenAt }).take(MAX_PHOTOS)
     }
 
+    // ------------------------------------------------------------ Hebrew-date mode
+
+    private fun isoUtc(t: LocalDateTime): String =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
+            .format(t.atZone(ZoneId.systemDefault()).withZoneSameInstant(ZoneOffset.UTC))
+
+    /**
+     * The span of one Hebrew day whose daytime is on the civil date [day]: from the evening before to
+     * the evening of [day] (shkiah, or tzeis, as set in "Moves to the next day"), or the plain civil
+     * day when that is set to midnight. Without a location it falls back to 6 PM.
+     */
+    private fun window(day: LocalDate, mode: HebChange, lat: Double?, lon: Double?): Pair<LocalDateTime, LocalDateTime> {
+        fun edge(d: LocalDate): LocalDateTime {
+            if (lat != null && lon != null) {
+                val t = if (mode == HebChange.TZEIS) SunCalc.tzeis(d, lat, lon) else SunCalc.sunset(d, lat, lon)
+                if (t != null) return t
+            }
+            return d.atTime(18, 0)
+        }
+        return if (mode == HebChange.MIDNIGHT) day.atStartOfDay() to day.plusDays(1).atStartOfDay()
+        else edge(day.minusDays(1)) to edge(day)
+    }
+
+    /** One search for pictures taken between [from] and [to]. Only those two dates and a size are sent. */
+    private fun searchWindow(base: String, key: String, from: LocalDateTime, to: LocalDateTime, size: Int): List<JSONObject> {
+        val body = JSONObject().put("takenAfter", isoUtc(from)).put("takenBefore", isoUtc(to))
+            .put("withExif", true).put("order", "asc").put("size", size)
+        val items = JSONObject(postText("$base/api/search/metadata", key, body.toString())).optJSONObject("assets")?.optJSONArray("items")
+            ?: return emptyList()
+        return (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+    }
+
+    /** The year of the oldest picture, so years before it are never asked about. Checked once a week; null if unknown. */
+    private fun earliestYear(base: String, key: String): Int? {
+        try {
+            val o = JSONObject(Prefs.getCache(EARLIEST_KEY) ?: "{}")
+            if (o.optString("base") == base && System.currentTimeMillis() - o.optLong("at") < EARLIEST_MS) {
+                return o.optInt("y").takeIf { it > 0 }
+            }
+        } catch (_: Exception) {
+        }
+        return try {
+            val body = JSONObject().put("order", "asc").put("size", 1)
+            val first = JSONObject(postText("$base/api/search/metadata", key, body.toString()))
+                .optJSONObject("assets")?.optJSONArray("items")?.optJSONObject(0)
+            val y = (first?.optString("localDateTime")?.take(4)?.toIntOrNull()) ?: first?.optString("fileCreatedAt")?.take(4)?.toIntOrNull()
+            if (y != null && y > 1900) {
+                Prefs.putCache(EARLIEST_KEY, JSONObject().put("base", base).put("at", System.currentTimeMillis()).put("y", y).toString())
+                y
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun <T> sample(list: List<T>, n: Int): List<T> =
+        if (n <= 0) emptyList() else if (list.size <= n) list else List(n) { i -> list[i * list.size / n] }
+
+    /** Keeps the list within [MAX_PHOTOS] by taking a fair share from every year instead of dropping the oldest years. */
+    private fun capPhotos(list: List<Photo>): List<Photo> {
+        if (list.size <= MAX_PHOTOS) return list
+        val byYear = list.groupBy { it.yearsAgo }
+        val quota = (MAX_PHOTOS / byYear.size).coerceAtLeast(1)
+        return byYear.values.flatMap { sample(it, quota) }.take(MAX_PHOTOS)
+    }
+
+    /**
+     * Pictures from the same Hebrew date in each of the last [years] Hebrew years. At most [perYear] from
+     * any year, spread evenly across that day when there are more.
+     */
+    private suspend fun downloadHebrew(base: String, key: String, target: HebrewDate.Parts, today: LocalDate, years: Int, perYear: Int, s: AppSettings): List<Photo> {
+        val earliest = earliestYear(base, key)
+        val out = ArrayList<Photo>()
+        val seen = HashSet<String>()
+        var asked = 0
+        for (k in 1..years) {
+            val hy = target.year - k
+            val month = HebrewDate.monthIn(hy, target.month)
+            // 30 Cheshvan / 30 Kislev and a missing Adar I do not exist every year; those years are skipped.
+            val day = HebrewDate.civilDate(hy, month, target.day) ?: continue
+            if (!day.isBefore(today)) continue
+            if (earliest != null && day.year < earliest) continue
+            val (from, to) = window(day, s.hebChange, s.weatherLat, s.weatherLon)
+            val found = searchWindow(base, key, from, to, 100).filter { usable(it, true) }
+            asked++
+            val tag = HebTag(target.day, month, hy, k)
+            sample(found, perYear).forEach { addAsset(it, 0, today, out, seen, tag) }
+            delay(150)   // a short pause between questions, so the server never sees a burst
+        }
+        EventLog.log("Photos", "Hebrew date ${target.day}/${target.month}: asked Immich about $asked days, kept ${out.size} pictures")
+        return capPhotos(out).sortedWith(compareByDescending<Photo> { it.forDate }.thenBy { it.yearsAgo }.thenBy { it.takenAt })
+    }
+
     /** Checks the address and key without saving anything. Returns a line to show under the fields. */
     suspend fun test(rawUrl: String, typedKey: String): String = withContext(Dispatchers.IO) {
         val base = cleanUrl(rawUrl)
@@ -464,18 +623,31 @@ object ImmichMemories {
         val key = typedKey.trim().ifEmpty { apiKey() ?: "" }
         if (key.isEmpty()) return@withContext "Enter the API key."
         try {
-            val n = download(base, key, LocalDate.now(), false).size
+            val hebrew = ExtraPrefs.current.immichMode == 1
+            val summary: String
+            if (hebrew) {
+                try {
+                    searchWindow(base, key, LocalDateTime.now().minusHours(1), LocalDateTime.now(), 1)
+                } catch (e: HttpException) {
+                    if (e.code == 403) return@withContext "\u274C " + NEEDS_READ
+                    throw e
+                }
+                summary = "\u2705 Connected. This key can look up photos by date."
+            } else {
+                val n = download(base, key, LocalDate.now(), false).size
+                summary = "\u2705 Connected. Immich features $n ${if (n == 1) "photo" else "photos"} for today."
+            }
             var warn = ""
             try {
                 val me = JSONObject(getText("$base/api/api-keys/me", key))
                 val perms = me.optJSONArray("permissions")
                 val list = (0 until (perms?.length() ?: 0)).map { perms!!.optString(it) }
                 if ("all" in list || list.size > 4) {
-                    warn = "\n\u26A0 This key can do much more than CamDeck needs. For safety, create a key with only memory.read and asset.view."
+                    warn = "\n\u26A0 This key can do much more than CamDeck needs. For safety, create a key with only memory.read, asset.view and (for Hebrew-date photos) asset.read."
                 }
             } catch (_: Exception) {
             }
-            "\u2705 Connected. Immich features $n ${if (n == 1) "photo" else "photos"} for today.$warn"
+            summary + warn
         } catch (e: Exception) {
             "\u274C " + friendly(e)
         }
@@ -517,9 +689,9 @@ object ImmichMemories {
     }
 
     /**
-     * A picture from the current memory list: [big] = the preview size for the viewer and the card,
+     * A picture from the current list: [big] = the preview size for the viewer and the card,
      * otherwise the small thumbnail. Saved on the tablet after the first download. Any id that
-     * isn't in the memory list is refused, so nothing else from the library can be shown.
+     * isn't in the current list is refused, so nothing else from the library can be shown.
      */
     suspend fun image(context: Context, id: String, big: Boolean, maxPx: Int): Bitmap? {
         if (_state.value.photos.none { it.id == id }) return null

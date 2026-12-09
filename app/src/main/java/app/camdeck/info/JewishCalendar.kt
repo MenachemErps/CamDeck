@@ -49,6 +49,48 @@ object HebrewDate {
         parts(date.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
 
     /**
+     * The month to use in [year] for a date that is in [month] (ICU numbering) of some other year.
+     * Adar I only exists in leap years, so in a plain year it falls back to Adar (6). Adar (6) stays 6:
+     * it is Adar II in a leap year, which is where a date in Adar of a plain year moves to.
+     */
+    fun monthIn(year: Int, month: Int): Int = if (month == 5 && ((7 * year + 1) % 19) >= 7) 6 else month
+
+    /**
+     * The civil date of Hebrew day [day] of [month] (ICU numbering) in Hebrew [year], or null when that
+     * date does not exist that year (30 Cheshvan, 30 Kislev and a missing Adar I). Computed offline.
+     */
+    fun civilDate(year: Int, month: Int, day: Int): LocalDate? {
+        return try {
+            val hc = HebrewCalendar()
+            hc.clear()
+            hc.set(IcuCalendar.YEAR, year)
+            hc.set(IcuCalendar.MONTH, month)
+            hc.set(IcuCalendar.DAY_OF_MONTH, day)
+            hc.set(IcuCalendar.HOUR_OF_DAY, 12)
+            val millis = hc.timeInMillis
+            // A date that doesn't exist rolls into a neighbouring month; reading it back catches that.
+            val check = HebrewCalendar()
+            check.timeInMillis = millis
+            if (check.get(IcuCalendar.YEAR) != year || check.get(IcuCalendar.MONTH) != month || check.get(IcuCalendar.DAY_OF_MONTH) != day) return null
+            java.time.Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** "16 Kislev 5785", or the same in Hebrew letters, from the parts of a Hebrew date. */
+    fun label(day: Int, month: Int, year: Int, hebrew: Boolean): String {
+        val leap = ((7 * year + 1) % 19) < 7
+        return if (hebrew) {
+            val he = if (month == 6 && leap) ADAR_II_HE else monthsHe.getOrElse(month) { "" }
+            "${letters(day)} $he ${letters(year)}"
+        } else {
+            val name = if (month == 6 && leap) "Adar II" else months.getOrElse(month) { "" }
+            "$day $name $year"
+        }
+    }
+
+    /**
      * Today's Hebrew date for the clock. [rolled] = the evening part: after shkiah (or tzeis)
      * the Hebrew date is already the next day; [nightLabel] then says so ("ליל" / "Night of").
      */
@@ -95,7 +137,7 @@ object HebrewDate {
     /** Day of month 1..30 in Hebrew letters. */
     fun gematria(n: Int): String = letters(n)
 
-    /** Header text for a civil month, e.g. "Kislev – Teves 5787". */
+    /** Header text for a civil month, e.g. "Kislev \u2013 Teves 5787". */
     fun monthRange(ym: YearMonth): String {
         val a = partsOf(ym.atDay(1))
         val b = partsOf(ym.atEndOfMonth())
