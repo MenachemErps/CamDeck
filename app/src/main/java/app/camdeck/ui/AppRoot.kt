@@ -5,36 +5,23 @@ package app.camdeck.ui
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.camdeck.data.Prefs
@@ -72,6 +59,7 @@ fun PinDialog(expected: String, onSuccess: () -> Unit, onDismiss: () -> Unit) {
     var wrong by remember { mutableIntStateOf(0) }
     var lockedUntil by remember { mutableLongStateOf(0L) }
     var message by remember { mutableStateOf("Enter PIN") }
+    val colors = MaterialTheme.colorScheme
 
     LaunchedEffect(lockedUntil) {
         while (SystemClock.elapsedRealtime() < lockedUntil) {
@@ -99,28 +87,38 @@ fun PinDialog(expected: String, onSuccess: () -> Unit, onDismiss: () -> Unit) {
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(28.dp), color = Palette.Surface, modifier = Modifier.width(340.dp).trackTouches()) {
-            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(message, color = Palette.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    repeat(expected.length.coerceAtLeast(4)) { i ->
-                        Box(Modifier.size(14.dp).background(if (i < entered.length) Palette.Accent else Palette.Stroke, CircleShape))
+        Surface(shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainerHigh, contentColor = colors.onSurface,
+            modifier = Modifier.padding(12.dp).widthIn(max = 340.dp).fillMaxWidth().trackTouches()) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(message, color = if (message == "Enter PIN") colors.onSurface else colors.error,
+                    style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    repeat(expected.length.coerceIn(4, 12)) { i ->
+                        Box(Modifier.size(10.dp).background(if (i < entered.length) colors.primary else colors.outline, CircleShape))
                     }
                 }
-                Spacer(Modifier.height(4.dp))
                 val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("\u2715", "0", "\u232B"))
                 rows.forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { key ->
+                            val digit = key[0].isDigit()
                             Surface(onClick = {
                                 when (key) {
                                     "\u2715" -> onDismiss()
                                     "\u232B" -> entered = entered.dropLast(1)
                                     else -> press(key)
                                 }
-                            }, shape = CircleShape, color = if (key.length == 1 && key[0].isDigit()) Palette.CardHi else Color.Transparent,
-                                modifier = Modifier.size(76.dp)) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) { Text(key, color = Palette.Text, fontSize = 28.sp) }
+                            }, shape = MaterialTheme.shapes.large,
+                                color = if (digit) colors.secondaryContainer else colors.surfaceContainerHighest,
+                                contentColor = if (digit) colors.onSecondaryContainer else colors.onSurface,
+                                modifier = Modifier.weight(1f).heightIn(min = 54.dp).semantics {
+                                    if (!digit) contentDescription = if (key == "\u2715") "Close PIN keypad" else "Delete last digit"
+                                }) {
+                                Box(Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
+                                    Text(key, style = MaterialTheme.typography.headlineSmall, maxLines = 1)
+                                }
                             }
                         }
                     }
