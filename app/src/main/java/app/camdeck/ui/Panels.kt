@@ -442,14 +442,16 @@ fun WeatherCard(s: AppSettings, modifier: Modifier) {
         .clickable(onClickLabel = "Open full forecast") { detail = true }) {
         val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val tight = maxWidth < 225.dp * font
+        // On a wide enough tile the Feels / Rain / Sunset chips sit beside the temperature instead of under it.
+        val chipsInline = maxWidth >= 290.dp * font
         val short = constraints.hasBoundedHeight && maxHeight < 88.dp * font
         val ageMin = ((now - w.fetchedAt) / 60_000).toInt()
         val localNow = remember(now) { LocalDateTime.now() }
         val date = localNow.toLocalDate()
         WeatherStack(Modifier.then(if (constraints.hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
             .padding(if (short) 6.dp else 10.dp), gap = 7.dp) {
-            Box { WeatherHeader(s, w, c, tight, short, true, date) }
-            Box { WeatherHeader(s, w, c, tight, short, false, date) }
+            Box { WeatherHeader(s, w, c, tight, short, true, chipsInline, date) }
+            Box { WeatherHeader(s, w, c, tight, short, false, chipsInline, date) }
             Box { HourlyRow(s, w, c, localNow, true) }
             Box { HourlyRow(s, w, c, localNow, false) }
             Box { DailyRow(w, c, date, true) }
@@ -472,9 +474,12 @@ private fun ageText(min: Int): String = when {
 internal fun hm(t: LocalDateTime, use24h: Boolean): String =
     t.format(DateTimeFormatter.ofPattern(if (use24h) "HH:mm" else "h:mm a", Locale.US)).lowercase(Locale.US)
 
-/** [chips] false is the slim header: the chip row is dropped and Feels moves into the High/Low line. */
+/**
+ * [chips] false is the slim header: the chip row is dropped and Feels moves into the High/Low line.
+ * [chipsInline] puts the chips in a column at the end of the temperature row (wide tiles) instead of in a row below it.
+ */
 @Composable
-private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tight: Boolean, short: Boolean, chips: Boolean, date: LocalDate) {
+private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tight: Boolean, short: Boolean, chips: Boolean, chipsInline: Boolean, date: LocalDate) {
     val desc = w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second }
     val today = w.days.firstOrNull { it.date == date }
     val rainPct = WeatherRepository.rainChanceAhead(w)
@@ -483,6 +488,8 @@ private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tigh
     val sunset = w.sunset?.takeIf { it.toLocalDate() == date }
     val highLow = today?.let { "H ${it.max.roundToInt()}\u00B0  L ${it.min.roundToInt()}\u00B0" }
     val detailLine = listOfNotNull(highLow, if (!chips) "Feels ${w.feelsLike.roundToInt()}\u00B0" else null).joinToString("  \u00B7  ")
+    val inline = chips && chipsInline && !short
+    val below = chips && !chipsInline && !short
     Column(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.size(if (tight || short) 30.dp else 42.dp).background(c.selected, CircleShape), contentAlignment = Alignment.Center) {
@@ -492,11 +499,16 @@ private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tigh
             Text("${w.temp.roundToInt()}\u00B0", color = c.ink, fontSize = if (tight || short) 26.sp else 39.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             Column(Modifier.weight(1f)) {
-                Text(desc, color = c.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(desc, color = c.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = if (inline) 2 else 1, overflow = TextOverflow.Ellipsis)
                 if (!short && detailLine.isNotEmpty()) Text(detailLine, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (inline) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                WeatherMetric("Feels ${w.feelsLike.roundToInt()}\u00B0", c.panel, c.ink)
+                if (showRain) WeatherMetric("Rain $rainPct%", c.panel, c.rain)
+                if (sunset != null) WeatherMetric("Sunset ${hm(sunset, s.use24h)}", c.selected, c.ink)
+            }
         }
-        if (chips && !short) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (below) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             WeatherMetric("Feels ${w.feelsLike.roundToInt()}\u00B0", c.panel, c.ink)
             if (showRain) WeatherMetric("Rain $rainPct%", c.panel, c.rain)
             if (sunset != null) WeatherMetric("Sunset ${hm(sunset, s.use24h)}", c.selected, c.ink)

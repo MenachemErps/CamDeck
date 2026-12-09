@@ -166,44 +166,53 @@ private fun countdown(now: LocalDateTime, t: LocalDateTime): String {
     }
 }
 
-/** How the chips are arranged: [rows] lines, text [size] in sp, each line [rowH] dp tall. */
-private data class GridPlan(val rows: Int, val size: Int, val rowH: Float)
+/** How the chips are arranged: [rows] lines of chips, text [size] in sp, each line [rowH] dp tall, [total] dp for the whole grid. */
+private data class GridPlan(val rows: Int, val size: Int, val rowH: Float, val total: Float, val countdown: Boolean, val fits: Boolean)
+
+private const val ZMIN_SIZE = 7
 
 /**
  * Chooses how many lines to use and the text size for [count] two-line chips in a [widthDp] by [heightDp] area
  * (heightDp of 0 means the height is not limited). Every column count is tried and the one that allows the largest
- * text wins; chips that come out close to 1.6 : 1 are preferred on a tie. Text never goes below 9 sp, and the chips are
- * always given at least the height that text needs, so the last line cannot be cut off by the plan itself; if even 9 sp
- * does not fit, the card scrolls.
+ * text wins; chips that come out close to 1.6 : 1 are preferred on a tie. Text shrinks down to [ZMIN_SIZE] sp and the
+ * chips use tight padding and line heights, so six Shabbos times still fit a small tile. The countdown line is dropped
+ * if that is what it takes to fit. [fits] is false only when even that is too big; the card then scrolls.
  */
-private fun planGrid(count: Int, labelChars: Int, base: Int, widthDp: Float, heightDp: Float, font: Float, countdownShown: Boolean): GridPlan {
+private fun planGrid(count: Int, labelChars: Int, base: Int, widthDp: Float, heightDp: Float, font: Float, wantCountdown: Boolean): GridPlan {
     val gap = 5f
     val avail = if (heightDp > 0f) heightDp else 1e6f
-    var best = GridPlan(count.coerceAtLeast(1), 9, 40f)
-    var bestScore = -1e9f
-    for (cols in 1..minOf(count.coerceAtLeast(1), 6)) {
-        val rows = (count + cols - 1) / cols
-        val perRow = (count + rows - 1) / rows
-        val chipW = (widthDp - gap * (perRow - 1)) / perRow
-        val rowAvail = (avail - gap * (rows - 1)) / rows
-        var s = base
-        var needH = 0f
-        while (true) {
-            val labelLines = if (labelChars * 0.55f * (s - 1) * font + 16f <= chipW) 1 else 2
-            needH = ((s - 1) * labelLines + (s + 3) + (if (countdownShown) s - 2 else 0)) * 1.25f * font + 10f
-            val needW = 5f * (s + 3) * font + 16f
-            if ((needW <= chipW && needH <= rowAvail) || s <= 9) break
-            s--
+    fun attempt(countdown: Boolean): GridPlan {
+        var best = GridPlan(count.coerceAtLeast(1), ZMIN_SIZE, 30f, 1e9f, countdown, false)
+        var bestScore = -1e12f
+        for (cols in 1..minOf(count.coerceAtLeast(1), 6)) {
+            val rows = (count + cols - 1) / cols
+            val perRow = (count + rows - 1) / rows
+            val chipW = (widthDp - gap * (perRow - 1)) / perRow
+            val rowAvail = (avail - gap * (rows - 1)) / rows
+            var s = base
+            var needH = 0f
+            var needW = 0f
+            while (true) {
+                val labelLines = if (labelChars * 0.55f * (s - 1) * font + 10f <= chipW) 1 else 2
+                needH = (((s - 1) * labelLines + (s + 3) + if (countdown) s - 2 else 0) * 1.2f) * font + 6f
+                needW = 4.6f * (s + 3) * font + 10f
+                if ((needW <= chipW && needH <= rowAvail) || s <= ZMIN_SIZE) break
+                s--
+            }
+            val fits = needW <= chipW && needH <= rowAvail
+            // Chips fill their line but never get absurdly tall when the card is much taller than they need.
+            val rowH = if (heightDp > 0f && fits) minOf(rowAvail, needH * 1.8f) else needH
+            val total = rows * rowH + gap * (rows - 1)
+            val score = if (fits) 1000f + s * 10f - kotlin.math.abs(kotlin.math.ln((chipW / needH) / 1.6f)) else -total
+            if (score > bestScore) {
+                bestScore = score
+                best = GridPlan(rows, s, rowH, total, countdown, fits)
+            }
         }
-        val rowH = if (heightDp > 0f) maxOf(needH, rowAvail) else needH
-        val aspect = chipW / minOf(rowH, needH * 1.5f)
-        val score = s * 10f - kotlin.math.abs(kotlin.math.ln(aspect / 1.6f))
-        if (score > bestScore) {
-            bestScore = score
-            best = GridPlan(rows, s, rowH)
-        }
+        return best
     }
-    return best
+    val first = attempt(wantCountdown)
+    return if (!first.fits && wantCountdown) attempt(false).let { if (it.fits) it else first } else first
 }
 
 /** Splits [items] into [rowCount] lines whose lengths differ by at most one (5 in 2 lines is 3 + 2, 4 in 2 lines is 2 + 2). */
@@ -219,7 +228,7 @@ private fun <T> balanced(items: List<T>, rowCount: Int): List<List<T>> {
 
 @Composable
 private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now: LocalDateTime, twoLine: Boolean, size: Int, onVideo: Boolean,
-    modifier: Modifier = Modifier, fill: Boolean = false) {
+    modifier: Modifier = Modifier, fill: Boolean = false, showCountdown: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     val weekly = r.key in DailyZmanim.WEEKLY_KEYS
     val bg = when {
@@ -237,19 +246,20 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
         past -> colors.onSurfaceVariant
         else -> colors.onSurface
     }
-    val cd = if (isNext) countdown(now, r.time) else ""
+    val cd = if (isNext && showCountdown) countdown(now, r.time) else ""
     val time = full(r.time, use24h)
     val shape = RoundedCornerShape(14.dp)
     if (twoLine) {
         val box = if (fill) modifier else Modifier.widthIn(min = 70.dp, max = 180.dp)
-        Column(box.clip(shape).background(bg).padding(horizontal = 8.dp, vertical = 4.dp),
+        val pad = if (fill) Modifier.padding(horizontal = 4.dp, vertical = 3.dp) else Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        Column(box.clip(shape).background(bg).then(pad),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text(r.label, fontSize = (size - 1).sp, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            Text(r.label, fontSize = (size - 1).sp, lineHeight = ((size - 1) * 1.2f).sp, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Text(time, fontSize = (size + 3).sp, color = ink, style = ZDigits,
+                Text(time, fontSize = (size + 3).sp, lineHeight = ((size + 3) * 1.2f).sp, color = ink, style = ZDigits,
                     fontWeight = if (isNext) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (cd.isNotBlank()) Text("in $cd", fontSize = (size - 2).sp, color = ink, maxLines = 1)
+            if (cd.isNotBlank()) Text("in $cd", fontSize = (size - 2).sp, lineHeight = ((size - 2) * 1.2f).sp, color = ink, maxLines = 1)
         }
     } else {
         Text(Bidi.ltrLine("${r.label}  $time" + if (cd.isBlank()) "" else " ($cd)"), color = ink,
@@ -286,13 +296,20 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
                 color = if (note.isNotBlank()) warning else if (onVideo) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = (size - 1).sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = modifier)
         } else if (plan != null) {
-            Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // Scrolls only when the chips cannot fit even at the smallest size; otherwise the grid sits centered, with no scrolling.
+            val scrolls = fitHeightDp > 0f && !plan.fits
+            val colMod = modifier
+                .then(if (fitHeightDp > 0f) Modifier.fillMaxSize() else Modifier)
+                .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            Column(colMod, horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = if (scrolls) Arrangement.spacedBy(5.dp) else Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
                 if (note.isNotBlank()) Text(note, color = warning, fontSize = (plan.size - 1).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 balanced(rows, plan.rows).forEach { line ->
                     Row(Modifier.fillMaxWidth().height(plan.rowH.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         line.forEach { r ->
                             val past = s.zDimPast && !r.time.isAfter(now) && r.time.toLocalDate() == today
-                            ZChip(r, r === next, past, s.use24h, now, true, plan.size, onVideo, Modifier.weight(1f).fillMaxHeight(), fill = true)
+                            ZChip(r, r === next, past, s.use24h, now, true, plan.size, onVideo, Modifier.weight(1f).fillMaxHeight(), fill = true,
+                                showCountdown = plan.countdown)
                         }
                     }
                 }
@@ -320,19 +337,15 @@ fun ZmanimUnderFeed(s: AppSettings, modifier: Modifier = Modifier, overlay: Bool
 @Composable
 fun ZmanimCard(s: AppSettings, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
-    // Same corner radius as the other tiles; 10 dp of padding keeps the corner chips clear of the rounded corners.
+    // Same corner radius as the other tiles; 8 dp of padding keeps the corner chips clear of the rounded corners.
     Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
-        BoxWithConstraints {
-            val scroll = if (constraints.hasBoundedHeight) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
-                else Modifier.fillMaxWidth()
-            val fitW = (maxWidth - 20.dp).value
-            val fitH = if (constraints.hasBoundedHeight) (maxHeight - 20.dp).value else 0f
-            Column(scroll.padding(10.dp), verticalArrangement = Arrangement.Center) {
-                if (s.zFields.none { it.spot == ZSpot.CARD }) {
-                    Text("Choose zmanim for this card in Settings \u2192 Zmanim.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(6.dp))
-                } else ZLine(s, ZSpot.CARD, Modifier.fillMaxWidth(), twoLine = true,
-                    size = s.zFeedTextSp.coerceIn(12, 22), onVideo = false, fill = true, fitWidthDp = fitW, fitHeightDp = fitH)
-            }
+        BoxWithConstraints(Modifier.padding(8.dp)) {
+            val bounded = constraints.hasBoundedHeight
+            if (s.zFields.none { it.spot == ZSpot.CARD }) {
+                Text("Choose zmanim for this card in Settings \u2192 Zmanim.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(6.dp))
+            } else ZLine(s, ZSpot.CARD, Modifier.fillMaxWidth(), twoLine = true,
+                size = s.zFeedTextSp.coerceIn(12, 22), onVideo = false, fill = true,
+                fitWidthDp = maxWidth.value, fitHeightDp = if (bounded) maxHeight.value else 0f)
         }
     }
 }
