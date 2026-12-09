@@ -13,6 +13,7 @@ import app.camdeck.data.ExtraPrefs
 internal enum class TextArea(val label: String) {
     DASHBOARD("Dashboard text"), SETTINGS("Settings text"), FACT("Daily fact"), VORT("Friday vort"),
     EVENT_DETAILS("Calendar event details"), PHOTO_VIEWER("Photo viewer"),
+    FORECAST("Full weather forecast"), CALENDAR("Full calendar"),
 }
 
 private val tileAreas = listOf(
