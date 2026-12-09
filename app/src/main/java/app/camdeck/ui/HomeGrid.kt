@@ -51,6 +51,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -123,6 +124,9 @@ private fun tileTitle(key: String, context: android.content.Context): String {
     }
     return label?.let { "Widget: $it" } ?: "Widget #$id"
 }
+
+/** Cards with scrolling inside them, rebuilt (back to the start) when the screen is left alone. */
+private val RESET_ON_IDLE = setOf("month", "agenda", "weather", "zmanim")
 
 // ------------------------------------------------------------------ drag state
 
@@ -233,17 +237,29 @@ fun HomeGrid(
         PinDialog(expected = settings.pin, onSuccess = { askPin = false; startEditing() }, onDismiss = { askPin = false })
     }
 
+    // Bumped once each time the screen is left alone: the calendar, events, weather and zmanim
+    // cards are rebuilt, so whatever was scrolled inside them (month grid, holiday list, hours,
+    // days) and a month you paged to go back to the start.
+    var idleEpoch by remember { mutableIntStateOf(0) }
+
     // Back to the top: when edit mode closes, and whenever the screen has been left alone.
     LaunchedEffect(editing, settings.homeReturnSec) {
         if (editing) return@LaunchedEffect
         fixedScroll.scrollTo(0)
         val limitMs = (if (settings.homeReturnSec > 0) settings.homeReturnSec else 90).coerceAtLeast(20) * 1000L
+        var reset = false
         while (true) {
             delay(3_000)
             if (AppState.idleMs() > limitMs) {
                 for (st in listOf(fixedScroll, leftScroll, rightScroll)) {
                     if (st.value > 0 && !st.isScrollInProgress) launch { st.animateScrollTo(0) }
                 }
+                if (!reset) {
+                    reset = true
+                    idleEpoch++
+                }
+            } else {
+                reset = false
             }
         }
     }
@@ -292,11 +308,13 @@ fun HomeGrid(
                     .offset(ax, ay)
                     .size(pw(t.w), ph(t.h))
             ) {
-                TileContent(
-                    t, activity, settings, cams, focusedId, onFocus,
-                    updateReady, setupIncomplete, onOpenSettings, pw(t.w), ph(t.h),
-                    Modifier.fillMaxSize()
-                )
+                key(if (t.key in RESET_ON_IDLE) idleEpoch else 0) {
+                    TileContent(
+                        t, activity, settings, cams, focusedId, onFocus,
+                        updateReady, setupIncomplete, onOpenSettings, pw(t.w), ph(t.h),
+                        Modifier.fillMaxSize()
+                    )
+                }
                 if (editing) {
                     EditOverlay(
                         title = tileTitle(t.key, context),
@@ -446,16 +464,17 @@ fun HomeGrid(
             GearButton(setupIncomplete, onOpenSettings, Modifier.align(Alignment.TopEnd).padding(4.dp).alpha(0.5f))
         }
 
-        // Edit button, quiet in the corner.
+        // Edit button: a small, faint dot tucked into the rounded-off corner of the last tile, so
+        // it no longer sits on top of the calendar. Press and hold any empty spot works too.
         if (!editing) {
             Surface(
                 onClick = { requestEdit() },
                 shape = CircleShape,
-                color = Palette.Surface.copy(alpha = 0.55f),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp).size(44.dp).alpha(0.6f)
+                color = Palette.Surface.copy(alpha = 0.5f),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp).size(30.dp).alpha(0.35f)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Edit, contentDescription = "Edit home screen", tint = Palette.TextDim, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Filled.Edit, contentDescription = "Edit home screen", tint = Palette.TextDim, modifier = Modifier.size(14.dp))
                 }
             }
         }
