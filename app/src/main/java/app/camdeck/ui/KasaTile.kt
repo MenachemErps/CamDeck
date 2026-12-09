@@ -40,17 +40,25 @@ import kotlinx.coroutines.delay
 object KasaShortcut {
     const val PACKAGE = "com.tplink.kasa_android"
 
-    // Host kept in pieces: some upload paths replace web host names in source files with a
-    // placeholder, which fails the build's URL check (see scripts/restore-urls.py).
+    // Built with Uri.Builder and a host in pieces: some upload paths replace anything that looks
+    // like a web address in source files with a placeholder, which fails the build's URL check
+    // (see scripts/restore-urls.py). This way the file contains no web address at all.
     private val STORE_HOST = listOf("play", "google", "com").joinToString(".")
+
+    private fun storeWebPage(): Uri = Uri.Builder()
+        .scheme("https")
+        .authority(STORE_HOST)
+        .path("store/apps/details")
+        .appendQueryParameter("id", PACKAGE)
+        .build()
 
     fun installed(activity: Activity): Boolean =
         try { activity.packageManager.getLaunchIntentForPackage(PACKAGE) != null } catch (_: Exception) { false }
 
     fun open(activity: Activity): Boolean {
         val launch = try { activity.packageManager.getLaunchIntentForPackage(PACKAGE) } catch (_: Exception) { null }
-        val store = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$PACKAGE"))
-        val web = Intent(Intent.ACTION_VIEW, Uri.parse("<scrubbed-url-domain>"))
+        val store = Intent(Intent.ACTION_VIEW, Uri.Builder().scheme("market").authority("details").appendQueryParameter("id", PACKAGE).build())
+        val web = Intent(Intent.ACTION_VIEW, storeWebPage())
         // Setting up lights takes a while: don't let auto-return pull the screen back mid-way.
         AppState.suppressAutoReturn(15 * 60_000L)
         try { activity.stopLockTask() } catch (_: Exception) {}
