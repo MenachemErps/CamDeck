@@ -44,10 +44,7 @@ jobs:
         with:
           gradle-version: '8.14.3'
 
-      # Android Studio needs the Gradle wrapper (gradlew, gradlew.bat, gradle/wrapper/). It is
-      # generated here once, with the same Gradle version CI builds with, and committed back so
-      # the project opens and syncs in Android Studio. Later runs see it and skip this step.
-      # A failed push never fails the build; it is simply tried again on the next run.
+      # Generate the Android Studio wrapper once, if it is missing.
       - name: Gradle wrapper for Android Studio
         id: wrapper
         run: |
@@ -62,8 +59,6 @@ jobs:
             git push || echo "::warning::Couldn't push the Gradle wrapper; it will be added on the next build."
           fi
 
-      # The signing key lives only in repository secrets, never in the repository.
-      # Without it the APK is debug-signed, uploaded as a build artifact, and no release is published.
       - name: Signing key from secrets
         id: key
         env:
@@ -78,7 +73,7 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build release APK
+      - name: Test and build release APK
         id: build
         env:
           VERSION_CODE: ${{ github.run_number }}
@@ -87,9 +82,9 @@ jobs:
           CAMDECK_KEY_PASSWORD: ${{ secrets.CAMDECK_KEY_PASSWORD }}
         run: |
           set -o pipefail
-          gradle --no-daemon :app:assembleRelease 2>&1 | tee build.log
+          trap 'rm -f keystore/camdeck.jks' EXIT
+          gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease 2>&1 | tee build.log
           cp app/build/outputs/apk/release/app-release.apk "CamDeck-1.0.${{ github.run_number }}.apk"
-          rm -f keystore/camdeck.jks
 
       - name: Upload APK artifact
         id: upload
@@ -98,7 +93,6 @@ jobs:
           name: CamDeck-1.0.${{ github.run_number }}
           path: CamDeck-*.apk
 
-      # Only main publishes a release, so test branches never reach the in-app updater.
       - name: Publish GitHub release
         id: release
         if: steps.key.outputs.signed == 'true' && github.ref == 'refs/heads/main'
@@ -130,9 +124,9 @@ jobs:
             echo "- upload: ${{ steps.upload.outcome }}"
             echo "- release: ${{ steps.release.outcome }}"
             echo
-            echo "### Compiler errors"
+            echo "### Compiler and test errors"
             echo '```'
-            grep -E "^e: |^w: .*error|error:|ERROR:|Could not (find|resolve)" build.log | head -n 120 || true
+            grep -E "^e: |^w: .*error|error:|ERROR:|Could not (find|resolve)| FAILED|tests completed" build.log | head -n 120 || true
             echo '```'
             echo
             echo "### What went wrong"
