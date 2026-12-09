@@ -559,13 +559,19 @@ private fun TileContent(
         }
         // Your PIN-locked shortcut into the Kasa app.
         "kasa" -> KasaTile(activity, settings, modifier)
+        // A long, low music tile (like a strip under the camera) gets the wide player bar;
+        // a squarer one keeps the regular card.
+        "music" -> if (tileW >= 460.dp && tileW > tileH * 3f) {
+            MusicStrip(modifier)
+        } else {
+            PanelItemView(activity, settings, PanelItem.Music, compact = true, modifier = modifier)
+        }
         else -> {
             val item: PanelItem? = when (t.key) {
                 "weather" -> PanelItem.Weather
                 "month" -> PanelItem.Month
                 "agenda" -> PanelItem.Agenda
                 "zmanim" -> PanelItem.Daily
-                "music" -> PanelItem.Music
                 "photos" -> PanelItem.Photos
                 else -> settings.widgets.firstOrNull { "w${it.id}" == t.key }?.let { PanelItem.Widget(it) }
             }
