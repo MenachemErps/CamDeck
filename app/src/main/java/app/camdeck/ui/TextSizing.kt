@@ -2,13 +2,7 @@ package app.camdeck.ui
 
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import app.camdeck.data.ExtraPrefs
@@ -79,14 +73,14 @@ internal fun TextSizeSettings() {
             Hint("If larger text doesn't fit, enlarge the tile from Edit home screen.")
             ResetSizes("Reset tile text sizes", "tile:", x.textSizes)
         }
-        var expanded by remember { mutableStateOf(false) }
-        SectionHeader("Grid clock text", "Adjust individual lines in both clock tile shapes. Classic mode uses the dashboard text size.")
-        SettingsCard {
-            SwitchRow("Show individual clock text controls", null, expanded) { expanded = it }
-            if (expanded) {
-                ClockText.entries.forEach { line -> SizeChoice(line.key, line.label, x.textSizes) }
-                ResetSizes("Reset clock line sizes", "clock:", x.textSizes)
-            }
+    }
+    var expanded by remember { mutableStateOf(false) }
+    SectionHeader("Clock text", "Adjust individual lines in Grid and Classic. The camera overlay uses the same sizes for time, Hebrew date, and events.")
+    SettingsCard {
+        SwitchRow("Show individual clock text controls", null, expanded) { expanded = it }
+        if (expanded) {
+            ClockText.entries.forEach { line -> SizeChoice(line.key, line.label, x.textSizes) }
+            ResetSizes("Reset clock line sizes", "clock:", x.textSizes)
         }
     }
 }
