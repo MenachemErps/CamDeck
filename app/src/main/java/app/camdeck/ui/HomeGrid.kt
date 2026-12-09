@@ -557,7 +557,7 @@ private fun TileContent(
         } else {
             ClockTileBar(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         }
-        // Your PIN-locked shortcut into the Kasa app.
+        // Your PIN-locked shortcut into the Kasa / Tapo apps.
         "kasa" -> KasaTile(activity, settings, modifier)
         // A long, low music tile (like a strip under the camera) gets the wide player bar;
         // a squarer one keeps the regular card.
@@ -861,12 +861,14 @@ private fun AddTileDialog(keys: List<String>, name: (String) -> String, onPick: 
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp
             )
         }
-        FlowRowSimple(keys.map { k ->
+        // Shortcuts first, so they're never hidden at the bottom of the list.
+        val ordered = keys.sortedBy { if (it == "kasa") 0 else 1 }
+        FlowRowSimple(ordered.map { k ->
             @Composable {
                 val (w, h) = HomeLayout.defaultSize(k)
                 Column(
                     Modifier
-                        .width(176.dp)
+                        .width(150.dp)
                         .clip(RoundedCornerShape(20.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                         .clickable { onPick(k) }
