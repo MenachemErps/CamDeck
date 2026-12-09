@@ -3,6 +3,7 @@ package app.camdeck.data
 import android.content.Context
 import android.content.SharedPreferences
 import app.camdeck.AppState
+import app.camdeck.util.EventLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -18,6 +19,10 @@ import org.json.JSONObject
  *    rewrote the settings, and every settings change rewrote all the cached data;
  *  - "camdeck_music": the music queue and position, saved while music plays.
  * Old cache entries are moved out of the settings file once, the first time this version runs.
+ *
+ * If the saved settings can't be read, they are never overwritten with the defaults on start:
+ * the unreadable text is kept as "settings_corrupt", the event log says so, and [loadFailed] is
+ * set so the screen can show it. The stored settings are only replaced once a setting is changed.
  */
 object Prefs {
     private lateinit var sp: SharedPreferences
@@ -26,6 +31,10 @@ object Prefs {
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings
     val current: AppSettings get() = _settings.value
+
+    /** True when the saved settings couldn't be read at start and defaults are being used. */
+    @Volatile var loadFailed: Boolean = false
+        private set
 
     /** True once [init] has run and saved settings can be read. */
     val ready: Boolean get() = ::sp.isInitialized
@@ -44,11 +53,22 @@ object Prefs {
         moveOldCache(main)
         val raw = main.getString("settings", null)
         val loaded = load(raw)
-        _settings.value = loaded
-        // Save straight away when something was migrated, so the old values are gone for good.
-        if (raw != null) {
-            val json = loaded.toJson().toString()
-            if (json != raw) main.edit().putString("settings", json).apply()
+        if (loaded == null) {
+            // Unreadable: keep the original text, use defaults for now, and don't overwrite it.
+            loadFailed = true
+            main.edit().putString("settings_corrupt", raw).putLong("settings_corrupt_at", System.currentTimeMillis()).apply()
+            try {
+                EventLog.log("Settings", "Saved settings couldn't be read; using defaults. The original is kept as settings_corrupt.")
+            } catch (_: Throwable) {
+            }
+            _settings.value = migrate(AppSettings())
+        } else {
+            _settings.value = loaded
+            // Save straight away when something was migrated, so the old values are gone for good.
+            if (raw != null) {
+                val json = loaded.toJson().toString()
+                if (json != raw) main.edit().putString("settings", json).apply()
+            }
         }
         sp = main   // last: [ready] only turns true once every store is set up
     }
@@ -71,9 +91,10 @@ object Prefs {
         r.apply()
     }
 
-    private fun load(raw: String?): AppSettings {
+    /** The saved settings, defaults when nothing is saved, or null when they can't be read. */
+    private fun load(raw: String?): AppSettings? {
         if (raw == null) return migrate(AppSettings())
-        return try { migrate(AppSettings.fromJson(JSONObject(raw))) } catch (_: Exception) { migrate(AppSettings()) }
+        return try { migrate(AppSettings.fromJson(JSONObject(raw))) } catch (_: Exception) { null }
     }
 
     /** Changes settings. Also counts as activity, so an idle timer doesn't close a screen mid-edit. */

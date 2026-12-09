@@ -12,32 +12,38 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import app.camdeck.AppState
 import app.camdeck.data.AppSettings
+import app.camdeck.lights.LightStore
+import app.camdeck.lights.LightSync
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.delay
 
@@ -100,13 +106,25 @@ object KasaShortcut {
  * "Set Shabbos lighting": a home-screen tile that asks for the PIN, then offers CamDeck's own
  * schedule screen (saved on the Kasa switches) or opening Kasa / Tapo.
  * With no PIN set it refuses, so the lights can't be changed by anyone passing by.
+ * When CamDeck's schedules are on, the tile also shows whether the switches were checked
+ * recently, so a problem is seen before Shabbos without opening anything.
  */
 @Composable
 internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: Modifier) {
+    val context = LocalContext.current
+    remember { LightStore.init(context); true }
     var askPin by remember { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
     var plan by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
+    val cfg by LightStore.config.collectAsState()
+    val rep by LightSync.report.collectAsState()
+    val minute by produceState(0L) {
+        while (true) {
+            value = System.currentTimeMillis() / 60_000
+            delay(60_000)
+        }
+    }
 
     LaunchedEffect(note) {
         if (note != null) {
@@ -115,12 +133,27 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
         }
     }
 
+    // Readiness of CamDeck's schedules, from the last time every switch was actually read back.
+    val lights: Pair<String, Color>? = remember(cfg.enabled, rep, minute) {
+        if (!cfg.enabled) {
+            null
+        } else {
+            val at = LightStore.realAt()
+            when {
+                at == 0L -> "\u26A0 Lights not checked yet" to Palette.Warn
+                !LightStore.realOk() -> "\u26A0 Shabbos lighting needs attention" to Palette.Bad
+                System.currentTimeMillis() - at > LightSync.STALE_MS -> "\u26A0 Lights last checked ${lightAgo(at)}" to Palette.Warn
+                else -> "\u2713 Lights checked ${lightAgo(at)}" to Palette.Good
+            }
+        }
+    }
+
     val shape = RoundedCornerShape(24.dp)
     BoxWithConstraints(
         modifier
             .clip(shape)
             .background(Brush.linearGradient(listOf(Palette.CardHi, Palette.Card)))
-            .border(1.dp, Palette.Stroke.copy(alpha = 0.6f), shape)
+            .border(1.dp, if (lights != null && lights.second != Palette.Good) lights.second.copy(alpha = 0.7f) else Palette.Stroke.copy(alpha = 0.6f), shape)
             .clickable {
                 if (settings.pin.isBlank()) note = "Set a PIN in Settings first" else askPin = true
             }
@@ -130,8 +163,12 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
         val iconSp = with(density) { minOf(maxHeight * (if (wide) 0.45f else 0.3f), 56.dp).toSp() }
         val titleSp = with(density) { minOf(maxHeight * (if (wide) 0.2f else 0.14f), 24.dp).coerceAtLeast(13.dp).toSp() }
         val subSp = with(density) { (titleSp.toDp() * 0.62f).coerceAtLeast(11.dp).toSp() }
-        val sub = note ?: "\uD83D\uDD12 PIN \u00B7 schedules, Kasa or Tapo"
-        val subColor = if (note != null) Palette.Bad else Palette.TextDim
+        val sub = note ?: lights?.first ?: "\uD83D\uDD12 PIN \u00B7 schedules, Kasa or Tapo"
+        val subColor = when {
+            note != null -> Palette.Bad
+            lights != null -> lights.second
+            else -> Palette.TextDim
+        }
 
         @Composable
         fun Texts(center: Boolean) {
