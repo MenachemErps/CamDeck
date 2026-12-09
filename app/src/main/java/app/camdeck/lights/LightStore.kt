@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -21,8 +24,8 @@ data class LightDevice(val id: String, val ip: String, val name: String, val mod
 /** Which plan a holy day uses. A day that is both Shabbos and Yom Tov uses the Yom Tov plan. */
 enum class Occasion(val label: String) {
     SHABBOS("Shabbos"),
-    YT1("Yom Tov · 1st day"),
-    YT2("Yom Tov · 2nd day"),
+    YT1("Yom Tov \u00b7 1st day"),
+    YT2("Yom Tov \u00b7 2nd day"),
 }
 
 /** [EVE] = the night before (Friday night / Erev Yom Tov night). [DAY] = the day itself. */
@@ -61,17 +64,26 @@ data class LightConfig(
     val steps: List<LightStep> = emptyList(),
 )
 
+/** Whether the saved Kasa password can be used. [UNREADABLE]: saved, but this tablet can't decrypt it any more. */
+enum class PasswordState { NONE, OK, UNREADABLE }
+
 /**
  * Everything the Shabbos-lighting feature keeps on the tablet, in its own file so it can't disturb
- * the rest of the settings. The Kasa password is encrypted with a key that only this app on this
- * tablet can use (Android Keystore). [owned] remembers which schedule rules on each switch CamDeck
- * wrote, so it never touches the ones made in the Kasa app.
+ * the rest of the settings. The file is kept out of Android backups (see res/xml/backup_rules.xml),
+ * so the password never leaves the tablet.
+ *
+ * The Kasa password is encrypted with a key that only this app on this tablet can use (Android
+ * Keystore). The "owned" lists remember which schedule rules on each switch CamDeck wrote, so it
+ * never touches the ones made in the Kasa app.
  */
 object LightStore {
     private const val FILE = "camdeck_lights"
+    private const val LOG_LINES = 300
     private var sp: SharedPreferences? = null
     private val _config = MutableStateFlow(LightConfig())
     val config: StateFlow<LightConfig> = _config
+    private val _log = MutableStateFlow<List<String>>(emptyList())
+    val log: StateFlow<List<String>> = _log
 
     @Synchronized
     fun init(context: Context) {
@@ -83,6 +95,12 @@ object LightStore {
         } catch (_: Exception) {
             LightConfig()
         }
+        _log.value = try {
+            val a = JSONArray(p.getString("log", null) ?: "[]")
+            (0 until a.length()).map { a.optString(it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     @Synchronized
@@ -92,11 +110,20 @@ object LightStore {
         sp?.edit()?.putString("config", toJson(n).toString())?.apply()
     }
 
+    // ------------------------------------------------------------------ password
+
+    fun passwordState(): PasswordState {
+        val raw = sp?.getString("pw", null) ?: return PasswordState.NONE
+        return if (SecretBox.open(raw) != null) PasswordState.OK else PasswordState.UNREADABLE
+    }
+
     fun password(): String = sp?.getString("pw", null)?.let { SecretBox.open(it) } ?: ""
-    fun hasPassword(): Boolean = password().isNotEmpty()
+    fun hasPassword(): Boolean = passwordState() == PasswordState.OK
     fun setPassword(p: String) {
         sp?.edit()?.putString("pw", SecretBox.seal(p))?.apply()
     }
+
+    // ------------------------------------------------------------------ rules on the switches
 
     fun owned(deviceId: String): Set<String> = sp?.getStringSet("owned_$deviceId", null)?.toSet() ?: emptySet()
     fun setOwned(deviceId: String, ids: Set<String>) {
@@ -108,12 +135,48 @@ object LightStore {
         sp?.edit()?.putStringSet("test_$deviceId", HashSet(ids))?.commit()
     }
 
+    /** Test rules are left alone until this time (the test is still running), then removed. */
+    fun testUntil(deviceId: String): Long = sp?.getLong("test_until_$deviceId", 0L) ?: 0L
+    fun setTestUntil(deviceId: String, at: Long) {
+        sp?.edit()?.putLong("test_until_$deviceId", at)?.commit()
+    }
+
+    fun anyTestRules(): Boolean = _config.value.devices.any { testIds(it.id).isNotEmpty() }
+
+    /** True once a switch has refused a brightness inside a schedule rule: its rules are on/off only. */
+    fun noBrightness(deviceId: String): Boolean = sp?.getBoolean("nobri_$deviceId", false) ?: false
+    fun setNoBrightness(deviceId: String, v: Boolean) {
+        sp?.edit()?.putBoolean("nobri_$deviceId", v)?.apply()
+    }
+
+    // ------------------------------------------------------------------ results
+
+    /** The last attempt of any kind (including "resting over Shabbos"). */
     fun saveLast(text: String, ok: Boolean, at: Long) {
         sp?.edit()?.putString("last_text", text)?.putBoolean("last_ok", ok)?.putLong("last_at", at)?.apply()
     }
     fun lastText(): String = sp?.getString("last_text", null) ?: ""
     fun lastOk(): Boolean = sp?.getBoolean("last_ok", false) ?: false
     fun lastAt(): Long = sp?.getLong("last_at", 0L) ?: 0L
+
+    /** The last time every switch was actually read back and compared with the plan. */
+    fun saveReal(text: String, ok: Boolean, at: Long) {
+        sp?.edit()?.putString("real_text", text)?.putBoolean("real_ok", ok)?.putLong("real_at", at)?.apply()
+    }
+    fun realText(): String = sp?.getString("real_text", null) ?: ""
+    fun realOk(): Boolean = sp?.getBoolean("real_ok", false) ?: false
+    fun realAt(): Long = sp?.getLong("real_at", 0L) ?: 0L
+
+    /** A short history of what was written and checked, kept apart from the app's busy event log. */
+    @Synchronized
+    fun appendLog(line: String) {
+        val stamp = SimpleDateFormat("EEE MMM d HH:mm", Locale.US).format(Date())
+        val next = (_log.value + "$stamp  $line").takeLast(LOG_LINES)
+        _log.value = next
+        val a = JSONArray()
+        next.forEach { a.put(it) }
+        sp?.edit()?.putString("log", a.toString())?.apply()
+    }
 
     // ------------------------------------------------------------------ JSON
 
@@ -192,12 +255,13 @@ private object SecretBox {
         return Base64.encodeToString(c.iv + ct, Base64.NO_WRAP)
     }
 
-    fun open(s: String): String = try {
+    /** The password, or null when it can't be decrypted on this tablet. */
+    fun open(s: String): String? = try {
         val b = Base64.decode(s, Base64.DEFAULT)
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12))
         String(c.doFinal(b, 12, b.size - 12), Charsets.UTF_8)
     } catch (_: Exception) {
-        ""
+        null
     }
 }

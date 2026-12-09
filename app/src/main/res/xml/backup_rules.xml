@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older: back up everything except the Shabbos-lighting file, which holds the
+     encrypted Kasa password (its key can't leave the tablet, so a restored copy is useless). -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="camdeck_lights.xml" />
+</full-backup-content>

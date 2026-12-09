@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer: same as backup_rules.xml, for cloud backup and moving to a new device. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="camdeck_lights.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="camdeck_lights.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -6,6 +6,8 @@ import app.camdeck.util.SunCalc
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** One thing a switch should do at one moment. */
 data class PlannedEvent(
@@ -17,18 +19,40 @@ data class PlannedEvent(
     val occasion: Occasion,
 )
 
+/** Two steps that give the same switch different orders at the same minute. */
+data class PlanConflict(val deviceId: String, val text: String)
+
+data class PlanResult(
+    val events: List<PlannedEvent>,
+    val conflicts: List<PlanConflict>,
+    /** Steps whose time can't be worked out (for example "sunrise" on the night before). */
+    val invalid: List<String>,
+)
+
 /**
  * Works out, on the tablet with no internet, when each step of the plan happens:
  *  - which days are Shabbos and Yom Tov (Yom Tov from Android's built-in Hebrew calendar; outside
  *    Israel the second days too, inside Israel one day, like the rest of CamDeck);
- *  - the zmanim for those days (sunset / sunrise / tzeis 8.5° from [SunCalc] for the weather
- *    location, good to about a minute; candle lighting = sunset minus the minutes set in
- *    Settings → Zmanim, or tzeis on the second night of Yom Tov and after Shabbos).
+ *  - the zmanim for those days (sunset / sunrise / tzeis 8.5 degrees from [SunCalc] for the
+ *    weather location, good to about a minute; candle lighting = sunset minus the minutes set in
+ *    Settings -> Zmanim, or tzeis on the second night of Yom Tov and after Shabbos).
  */
 class LightPlanner(private val lat: Double?, private val lon: Double?, private val candleMinutes: Int) {
     private val israel = lat != null && lon != null && inIsrael(lat, lon)
 
     val hasLocation: Boolean get() = lat != null && lon != null
+
+    companion object {
+        /** Nothing is written to the switches from this long before candle lighting. */
+        const val WRITE_LOCK_MIN = 60L
+
+        /** Combinations the screen doesn't offer, because they don't mean what they say. */
+        fun allowed(occ: Occasion, part: Part, anchor: Anchor): Boolean = when {
+            part == Part.EVE && anchor == Anchor.SUNRISE -> false
+            occ == Occasion.SHABBOS && part == Part.DAY && anchor == Anchor.CANDLES -> false
+            else -> true
+        }
+    }
 
     /** 1 or 2 when [date] is the first or second day of Yom Tov, else 0. Yom Kippur counts as a first day. */
     fun yomTovDay(date: LocalDate): Int {
@@ -89,20 +113,22 @@ class LightPlanner(private val lat: Double?, private val lon: Double?, private v
     /**
      * Candle lighting on the evening of [day]: sunset minus the candle minutes, except when [day]
      * is itself Shabbos, or Yom Tov running into a second day of Yom Tov: then lighting is after
-     * tzeis (from an existing flame).
+     * tzeis (from an existing flame). Before Shabbos it's always before sunset, even when Friday
+     * is Yom Tov.
      */
     fun candles(day: LocalDate): LocalDateTime? {
         val next = day.plusDays(1)
-        // Before Shabbos it's always before sunset, even when Friday is Yom Tov.
         val afterTzeis = isHoly(day) && (day.dayOfWeek == DayOfWeek.SATURDAY || next.dayOfWeek != DayOfWeek.SATURDAY)
         return if (afterTzeis) tzeis(day) else sunset(day)?.minusMinutes(candleMinutes.toLong())
     }
 
     /**
-     * When [step] happens for the holy day [holy]. Night-before steps with a set time before noon
-     * are taken as after midnight (so "1:00" on Friday night means early Shabbos morning).
+     * When [step] happens for the holy day [holy], or null when it can't be worked out. Night-before
+     * steps with a set time before noon are taken as after midnight (so "1:00" on Friday night means
+     * early Shabbos morning).
      */
     fun timeOf(step: LightStep, holy: LocalDate): LocalDateTime? {
+        if (step.part == Part.EVE && step.anchor == Anchor.SUNRISE) return null
         val base = if (step.part == Part.EVE) holy.minusDays(1) else holy
         val off = step.minutes.toLong()
         val t = when (step.anchor) {
@@ -118,33 +144,58 @@ class LightPlanner(private val lat: Double?, private val lon: Double?, private v
         return t?.withSecond(0)?.withNano(0)
     }
 
-    /** Everything planned after [from] up to and including [to], one entry per switch per minute. */
-    fun events(cfg: LightConfig, from: LocalDateTime, to: LocalDateTime): List<PlannedEvent> {
-        val ids = cfg.devices.map { it.id }.toSet()
+    /** Everything planned after [from] up to and including [to] (first one wins at a clash). */
+    fun events(cfg: LightConfig, from: LocalDateTime, to: LocalDateTime): List<PlannedEvent> = plan(cfg, from, to).events
+
+    /**
+     * Everything planned after [from] up to and including [to], one entry per switch per minute,
+     * plus clashes (two steps giving one switch different orders at the same minute) and steps
+     * whose time can't be worked out.
+     */
+    fun plan(cfg: LightConfig, from: LocalDateTime, to: LocalDateTime): PlanResult {
+        val names = cfg.devices.associate { it.id to it.name }
         val out = LinkedHashMap<String, PlannedEvent>()
+        val conflicts = ArrayList<PlanConflict>()
+        val invalid = LinkedHashSet<String>()
+        val f = DateTimeFormatter.ofPattern("EEE MMM d h:mm a", Locale.US)
         var d = from.toLocalDate().minusDays(1)
         val last = to.toLocalDate().plusDays(2)
         while (!d.isAfter(last)) {
             val occ = occasion(d)
             if (occ != null) {
                 for (step in stepsFor(occ, cfg.steps)) {
+                    if (step.part == Part.EVE && step.anchor == Anchor.SUNRISE) {
+                        invalid += (step.name.ifBlank { "A step" }) + ": \"sunrise\" on the night before doesn't exist; pick another time."
+                        continue
+                    }
                     val t = timeOf(step, d) ?: continue
                     if (!t.isAfter(from) || t.isAfter(to)) continue
                     for (a in step.actions) {
-                        if (a.deviceId !in ids) continue
-                        out["${a.deviceId}@$t"] = PlannedEvent(t, a.deviceId, a.on, if (a.on) a.brightness.coerceIn(1, 100) else 0, step.name, occ)
+                        if (a.deviceId !in names) continue
+                        val e = PlannedEvent(t, a.deviceId, a.on, if (a.on) a.brightness.coerceIn(1, 100) else 0, step.name, occ)
+                        val key = "${a.deviceId}@$t"
+                        val prev = out[key]
+                        if (prev == null) {
+                            out[key] = e
+                        } else if (prev.on != e.on || prev.brightness != e.brightness) {
+                            conflicts += PlanConflict(
+                                a.deviceId,
+                                "${names[a.deviceId]}: two steps at ${t.format(f)} say different things " +
+                                    "(\"${prev.stepName.ifBlank { "unnamed" }}\" and \"${step.name.ifBlank { "unnamed" }}\")."
+                            )
+                        }
                     }
                 }
             }
             d = d.plusDays(1)
         }
-        return out.values.sortedBy { it.at }
+        return PlanResult(out.values.sortedBy { it.at }, conflicts, invalid.toList())
     }
 
     /**
-     * True from half an hour before candle lighting until 20 minutes after tzeis at the end of
-     * Shabbos / Yom Tov. CamDeck writes nothing to the switches then. Without a location it plays
-     * safe: from Friday / Erev Yom Tov noon to Shabbos / Yom Tov night.
+     * True from [WRITE_LOCK_MIN] minutes before candle lighting until 20 minutes after tzeis at the
+     * end of Shabbos / Yom Tov. CamDeck writes nothing to the switches then. Without a location it
+     * plays safe: from Friday / Erev Yom Tov noon to Shabbos / Yom Tov 9 pm.
      */
     fun locked(now: LocalDateTime): Boolean {
         val today = now.toLocalDate()
@@ -153,9 +204,24 @@ class LightPlanner(private val lat: Double?, private val lon: Double?, private v
             if (now.isBefore(end)) return true
         }
         if (isHoly(today.plusDays(1))) {
-            val start = candles(today)?.minusMinutes(30) ?: today.atTime(12, 0)
+            val start = candles(today)?.minusMinutes(WRITE_LOCK_MIN) ?: today.atTime(12, 0)
             if (!now.isBefore(start)) return true
         }
         return false
+    }
+
+    /**
+     * No automatic app updates from Thursday noon (the day before Erev Shabbos / Erev Yom Tov) until
+     * Shabbos / Yom Tov is over, so a new version can't restart the tablet right before or during it.
+     */
+    fun updateFrozen(now: LocalDateTime): Boolean {
+        val today = now.toLocalDate()
+        if (isHoly(today)) {
+            if (isHoly(today.plusDays(1))) return true
+            val end = tzeis(today)?.plusMinutes(20) ?: today.atTime(21, 0)
+            return now.isBefore(end)
+        }
+        if (isHoly(today.plusDays(1))) return true
+        return isHoly(today.plusDays(2)) && now.hour >= 12
     }
 }

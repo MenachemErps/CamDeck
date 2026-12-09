@@ -19,14 +19,19 @@ import javax.crypto.spec.SecretKeySpec
 class TpLinkException(message: String, val code: Int = 0) : Exception(message)
 
 /**
- * Talks to one TP-Link Kasa / Tapo "smart" device (like the HS220 v3) on the home network only.
- * Nothing goes through TP-Link's servers. The device still wants the owner's Kasa login, which is
- * checked by the device itself.
+ * Talks to one TP-Link Kasa / Tapo "smart" device on the home network only. Nothing goes through
+ * TP-Link's servers. The device still wants the owner's Kasa login, which is checked by the device.
+ *
+ * Which protocol: the python-kasa project's sample of an HS220 hardware 3.x (tests/fixtures/smart/
+ * HS220(US)_3.26_1.0.1.json) reports device_type SMART.KASASWITCH, encrypt_type AES, login
+ * version 2, port 80, and a "schedule" component with room for 32 rules. That is the "SMART"
+ * dialect (method / params) spoken here. Older HS220s (hardware 1.x / 2.x) use the original Kasa
+ * protocol instead and are not supported; the Test screen says so.
  *
  * Two ways in, tried in this order (the device picks):
  *  - AES ("securePassthrough"): RSA handshake, then login_device, then encrypted requests.
- *    Used by the HS220 v3 according to the python-kasa project's sample of that switch.
- *  - KLAP: two-step seed handshake, then signed AES requests. Newer firmware uses this.
+ *  - KLAP v2: two-step seed handshake, then signed AES requests (newer firmware).
+ * Neither sends the password to a host that hasn't first answered the handshake correctly.
  *
  * Every call is blocking: use it from a background thread.
  */
@@ -39,8 +44,10 @@ class TpLinkClient(val host: String, private val email: String, private val pass
         const val ERR_NOT_DEVICE = -90001
         const val ERR_LOGIN = -90002
         const val ERR_HTTP = -90003
+        /** A write was sent but no answer came back: it may or may not have been applied. */
+        const val ERR_AMBIGUOUS = -90004
 
-        /** Codes after which a fresh handshake usually fixes things. */
+        /** Codes after which a fresh handshake usually fixes things (the request was not carried out). */
         private val SESSION_CODES = setOf(9999, 1002, 1003, -1012, ERR_HTTP)
         private const val SESSION_MS = 20 * 60_000L
 
@@ -56,7 +63,8 @@ class TpLinkClient(val host: String, private val email: String, private val pass
             -1002, -1003, -1001 -> "The switch doesn't support this request"
             9999, 1002, 1003, -1012 -> "The connection to the switch expired"
             ERR_HTTP -> "No answer from the switch"
-            ERR_NOT_DEVICE -> "This isn't a Kasa or Tapo switch"
+            ERR_AMBIGUOUS -> "The switch didn't answer after a change was sent"
+            ERR_NOT_DEVICE -> "This device doesn't speak the newer Kasa protocol CamDeck uses"
             else -> "The switch answered with error $code"
         }
     }
@@ -77,15 +85,26 @@ class TpLinkClient(val host: String, private val email: String, private val pass
     private var klapSig: ByteArray? = null
     private var klapSeq = 0
 
-    /** Sends one request ("get_device_info", "add_schedule_rule", ...) and returns its "result". */
+    /** "AES" or "KLAP" once connected, otherwise "". */
+    val protocol: String get() = kind?.name ?: preferred?.name ?: ""
+
+    /**
+     * Sends one request ("get_device_info", "add_schedule_rule", ...) and returns its "result".
+     * With [retry] = false (used for changes), a lost answer is not retried: it is reported as
+     * [ERR_AMBIGUOUS] so the caller can read the switch back and see whether it was applied, instead
+     * of maybe applying it twice. A request the switch refused because the session expired is
+     * still retried, since it was not carried out.
+     */
     @Synchronized
-    fun call(method: String, params: JSONObject? = null): JSONObject {
+    fun call(method: String, params: JSONObject? = null, retry: Boolean = true): JSONObject {
         var last: Exception? = null
         for (attempt in 0 until 2) {
+            var sent = false
             try {
                 ensureSession()
                 val req = JSONObject().put("method", method).put("request_time_milis", System.currentTimeMillis())
                 if (params != null) req.put("params", params)
+                sent = true
                 val resp = if (kind == Kind.KLAP) klapSend(req) else aesSend(req, useToken = true)
                 val code = resp.optInt("error_code", -1)
                 if (code == 0) return resp.optJSONObject("result") ?: JSONObject()
@@ -96,9 +115,11 @@ class TpLinkClient(val host: String, private val email: String, private val pass
                 last = e
             } catch (e: IOException) {
                 reset()
+                if (sent && !retry) throw TpLinkException(errorText(ERR_AMBIGUOUS) + " (${e.message ?: "timeout"})", ERR_AMBIGUOUS)
                 last = e
             } catch (e: JSONException) {
                 reset()
+                if (sent && !retry) throw TpLinkException(errorText(ERR_AMBIGUOUS) + " (unreadable answer)", ERR_AMBIGUOUS)
                 last = e
             }
         }
@@ -123,6 +144,7 @@ class TpLinkClient(val host: String, private val email: String, private val pass
         reset()
         val order = if (preferred == Kind.KLAP) listOf(Kind.KLAP, Kind.AES) else listOf(Kind.AES, Kind.KLAP)
         var lastErr: TpLinkException? = null
+        var unreachable = true
         for (k in order) {
             try {
                 if (k == Kind.AES) aesConnect() else klapConnect()
@@ -132,15 +154,18 @@ class TpLinkClient(val host: String, private val email: String, private val pass
                 return
             } catch (e: TpLinkException) {
                 if (e.code == ERR_LOGIN) throw e
+                if (e.code != ERR_HTTP) unreachable = false
                 lastErr = e
             } catch (e: IOException) {
                 lastErr = TpLinkException("No answer from $host (${e.message})", ERR_HTTP)
             } catch (e: JSONException) {
-                lastErr = TpLinkException("$host isn't a Kasa or Tapo switch", ERR_NOT_DEVICE)
+                unreachable = false
+                lastErr = TpLinkException(errorText(ERR_NOT_DEVICE), ERR_NOT_DEVICE)
             }
             cookie = null
         }
-        throw lastErr ?: TpLinkException("$host isn't a Kasa or Tapo switch", ERR_NOT_DEVICE)
+        if (unreachable) throw TpLinkException("No answer from the switch at $host", ERR_HTTP)
+        throw TpLinkException(errorText(ERR_NOT_DEVICE) + " (${lastErr?.message ?: "no handshake"})", ERR_NOT_DEVICE)
     }
 
     // ------------------------------------------------------------------ AES (securePassthrough)
@@ -209,7 +234,7 @@ class TpLinkClient(val host: String, private val email: String, private val pass
         return JSONObject(plain)
     }
 
-    // ------------------------------------------------------------------ KLAP
+    // ------------------------------------------------------------------ KLAP (v2)
 
     private fun klapAuth(user: String, pass: String): ByteArray =
         sha256(sha1(user.toByteArray(Charsets.UTF_8)) + sha1(pass.toByteArray(Charsets.UTF_8)))
