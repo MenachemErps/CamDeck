@@ -226,22 +226,31 @@ private fun <T> balanced(items: List<T>, rowCount: Int): List<List<T>> {
     }
 }
 
+/**
+ * One zman. [chipTint] and [nextTint] are the colors chosen in Settings \u2192 Colors for the Zmanim card's time boxes and
+ * next-time box; null means the theme colors, as before.
+ */
 @Composable
 private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now: LocalDateTime, twoLine: Boolean, size: Int, onVideo: Boolean,
-    modifier: Modifier = Modifier, fill: Boolean = false, showCountdown: Boolean = true) {
+    modifier: Modifier = Modifier, fill: Boolean = false, showCountdown: Boolean = true,
+    chipTint: BlockColors? = null, nextTint: BlockColors? = null) {
     val colors = MaterialTheme.colorScheme
     val weekly = r.key in DailyZmanim.WEEKLY_KEYS
     val bg = when {
         onVideo && isNext -> Color(0xFF23456A)
         onVideo -> Color.Transparent
+        isNext && nextTint != null -> nextTint.fill
         isNext -> colors.tertiaryContainer
+        chipTint != null -> if (past) chipTint.fill.let { it.copy(alpha = it.alpha * 0.55f) } else chipTint.fill
         weekly && !past -> colors.secondaryContainer
         past -> colors.surfaceContainerLow
         else -> colors.surfaceContainerHigh
     }
     val ink = when {
         onVideo -> if (past) Color(0xFFD4DCE9) else Color.White
+        isNext && nextTint != null -> nextTint.ink
         isNext -> colors.onTertiaryContainer
+        chipTint != null -> if (past) chipTint.ink.copy(alpha = 0.65f) else chipTint.ink
         weekly && !past -> colors.onSecondaryContainer
         past -> colors.onSurfaceVariant
         else -> colors.onSurface
@@ -284,6 +293,10 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
     val warning = if (onVideo) Color(0xFFFFDEA0) else Palette.Warn
     val dir = if (s.zNames == ZNames.HEBREW) LayoutDirection.Rtl else LayoutDirection.Ltr
     val fontScale = LocalDensity.current.fontScale
+    // Colors chosen in Settings \u2192 Colors apply to the Zmanim card only, not to the clock or the camera overlay.
+    val onCard = spot == ZSpot.CARD && !onVideo
+    val chipTint = if (onCard && tintCustom(TintSlot.ZMAN_CHIPS)) blockColors(TintSlot.ZMAN_CHIPS) else null
+    val nextTint = if (onCard && tintCustom(TintSlot.ZMAN_NEXT)) blockColors(TintSlot.ZMAN_NEXT) else null
     // The card passes its real size, so the chips are laid out in a balanced grid sized to it.
     val plan = if (twoLine && fitWidthDp > 0f && rows.isNotEmpty()) {
         val countdownShown = next?.let { countdown(now, it.time).isNotBlank() } == true
@@ -293,7 +306,7 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
     CompositionLocalProvider(LocalLayoutDirection provides dir) {
         if (rows.isEmpty()) {
             Text(note.ifBlank { if (st.loading) "Loading zmanim\u2026" else "Zmanim: Settings \u2192 Zmanim" },
-                color = if (note.isNotBlank()) warning else if (onVideo) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (note.isNotBlank()) warning else if (onVideo) Color.White else LocalContentColor.current,
                 fontSize = (size - 1).sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = modifier)
         } else if (plan != null) {
             // Scrolls only when the chips cannot fit even at the smallest size; otherwise the grid sits centered, with no scrolling.
@@ -309,7 +322,7 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
                         line.forEach { r ->
                             val past = s.zDimPast && !r.time.isAfter(now) && r.time.toLocalDate() == today
                             ZChip(r, r === next, past, s.use24h, now, true, plan.size, onVideo, Modifier.weight(1f).fillMaxHeight(), fill = true,
-                                showCountdown = plan.countdown)
+                                showCountdown = plan.countdown, chipTint = chipTint, nextTint = nextTint)
                         }
                     }
                 }
@@ -336,9 +349,10 @@ fun ZmanimUnderFeed(s: AppSettings, modifier: Modifier = Modifier, overlay: Bool
 
 @Composable
 fun ZmanimCard(s: AppSettings, modifier: Modifier = Modifier) {
-    val colors = MaterialTheme.colorScheme
+    // Background and text color come from Settings \u2192 Colors \u2192 Zmanim card (the theme's secondary container by default).
+    val tile = blockColors(TintSlot.ZMAN_TILE)
     // Same corner radius as the other tiles; 8 dp of padding keeps the corner chips clear of the rounded corners.
-    Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
+    Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = tile.fill, contentColor = tile.ink) {
         BoxWithConstraints(Modifier.padding(8.dp)) {
             val bounded = constraints.hasBoundedHeight
             if (s.zFields.none { it.spot == ZSpot.CARD }) {
@@ -403,7 +417,7 @@ fun ZmanimSettings(s: AppSettings) {
         SwitchRow("Dim times that passed; highlight the next one with a countdown", null, s.zDimPast) { v -> Prefs.update { it.copy(zDimPast = v) } }
         ChoiceRow("Candle lighting & Shabbos ends: show", listOf(7 to "All week", 2 to "From 2 days before", 1 to "From the day before", 0 to "Only Erev Shabbos & Shabbos"),
             extras.zShabbosDays) { v -> ExtraPrefs.update { it.copy(zShabbosDays = v) } }
-        Hint("Yom Tov works the same way.")
+        Hint("Yom Tov works the same way. The card's colors are in Settings \u2192 Colors.")
     }
     SettingsCard {
         Text("3. Where they show", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)

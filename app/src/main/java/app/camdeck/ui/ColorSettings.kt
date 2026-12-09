@@ -26,11 +26,16 @@ import androidx.compose.ui.unit.dp
 import app.camdeck.AppState
 import app.camdeck.data.ExtraPrefs
 
-/** The colored blocks on the clock tile that have their own color and strength setting. */
-enum class TintSlot(val key: String, val title: String, val hint: String, val sample: String) {
-    TIME("time", "Time and date", "The block with the clock.", "2:20 pm"),
-    HEBREW("hebrew", "Hebrew date", "The block with the Hebrew date, parsha and holiday.", "Hebrew date"),
-    EVENT("event", "Events", "The block that shows your next event.", "7:30 pm Wedding"),
+/** The colored parts of the home screen that have their own color and strength setting. */
+enum class TintSlot(val key: String, val group: String, val title: String, val hint: String, val sample: String) {
+    TIME("time", "Clock tile", "Time and date", "The block with the clock.", "2:20 pm"),
+    HEBREW("hebrew", "Clock tile", "Hebrew date", "The block with the Hebrew date, parsha and holiday.", "Hebrew date"),
+    EVENT("event", "Clock tile", "Events", "The block that shows your next event.", "7:30 pm Wedding"),
+    CAL_TILE("calTile", "Month calendar tile", "Tile background", "The background of the month calendar. The text color adjusts so it stays readable.", "December 2026"),
+    CAL_DAYS("calDays", "Month calendar tile", "Holiday days", "Days with a holiday or Rosh Chodesh in the month grid.", "Chanukah"),
+    ZMAN_TILE("zmanTile", "Zmanim card", "Card background", "The background of the Zmanim card.", "Zmanim"),
+    ZMAN_CHIPS("zmanChips", "Zmanim card", "Time boxes", "The box around each zman.", "5:40 AM"),
+    ZMAN_NEXT("zmanNext", "Zmanim card", "Next time", "The box of the next zman coming up.", "4:28 PM"),
 }
 
 /** The fill and the text color to use for one block. */
@@ -49,15 +54,34 @@ private val TINT_CHOICES: List<Pair<String, Color>> = listOf(
     "Gray" to Color(0xFF8A8F98),
 )
 
+/** The theme's own colors for a slot when nothing is chosen. */
 private fun TintSlot.auto(c: ColorScheme): Pair<Color, Color> = when (this) {
     TintSlot.TIME -> c.primaryContainer to c.onPrimaryContainer
     TintSlot.HEBREW -> c.tertiaryContainer to c.onTertiaryContainer
     TintSlot.EVENT -> c.errorContainer to c.onErrorContainer
+    TintSlot.CAL_TILE -> c.surfaceContainer to c.onSurface
+    TintSlot.CAL_DAYS -> c.tertiaryContainer to c.onTertiaryContainer
+    TintSlot.ZMAN_TILE -> c.secondaryContainer to c.onSecondaryContainer
+    TintSlot.ZMAN_CHIPS -> c.surfaceContainerHigh to c.onSurface
+    TintSlot.ZMAN_NEXT -> c.tertiaryContainer to c.onTertiaryContainer
+}
+
+/** What the slot is drawn on, which decides whether the text should be dark or light when the fill is see-through. */
+private fun TintSlot.backdrop(c: ColorScheme): Color = when (this) {
+    TintSlot.CAL_TILE, TintSlot.ZMAN_TILE -> c.background
+    TintSlot.ZMAN_CHIPS, TintSlot.ZMAN_NEXT -> c.secondaryContainer
+    else -> c.surfaceContainer
+}
+
+/** True when a color or a strength below 100% has been chosen for [slot]; otherwise the theme decides. */
+internal fun tintCustom(slot: TintSlot): Boolean {
+    val x = ExtraPrefs.current
+    return x.tintColors.containsKey(slot.key) || (x.tintStrength[slot.key] ?: 100) < 100
 }
 
 /**
- * The fill and text color of a clock-tile block: the color chosen in Settings \u2192 Colors, or the theme's own
- * container color, at the chosen strength. Below 100% the fill lets the tile behind it show through, and the
+ * The fill and text color of a block: the color chosen in Settings \u2192 Colors, or the theme's own
+ * container color, at the chosen strength. Below 100% the fill lets what is behind it show through, and the
  * text switches to dark or light by how bright the result really is, so it stays readable.
  */
 @Composable
@@ -68,13 +92,39 @@ internal fun blockColors(slot: TintSlot): BlockColors {
     val strength = (x.tintStrength[slot.key] ?: 100).coerceIn(10, 100) / 100f
     val (autoFill, autoInk) = slot.auto(scheme)
     val fill = (chosen ?: autoFill).copy(alpha = strength)
-    val shown = fill.compositeOver(scheme.surfaceContainer)
+    val shown = fill.compositeOver(slot.backdrop(scheme))
     val ink = when {
         chosen == null && strength >= 0.99f -> autoInk
         shown.luminance() > 0.5f -> Color(0xFF111418)
         else -> Color(0xFFF4F7FB)
     }
     return BlockColors(fill, ink)
+}
+
+/**
+ * Wraps the month calendar tile. When its background or holiday color is customized, the tile gets its own
+ * color scheme: the tile surface, the text colors that sit on it (dark text on a light tile and the other way
+ * round), the soft band behind the weekday names and Shabbos, and the holiday cells. Nothing outside the tile changes.
+ */
+@Composable
+internal fun CalendarTint(content: @Composable () -> Unit) {
+    val tile = tintCustom(TintSlot.CAL_TILE)
+    val days = tintCustom(TintSlot.CAL_DAYS)
+    if (!tile && !days) {
+        content()
+        return
+    }
+    var scheme = MaterialTheme.colorScheme
+    if (tile) {
+        val c = blockColors(TintSlot.CAL_TILE)
+        scheme = scheme.copy(surfaceContainer = c.fill, onSurface = c.ink, onSurfaceVariant = c.ink.copy(alpha = 0.72f),
+            surfaceContainerHigh = c.ink.copy(alpha = 0.10f))
+    }
+    if (days) {
+        val c = blockColors(TintSlot.CAL_DAYS)
+        scheme = scheme.copy(tertiaryContainer = c.fill, onTertiaryContainer = c.ink)
+    }
+    MaterialTheme(colorScheme = scheme, typography = MaterialTheme.typography, shapes = MaterialTheme.shapes, content = content)
 }
 
 private fun setColor(slot: TintSlot, argb: Int?) = ExtraPrefs.update {
@@ -102,42 +152,45 @@ private fun Swatch(color: Color, name: String, selected: Boolean, onClick: () ->
 @Composable
 fun ColorSettings() {
     val x = ExtraPrefs.current
-    SectionHeader("Colors", "Choose the color of each block on the clock tile and how strong it is. Below 100% the tile behind it shows through.")
-    TintSlot.entries.forEach { slot ->
-        val chosen = x.tintColors[slot.key]
-        val strength = x.tintStrength[slot.key] ?: 100
-        SettingsCard {
-            Text(slot.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(top = 6.dp))
-            Hint(slot.hint)
-            FlowRowSimple(
-                listOf<@Composable () -> Unit>({
-                    FilterChip(selected = chosen == null, onClick = { setColor(slot, null) }, label = { Text("Automatic") })
-                }) + TINT_CHOICES.map { (name, color) ->
-                    @Composable {
-                        val rgb = color.toArgb() and 0xFFFFFF
-                        Swatch(color, name, chosen != null && (chosen and 0xFFFFFF) == rgb) {
-                            setColor(slot, 0xFF000000.toInt() or rgb)
+    SectionHeader("Colors", "Choose the color of each part and how strong it is. Below 100% what is behind it shows through. Automatic keeps the theme color.")
+    TintSlot.entries.groupBy { it.group }.forEach { (group, slots) ->
+        SectionHeader(group)
+        slots.forEach { slot ->
+            val chosen = x.tintColors[slot.key]
+            val strength = x.tintStrength[slot.key] ?: 100
+            SettingsCard {
+                Text(slot.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(top = 6.dp))
+                Hint(slot.hint)
+                FlowRowSimple(
+                    listOf<@Composable () -> Unit>({
+                        FilterChip(selected = chosen == null, onClick = { setColor(slot, null) }, label = { Text("Automatic") })
+                    }) + TINT_CHOICES.map { (name, color) ->
+                        @Composable {
+                            val rgb = color.toArgb() and 0xFFFFFF
+                            Swatch(color, name, chosen != null && (chosen and 0xFFFFFF) == rgb) {
+                                setColor(slot, 0xFF000000.toInt() or rgb)
+                            }
                         }
                     }
+                )
+                var hex by remember(chosen) { mutableStateOf(chosen?.let { String.format("%06X", it and 0xFFFFFF) } ?: "") }
+                OutlinedTextField(
+                    hex,
+                    { v ->
+                        val t = v.filter { it.isLetterOrDigit() }.take(6).uppercase()
+                        hex = t
+                        if (t.length == 6) t.toIntOrNull(16)?.let { rgb -> setColor(slot, 0xFF000000.toInt() or rgb) }
+                        AppState.touch()
+                    },
+                    label = { Text("Custom color, hex (for example 2E86AB)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+                SliderRow("Strength", strength, 10..100, 5, { "$it%" }) { v -> setStrength(slot, v) }
+                val c = blockColors(slot)
+                Surface(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(56.dp), shape = MaterialTheme.shapes.large, color = c.fill, contentColor = c.ink) {
+                    Box(contentAlignment = Alignment.Center) { Text(slot.sample, fontWeight = FontWeight.SemiBold) }
                 }
-            )
-            var hex by remember(chosen) { mutableStateOf(chosen?.let { String.format("%06X", it and 0xFFFFFF) } ?: "") }
-            OutlinedTextField(
-                hex,
-                { v ->
-                    val t = v.filter { it.isLetterOrDigit() }.take(6).uppercase()
-                    hex = t
-                    if (t.length == 6) t.toIntOrNull(16)?.let { rgb -> setColor(slot, 0xFF000000.toInt() or rgb) }
-                    AppState.touch()
-                },
-                label = { Text("Custom color, hex (for example 2E86AB)") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            )
-            SliderRow("Strength", strength, 10..100, 5, { "$it%" }) { v -> setStrength(slot, v) }
-            val c = blockColors(slot)
-            Surface(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(56.dp), shape = MaterialTheme.shapes.large, color = c.fill, contentColor = c.ink) {
-                Box(contentAlignment = Alignment.Center) { Text(slot.sample, fontWeight = FontWeight.SemiBold) }
             }
         }
     }
@@ -145,5 +198,5 @@ fun ColorSettings() {
         OutlinedButton(onClick = { ExtraPrefs.update { it.copy(tintColors = emptyMap(), tintStrength = emptyMap()) } },
             modifier = Modifier.padding(vertical = 6.dp)) { Text("Reset all colors") }
     }
-    Hint("These colors apply to the clock tile. The preview sits on the same background as the tile.")
+    Hint("The Zmanim colors apply to the Zmanim card. Zmanim shown next to the clock or under the camera keep the theme colors.")
 }
