@@ -66,10 +66,14 @@ import javax.crypto.spec.GCMParameterSpec
  * Network use: memories mode downloads the list once a day (and again every 6 hours, or when you
  * tap Refresh). Hebrew-date mode asks one small question per earlier year, only when the Hebrew
  * date changes (once a day) or after 24 hours, paced with a short pause between questions, and it
- * skips years before your oldest picture (checked once a week). Pictures are saved on the tablet, so
- * the slideshow never downloads the same picture twice. If the server is down, the last list and
- * the saved pictures keep showing. Every picture download is paced by [NetBudget.bulk], and the
- * batch of small thumbnails saved after a refresh waits until the cameras are settled.
+ * skips years before your oldest picture (checked once a week). If the server is down, the last list
+ * and the saved pictures keep showing. Every picture download is paced by [NetBudget.bulk].
+ *
+ * Overnight preload: the small thumbnails are saved as soon as a list is built. The full-size
+ * pictures (what the card slideshow and the viewer show) are downloaded between [NIGHT_START] and
+ * [NIGHT_END] o'clock, once per list, while nobody is looking and the cameras are settled, so opening
+ * the photos in the morning does not wait for the network. Anything not in the current list is
+ * deleted from the tablet as soon as the list changes, so the folder holds one day's pictures at most.
  */
 object ImmichMemories {
     data class Photo(
@@ -121,11 +125,15 @@ object ImmichMemories {
     private const val CACHE_KEY = "immich_memories"
     private const val EARLIEST_KEY = "immich_earliest"
     private const val SECRET_KEY = "immich_key"
+    private const val PRELOAD_KEY = "immich_preloaded"
     private const val MAX_PHOTOS = 80
     private const val MAX_DISK = 300L * 1024 * 1024
     private const val REFRESH_MS = 6 * 3600_000L
     private const val HEB_REFRESH_MS = 24 * 3600_000L
     private const val EARLIEST_MS = 7 * 86_400_000L
+    /** The overnight preload runs from 2:00 to 5:59. */
+    private const val NIGHT_START = 2
+    private const val NIGHT_END = 5
     private const val NEEDS_READ = "To find photos by Hebrew date, the API key also needs the asset.read permission (Immich \u2192 Account settings \u2192 API keys)."
     /** Written in two parts so upload tools that rewrite web addresses leave this line alone. */
     private const val SCHEME_SEP = ":" + "//"
@@ -136,6 +144,7 @@ object ImmichMemories {
     /** Goes up when the API key is saved or removed, so screens re-check [configured]. */
     val keyTick: StateFlow<Int> = _keyTick
     private val lock = Mutex()
+    private val preloadLock = Mutex()
     private var restored = false
 
     private val mem = object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
@@ -144,7 +153,7 @@ object ImmichMemories {
 
     // ------------------------------------------------------------ server address and key
 
-    /** Server name or IP with an optional port and scheme (e.g. 192.168.1.5:2283) → base address without a trailing slash or /api. No scheme means plain http. */
+    /** Server name or IP with an optional port and scheme (e.g. 192.168.1.5:2283) \u2192 base address without a trailing slash or /api. No scheme means plain http. */
     fun cleanUrl(raw: String): String {
         var s = raw.trim().trimEnd('/')
         if (s.isEmpty()) return ""
@@ -169,6 +178,7 @@ object ImmichMemories {
         Prefs.removeCache(SECRET_KEY)
         Prefs.removeCache(CACHE_KEY)
         Prefs.removeCache(EARLIEST_KEY)
+        Prefs.removeCache(PRELOAD_KEY)
         _state.value = State()
         mem.evictAll()
         _keyTick.value = _keyTick.value + 1
@@ -322,7 +332,7 @@ object ImmichMemories {
     private fun memoriesUrl(base: String, d: LocalDate): String =
         "$base/api/memories?type=on_this_day&for=" + java.net.URLEncoder.encode(forParam(d), "UTF-8")
 
-    /** The local day of an ISO date-time from Immich ("…Z", "…+02:00", with or without milliseconds). */
+    /** The local day of an ISO date-time from Immich ("\u2026Z", "\u2026+02:00", with or without milliseconds). */
     private fun localDay(iso: String): LocalDate? = try {
         if (iso.isBlank() || iso == "null") null
         else OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).toLocalDate()
@@ -364,7 +374,7 @@ object ImmichMemories {
         }
     }
 
-    /** Older Immich servers (before /memories): GET /assets/memory-lane → [{yearsAgo, assets}]. */
+    /** Older Immich servers (before /memories): GET /assets/memory-lane \u2192 [{yearsAgo, assets}]. */
     private fun parseMemoryLane(raw: String, day: LocalDate, out: MutableList<Photo>, seen: MutableSet<String>) {
         val a = JSONArray(raw)
         for (i in 0 until a.length()) {
@@ -427,11 +437,23 @@ object ImmichMemories {
     private fun savedSig(): String = try { JSONObject(Prefs.getCache(CACHE_KEY) ?: "{}").optString("sig") } catch (_: Exception) { "" }
 
     /**
+     * Downloads the list when it is due, then (only between [NIGHT_START] and [NIGHT_END] o'clock, or when [force] is
+     * set) saves the full-size pictures on the tablet. Without a due list and outside the night window this does no
+     * network work at all.
+     */
+    suspend fun refresh(context: Context, force: Boolean = false) {
+        refreshList(context, force)
+        preloadPreviews(context, anyTime = force)
+    }
+
+    private fun inNightWindow(): Boolean = LocalTime.now().hour in NIGHT_START..NIGHT_END
+
+    /**
      * Downloads the list when it is due, otherwise only the saved list is shown (no network at all).
      * Memories mode: a new day, 6 hours old, a different server or range, or [force]. Hebrew-date
      * mode: a different Hebrew date (it changes once a day), different settings, 24 hours old, or [force].
      */
-    suspend fun refresh(context: Context, force: Boolean = false) {
+    private suspend fun refreshList(context: Context, force: Boolean) {
         lock.withLock {
             restore()
             val x = ExtraPrefs.current
@@ -467,6 +489,7 @@ object ImmichMemories {
                 persist(next, sig)
                 EventLog.log("Photos", "Immich photos: ${list.size} for " + if (hebrew) "the Hebrew date" else if (week) "the last 7 days" else "today")
                 withContext(Dispatchers.IO) {
+                    // The previous list's pictures go now, so the folder never holds more than the current list.
                     prune(context, list)
                     // Small thumbnails for the strip in the big viewer, saved ahead of time, at the
                     // background pace and only while the video is settled.
@@ -483,6 +506,48 @@ object ImmichMemories {
                 val why = if (hebrew && e is HttpException && e.code == 403) NEEDS_READ else friendly(e)
                 _state.value = cur.copy(loading = false, status = why + if (cur.photos.isNotEmpty()) " Showing the last saved photos." else "")
             }
+        }
+    }
+
+    /**
+     * Saves the full-size picture of every photo in the current list on the tablet, so the card and the viewer
+     * open instantly. Runs only inside the night window unless [anyTime]; once per list; pictures that are already
+     * saved are skipped, and each download waits for the cameras to settle. If the window closes before the list is
+     * finished it continues the next night, and the viewer simply fetches whatever is missing when you open it.
+     */
+    suspend fun preloadPreviews(context: Context, anyTime: Boolean = false) {
+        if (!anyTime && !inNightWindow()) return
+        if (!preloadLock.tryLock()) return
+        try {
+            val photos = _state.value.photos.take(MAX_PHOTOS)
+            if (photos.isEmpty()) return
+            val base = cleanUrl(ExtraPrefs.current.immichUrl)
+            val key = apiKey() ?: return
+            if (base.isEmpty()) return
+            val marker = _state.value.updatedAt.toString()
+            if (Prefs.getCache(PRELOAD_KEY) == marker) return
+            var saved = 0
+            var failed = 0
+            var stopped = false
+            withContext(Dispatchers.IO) {
+                for (p in photos) {
+                    if (!anyTime && !inNightWindow()) { stopped = true; break }
+                    if (_state.value.photos.none { it.id == p.id }) { stopped = true; break }   // the list changed meanwhile
+                    NetBudget.awaitQuiet(20_000)
+                    try {
+                        fetchToDisk(context, base, key, p.id, true)
+                        saved++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+            }
+            if (!stopped && failed == 0) Prefs.putCache(PRELOAD_KEY, marker)
+            EventLog.log("Photos", "Preloaded $saved of ${photos.size} full-size pictures" + if (failed > 0) " ($failed failed, will retry)" else if (stopped) " (stopped early)" else "")
+        } finally {
+            preloadLock.unlock()
         }
     }
 
@@ -666,21 +731,29 @@ object ImmichMemories {
         val f = file(context, id, big)
         if (f.exists() && f.length() > 0) return f
         val bytes = getBytes("$base/api/assets/$id/thumbnail?size=" + if (big) "preview" else "thumbnail", key, 25 * 1024 * 1024)
-        val tmp = File(f.parentFile, f.name + ".tmp")
+        // A name of its own, so the overnight preload and a picture opened at the same moment never write the same temporary file.
+        val tmp = File(f.parentFile, f.name + "." + System.nanoTime() + ".tmp")
         tmp.writeBytes(bytes)
         if (!tmp.renameTo(f)) tmp.delete()
         return f
     }
 
-    /** Removes saved pictures that are no longer in the list (after 3 days) and keeps the folder under 300 MB. */
+    /**
+     * Deletes every saved picture that is not in [keep] right away (yesterday's list, or a list that was replaced),
+     * plus any leftover half-downloaded file, and keeps the folder under 300 MB.
+     */
     private fun prune(context: Context, keep: List<Photo>) {
         val ids = keep.map { it.id.filter { c -> c.isLetterOrDigit() || c == '-' } }.toSet()
         val files = dir(context).listFiles()?.toList() ?: return
-        val old = System.currentTimeMillis() - 3 * 86_400_000L
-        files.forEach { f -> if (f.name.substringBefore('_') !in ids && f.lastModified() < old) f.delete() }
-        var total = files.filter { it.exists() }.sumOf { it.length() }
+        files.forEach { f ->
+            val stale = f.name.substringBefore('_') !in ids
+            val partial = f.name.endsWith(".tmp") && f.lastModified() < System.currentTimeMillis() - 3600_000L
+            if (stale || partial) f.delete()
+        }
+        val left = files.filter { it.exists() }
+        var total = left.sumOf { it.length() }
         if (total > MAX_DISK) {
-            for (f in files.filter { it.exists() }.sortedBy { it.lastModified() }) {
+            for (f in left.sortedBy { it.lastModified() }) {
                 if (total <= MAX_DISK * 3 / 4) break
                 total -= f.length()
                 f.delete()
@@ -745,6 +818,7 @@ object ImmichMemories {
 
     fun clearPictures(context: Context) {
         mem.evictAll()
+        Prefs.removeCache(PRELOAD_KEY)
         dir(context).listFiles()?.forEach { it.delete() }
     }
 }
