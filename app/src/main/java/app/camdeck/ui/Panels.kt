@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -49,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -383,6 +385,38 @@ private fun tileWeatherColors(code: Int, isDay: Boolean, light: Boolean): Weathe
         Color(0xFFF6F8FF), Color(0xFFD1DDF3), Color(0xFFFFD477), Color(0xFF8EE6FF))
 }
 
+/**
+ * Lays out the weather tile by measuring, not guessing. It picks the richest combination that fits the tile completely
+ * and never clips a band. The children must be wrapped in a Box each so their positions are stable:
+ * 0 header with chips, 1 slim header (no chips), 2 hourly with title, 3 hourly compact, 4 daily with title and rain line,
+ * 5 daily compact, 6 age note.
+ */
+@Composable
+private fun WeatherStack(modifier: Modifier, gap: Dp, content: @Composable () -> Unit) {
+    Layout(content = content, modifier = modifier) { measurables, c ->
+        val g = gap.roundToPx()
+        val p = measurables.map { it.measure(Constraints(maxWidth = c.maxWidth)) }
+        val limit = if (c.hasBoundedHeight) c.maxHeight else Int.MAX_VALUE
+        fun total(ids: List<Int>): Int {
+            val used = ids.filter { it < p.size && p[it].height > 0 }
+            return used.sumOf { p[it].height } + g * (used.size - 1).coerceAtLeast(0)
+        }
+        val tiers = listOf(listOf(0, 2, 4), listOf(0, 3, 5), listOf(1, 3, 5), listOf(0, 2), listOf(0, 3), listOf(1, 3), listOf(0), listOf(1))
+        val pick = tiers.firstOrNull { total(it) <= limit } ?: listOf(1)
+        val shown = (if (total(pick + 6) <= limit) pick + 6 else pick).filter { it < p.size && p[it].height > 0 }
+        val used = total(shown)
+        val width = if (c.hasBoundedWidth) c.maxWidth else (p.maxOfOrNull { it.width } ?: 0)
+        val height = if (c.hasBoundedHeight) c.maxHeight else used
+        layout(width, height) {
+            var y = ((height - used) / 2).coerceAtLeast(0)
+            for (i in shown) {
+                p[i].placeRelative(0, y)
+                y += p[i].height + g
+            }
+        }
+    }
+}
+
 @Composable
 fun WeatherCard(s: AppSettings, modifier: Modifier) {
     val weather by WeatherRepository.state.collectAsState()
@@ -407,21 +441,23 @@ fun WeatherCard(s: AppSettings, modifier: Modifier) {
     BoxWithConstraints(modifier.clip(shape).background(Brush.verticalGradient(listOf(c.sky, c.horizon)))
         .clickable(onClickLabel = "Open full forecast") { detail = true }) {
         val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val showHours = !constraints.hasBoundedHeight || maxHeight >= 155.dp * font
-        // The Daily band is about 300 dp below the top of the tile; below this height it would be cut off, so leave it to the full forecast.
-        val showDays = !constraints.hasBoundedHeight || maxHeight >= 310.dp * font
         val tight = maxWidth < 225.dp * font
         val short = constraints.hasBoundedHeight && maxHeight < 88.dp * font
         val ageMin = ((now - w.fetchedAt) / 60_000).toInt()
         val localNow = remember(now) { LocalDateTime.now() }
-        val body = if (constraints.hasBoundedHeight && showHours) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
-            else Modifier.fillMaxWidth()
-        Column(body.padding(if (short) 6.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically)) {
-            WeatherHeader(s, w, c, tight, short, localNow.toLocalDate())
-            if (showHours) HourlyRow(s, w, c, localNow)
-            if (showDays) DailyRow(w, c, localNow.toLocalDate())
-            if (ageMin > 60 && !short) Text("Updated ${ageText(ageMin)} ago", color = c.muted,
-                fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
+        val date = localNow.toLocalDate()
+        WeatherStack(Modifier.then(if (constraints.hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+            .padding(if (short) 6.dp else 10.dp), gap = 7.dp) {
+            Box { WeatherHeader(s, w, c, tight, short, true, date) }
+            Box { WeatherHeader(s, w, c, tight, short, false, date) }
+            Box { HourlyRow(s, w, c, localNow, true) }
+            Box { HourlyRow(s, w, c, localNow, false) }
+            Box { DailyRow(w, c, date, true) }
+            Box { DailyRow(w, c, date, false) }
+            Box {
+                if (ageMin > 60 && !short) Text("Updated ${ageText(ageMin)} ago", color = c.muted,
+                    fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
+            }
         }
     }
     if (detail) WeatherDetailDialog(s, w) { detail = false }
@@ -436,14 +472,17 @@ private fun ageText(min: Int): String = when {
 internal fun hm(t: LocalDateTime, use24h: Boolean): String =
     t.format(DateTimeFormatter.ofPattern(if (use24h) "HH:mm" else "h:mm a", Locale.US)).lowercase(Locale.US)
 
+/** [chips] false is the slim header: the chip row is dropped and Feels moves into the High/Low line. */
 @Composable
-private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tight: Boolean, short: Boolean, date: LocalDate) {
+private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tight: Boolean, short: Boolean, chips: Boolean, date: LocalDate) {
     val desc = w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second }
     val today = w.days.firstOrNull { it.date == date }
     val rainPct = WeatherRepository.rainChanceAhead(w)
     val rainAmt = WeatherRepository.rainAmountAhead(w)
     val showRain = WeatherRepository.rainWorthShowing(rainPct, rainAmt, w.fahrenheit)
     val sunset = w.sunset?.takeIf { it.toLocalDate() == date }
+    val highLow = today?.let { "H ${it.max.roundToInt()}\u00B0  L ${it.min.roundToInt()}\u00B0" }
+    val detailLine = listOfNotNull(highLow, if (!chips) "Feels ${w.feelsLike.roundToInt()}\u00B0" else null).joinToString("  \u00B7  ")
     Column(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.size(if (tight || short) 30.dp else 42.dp).background(c.selected, CircleShape), contentAlignment = Alignment.Center) {
@@ -454,11 +493,10 @@ private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tigh
                 fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             Column(Modifier.weight(1f)) {
                 Text(desc, color = c.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!short && today != null) Text("H ${today.max.roundToInt()}\u00B0  L ${today.min.roundToInt()}\u00B0",
-                    color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!short && detailLine.isNotEmpty()) Text(detailLine, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (!short) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (chips && !short) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             WeatherMetric("Feels ${w.feelsLike.roundToInt()}\u00B0", c.panel, c.ink)
             if (showRain) WeatherMetric("Rain $rainPct%", c.panel, c.rain)
             if (sunset != null) WeatherMetric("Sunset ${hm(sunset, s.use24h)}", c.selected, c.ink)
@@ -473,10 +511,10 @@ private fun WeatherMetric(label: String, background: Color, ink: Color) {
 }
 
 @Composable
-private fun ForecastBand(label: String, c: WeatherTileColors, content: @Composable RowScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(c.panel).padding(vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, color = c.ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp))
+private fun ForecastBand(label: String?, c: WeatherTileColors, content: @Composable RowScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(c.panel).padding(vertical = if (label != null) 4.dp else 3.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        if (label != null) Text(label, color = c.ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp), content = content)
     }
@@ -486,7 +524,7 @@ private fun ForecastBand(label: String, c: WeatherTileColors, content: @Composab
 private fun ForecastCell(label: String, code: Int, isDay: Boolean, temperature: String, low: String?, rain: String?,
     selected: Boolean, width: Dp, c: WeatherTileColors) {
     Column(Modifier.width(width).clip(MaterialTheme.shapes.medium).background(if (selected) c.selected else Color.Transparent)
-        .padding(vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        .padding(vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label, color = c.muted, fontSize = 11.sp, maxLines = 1)
         WeatherGlyph(code, isDay, Modifier.size(19.dp), c.muted, celestial = c.sun, precipitation = c.rain)
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -497,15 +535,15 @@ private fun ForecastCell(label: String, code: Int, isDay: Boolean, temperature: 
     }
 }
 
+/** Hourly never has a rain line: that line was reserved on every cell and made the whole band tall even on a dry day. */
 @Composable
-private fun HourlyRow(s: AppSettings, w: Weather, c: WeatherTileColors, now: LocalDateTime) {
+private fun HourlyRow(s: AppSettings, w: Weather, c: WeatherTileColors, now: LocalDateTime, titled: Boolean) {
     val nowHour = now.withMinute(0).withSecond(0).withNano(0)
     val hours = w.hours.filter { !it.time.isBefore(nowHour) }.take(48)
     if (hours.isEmpty()) return
-    val anyRain = hours.any { it.precipPct >= 30 }
     val fmt = remember(s.use24h) { DateTimeFormatter.ofPattern(if (s.use24h) "HH" else "ha", Locale.US) }
     val width = 46.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    ForecastBand("Hourly", c) {
+    ForecastBand(if (titled) "Hourly" else null, c) {
         hours.forEachIndexed { i, h ->
             val current = h.time == nowHour
             val label = when {
@@ -513,18 +551,18 @@ private fun HourlyRow(s: AppSettings, w: Weather, c: WeatherTileColors, now: Loc
                 i > 0 && h.time.hour == 0 -> h.time.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
                 else -> h.time.format(fmt).lowercase(Locale.US)
             }
-            ForecastCell(label, h.code, h.isDay, "${h.temp.roundToInt()}\u00B0", null,
-                if (anyRain) if (h.precipPct >= 30) "${h.precipPct}%" else " " else null, current, width, c)
+            ForecastCell(label, h.code, h.isDay, "${h.temp.roundToInt()}\u00B0", null, null, current, width, c)
         }
     }
 }
 
+/** The titled version keeps the rain-chance line; the compact one leaves it to the Rain chip and the full forecast. */
 @Composable
-private fun DailyRow(w: Weather, c: WeatherTileColors, today: LocalDate) {
+private fun DailyRow(w: Weather, c: WeatherTileColors, today: LocalDate, titled: Boolean) {
     if (w.days.isEmpty()) return
-    val anyRain = w.days.any { WeatherRepository.rainWorthShowing(it.precipPct, it.precipAmount, w.fahrenheit) }
+    val anyRain = titled && w.days.any { WeatherRepository.rainWorthShowing(it.precipPct, it.precipAmount, w.fahrenheit) }
     val width = 62.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    ForecastBand("Daily", c) {
+    ForecastBand(if (titled) "Daily" else null, c) {
         w.days.forEach { d ->
             val current = d.date == today
             val rain = WeatherRepository.rainWorthShowing(d.precipPct, d.precipAmount, w.fahrenheit)
