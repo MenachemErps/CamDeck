@@ -2,7 +2,11 @@
 
 CamDeck
 Copyright CamDeck contributors.
-Licensed under the Apache License, Version 2.0 (see `LICENSE`).
+Licensed under the GNU General Public License, version 3 (see `LICENSE`).
+
+Parts of the CD ripper (`app/src/main/java/app/camdeck/rip/ScsiDrive.kt`, `CdRipper.kt` and `Flac.kt`) are adapted from the
+Uyatame CD Ripping Tool (UCRT), which is licensed under the GNU General Public License, version 3. The burning commands were
+removed, messages were translated to English, and the code was changed to fit CamDeck.
 
 ## Libraries
 
