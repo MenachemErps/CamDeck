@@ -1,0 +1,188 @@
+package app.camdeck.rip
+
+import app.camdeck.util.NetBudget
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2CreateOptions
+import com.hierynomus.mssmb2.SMB2Dialect
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.SmbConfig
+import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.connection.Connection
+import com.hierynomus.smbj.session.Session
+import com.hierynomus.smbj.share.DiskShare
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.Closeable
+import java.io.IOException
+import java.io.OutputStream
+import java.util.EnumSet
+import java.util.concurrent.TimeUnit
+
+/**
+ * Writes to the rip destination over SMB (smbj, the same library the music player uses to read). Same security choices as the
+ * read-only shares: no SMB 1, every message signed, encryption on by default, a login always required.
+ *
+ * A file is written under a name ending in ".part" (which no music player lists), checked to be exactly the size that was sent,
+ * and only then renamed to its real name. A crash or a dropped connection therefore never leaves a half-written track that
+ * looks finished. Everything written is paced by [NetBudget.bulk], so the camera video keeps its Wi-Fi.
+ */
+object RipNas {
+    class Link(val conn: Connection, val session: Session, val disk: DiskShare) : Closeable {
+        override fun close() {
+            try { disk.close() } catch (_: Exception) {}
+            try { session.close() } catch (_: Exception) {}
+            try { conn.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun config(encrypt: Boolean): SmbConfig {
+        val dialects = if (encrypt) arrayOf(SMB2Dialect.SMB_3_1_1, SMB2Dialect.SMB_3_0_2, SMB2Dialect.SMB_3_0)
+        else arrayOf(SMB2Dialect.SMB_3_1_1, SMB2Dialect.SMB_3_0_2, SMB2Dialect.SMB_3_0, SMB2Dialect.SMB_2_1, SMB2Dialect.SMB_2_0_2)
+        return SmbConfig.builder()
+            .withDialects(*dialects)
+            .withSigningRequired(true)
+            .withEncryptData(encrypt)
+            .withTimeout(20, TimeUnit.SECONDS)
+            .withSoTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val encClient by lazy { SMBClient(config(true)) }
+    private val plainClient by lazy { SMBClient(config(false)) }
+
+    /** Never call on the main thread. */
+    fun connect(d: RipDest, pw: CharArray): Link {
+        if (!d.ready) throw IOException("Fill in the server, the share and the username first.")
+        val conn = (if (d.encrypt) encClient else plainClient).connect(d.host)
+        try {
+            val session = conn.authenticate(AuthenticationContext(d.user, pw, d.domain.ifBlank { null }))
+            val disk = session.connectShare(d.share) as? DiskShare ?: throw IOException("\"${d.share}\" isn't a shared folder.")
+            return Link(conn, session, disk)
+        } catch (e: Exception) {
+            try { conn.close() } catch (_: Exception) {}
+            throw IOException(friendly(e), e)
+        }
+    }
+
+    fun friendly(e: Throwable): String {
+        val m = generateSequence(e) { it.cause }.mapNotNull { it.message }.joinToString(" ").lowercase()
+        return when {
+            "logon_failure" in m || "logon failure" in m -> "Wrong username or password."
+            "bad_network_name" in m -> "The server has no share with that name."
+            "access_denied" in m -> "This account isn't allowed to write to that share."
+            "disk_full" in m || "quota" in m -> "The share is full."
+            "dialect" in m || "negotiat" in m -> "The server doesn't support SMB 3 encryption. Turn off \"Require encryption\" only if the server is old and on your own network."
+            "encrypt" in m -> "The server didn't agree to encrypt the connection."
+            "timed out" in m || "timeout" in m -> "The server didn't answer. Check the address and that it's switched on."
+            "unknownhost" in m || "unable to resolve" in m || "no address" in m -> "Server name not found. Try its IP address instead."
+            "refused" in m -> "The server refused the connection (is file sharing on?)."
+            else -> e.message ?: e.javaClass.simpleName
+        }
+    }
+
+    // ------------------------------------------------------------ paths (no network, so they can be tested)
+
+    /** Joins path pieces with backslashes, skipping empty ones. */
+    fun join(vararg parts: String): String =
+        parts.flatMap { it.replace('/', '\\').split('\\') }.filter { it.isNotEmpty() }.joinToString("\\")
+
+    fun parent(path: String): String = path.substringBeforeLast('\\', "")
+
+    // ------------------------------------------------------------ folders and files
+
+    /** Creates every missing folder along [path]. */
+    fun ensureDir(disk: DiskShare, path: String) {
+        var cur = ""
+        for (seg in path.split('\\').filter { it.isNotEmpty() }) {
+            cur = if (cur.isEmpty()) seg else "$cur\\$seg"
+            if (!disk.folderExists(cur)) disk.mkdir(cur)
+        }
+    }
+
+    fun exists(disk: DiskShare, path: String): Boolean = disk.fileExists(path)
+
+    /** Counts and paces what is written, and stops at once when the job was cancelled. */
+    private class Paced(private val out: OutputStream, private val cancelled: () -> Boolean) : OutputStream() {
+        var count = 0L
+
+        override fun write(b: Int) {
+            write(byteArrayOf(b.toByte()), 0, 1)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            var o = off
+            var left = len
+            while (left > 0) {
+                if (cancelled()) throw IOException("Cancelled")
+                val n = minOf(left, NetBudget.CHUNK)
+                NetBudget.bulk.acquireBlocking(n)
+                out.write(b, o, n)
+                o += n
+                left -= n
+                count += n
+            }
+        }
+
+        override fun flush() = out.flush()
+        override fun close() = out.close()
+    }
+
+    /**
+     * Writes one file: [produce] gets the stream and writes the content. Returns the number of bytes written, after the server
+     * confirmed the file has exactly that size and it has its final name. Never call on the main thread.
+     */
+    fun write(disk: DiskShare, finalPath: String, cancelled: () -> Boolean, produce: (OutputStream) -> Unit): Long {
+        val part = "$finalPath.part"
+        var f: com.hierynomus.smbj.share.File? = null
+        try {
+            f = disk.openFile(
+                part,
+                EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE),
+                EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                EnumSet.noneOf(SMB2ShareAccess::class.java),
+                SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                EnumSet.noneOf(SMB2CreateOptions::class.java),
+            )
+            val paced = Paced(f.outputStream, cancelled)
+            produce(paced)
+            paced.flush()
+            val sent = paced.count
+            val kept = f.fileInformation.standardInformation.endOfFile
+            if (kept != sent) throw IOException("The server kept $kept of $sent bytes.")
+            f.rename(finalPath, false)
+            try { paced.close() } catch (_: Exception) {}
+            return sent
+        } catch (e: Throwable) {
+            try { f?.close() } catch (_: Exception) {}
+            f = null
+            try { disk.rm(part) } catch (_: Exception) {}
+            throw e
+        } finally {
+            try { f?.close() } catch (_: Exception) {}
+        }
+    }
+
+    /** The size the server reports for a finished file. */
+    fun sizeOf(disk: DiskShare, path: String): Long = disk.getFileInformation(path).standardInformation.endOfFile
+
+    /** Connects with these details and writes and removes a tiny file, so a read-only login is caught before a rip begins. */
+    suspend fun test(d: RipDest, pw: CharArray): String = withContext(Dispatchers.IO) {
+        try {
+            connect(d, pw).use { link ->
+                if (d.folder.isNotBlank()) ensureDir(link.disk, d.folder)
+                val probe = join(d.folder, ".camdeck-write-test")
+                if (link.disk.fileExists(probe)) link.disk.rm(probe)
+                write(link.disk, probe, { false }) { it.write("CamDeck write test".toByteArray()) }
+                link.disk.rm(probe)
+            }
+            "\u2705 Connected and able to write (" + (if (d.encrypt) "SMB 3, encrypted and signed" else "signed") + ")."
+        } catch (e: Exception) {
+            "\u274C " + (e.message ?: friendly(e))
+        } finally {
+            pw.fill('\u0000')
+        }
+    }
+}
