@@ -12,6 +12,7 @@ import app.camdeck.data.ExtraPrefs
 
 internal enum class TextArea(val label: String) {
     DASHBOARD("Dashboard text"), SETTINGS("Settings text"), FACT("Daily fact"), VORT("Friday vort"),
+    EVENT_DETAILS("Calendar event details"),
 }
 
 private val tileAreas = listOf(
@@ -45,8 +46,14 @@ private fun ScaledText(key: String, base: Density, content: @Composable () -> Un
 @Composable
 internal fun TextSizeSettings() {
     val x = ExtraPrefs.current
-    SectionHeader("Text size", "Change dashboard, settings and reading text independently without resizing the tiles.")
-    SettingsCard { TextArea.entries.forEach { area -> SizeChoice(area.name, area.label, x.textSizes) } }
+    SectionHeader("Text size", "Change dashboard and settings text without resizing the tiles.")
+    SettingsCard {
+        listOf(TextArea.DASHBOARD, TextArea.SETTINGS).forEach { area -> SizeChoice(area.name, area.label, x.textSizes) }
+    }
+    SectionHeader("Reading text", "Set the size for each detail view separately.")
+    SettingsCard {
+        listOf(TextArea.EVENT_DETAILS, TextArea.FACT, TextArea.VORT).forEach { area -> SizeChoice(area.name, area.label, x.textSizes) }
+    }
     if (x.homeGrid) {
         SectionHeader("Home tile text", "Fine-tune each built-in tile on top of the dashboard text size. Android widgets draw their own text.")
         SettingsCard {
