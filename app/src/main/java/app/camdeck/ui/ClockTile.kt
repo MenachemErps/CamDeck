@@ -25,8 +25,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
     val colors = MaterialTheme.colorScheme
     val x = ExtraPrefs.current
     val weatherOnGrid = remember(s, x.homeTiles, x.cardOrder, x.musicPlacement, x.immichPlacement) { homeTiles(s, x).any { it.key == "weather" } }
-    Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainer,
-        contentColor = colors.onSurface) {
+    Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainer, contentColor = colors.onSurface) {
         BoxWithConstraints {
             val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
             val narrow = maxWidth < 380.dp * font
@@ -36,11 +35,12 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
                 else Modifier.fillMaxWidth()
             Column(body.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     GearButton(setupIncomplete, onOpenSettings)
-                    Surface(Modifier.weight(if (s.showHebrewDate && !narrow) 0.9f else 1f),
-                        shape = MaterialTheme.shapes.large, color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
-                        Column(Modifier.padding(horizontal = 10.dp, vertical = 3.dp)) {
+                    Surface(Modifier.weight(1f).fillMaxHeight(), shape = MaterialTheme.shapes.large,
+                        color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(clock.time, fontSize = size(if (short || narrow) 25 else 34, ClockText.TIME),
                                     fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"),
@@ -50,7 +50,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                             Text(clock.date, fontSize = size(13, ClockText.DATE), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (s.showHebrewDate && !narrow) ClockHebrewBlock(s, clock, Modifier.weight(1.45f))
+                    if (s.showHebrewDate && !narrow) ClockHebrewBlock(s, clock, Modifier.weight(1f).fillMaxHeight())
                     if (!weatherOnGrid && !narrow && !s.showHebrewDate) weather?.let { w ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             WeatherGlyph(w.code, w.isDay, Modifier.size(20.dp), colors.primary)
@@ -82,7 +82,7 @@ private fun ClockHebrewBlock(s: AppSettings, clock: GridClockContent, modifier: 
     val colors = MaterialTheme.colorScheme
     val sizes = ExtraPrefs.current.textSizes
     Surface(modifier, shape = MaterialTheme.shapes.large, color = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer) {
-        Row(Modifier.padding(start = 10.dp, end = 3.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 10.dp, end = 3.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(clock.hebrew, fontSize = (18f * ClockText.HEBREW.scale(sizes)).sp, fontWeight = FontWeight.SemiBold,
                     style = Bidi.style(clock.hebrew), maxLines = 2, overflow = TextOverflow.Ellipsis)
