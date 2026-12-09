@@ -169,7 +169,7 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
                                 Text("${d.min.roundToInt()}\u00B0 / ${d.max.roundToInt()}\u00B0", style = type.labelLarge)
                                 Row(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(colors.surfaceContainerHighest)) {
                                     val start = ((d.min - min) / span).toFloat().coerceIn(0f, 0.98f)
-                                    val length = ((d.max - d.min) / span).toFloat().coerceIn(0.02f, 1f - start)
+                                    val length = ((d.max - d.min) / span).toFloat().coerceAtLeast(0.02f).coerceAtMost(1f - start)
                                     val end = 1f - start - length
                                     if (start > 0f) Spacer(Modifier.weight(start))
                                     Box(Modifier.weight(length).fillMaxHeight().clip(CircleShape).background(colors.primary))
