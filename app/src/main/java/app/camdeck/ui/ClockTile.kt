@@ -105,10 +105,11 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             .background(Brush.linearGradient(listOf(Palette.CardHi, Palette.Card)))
             .border(1.dp, Palette.Stroke.copy(alpha = 0.6f), shape)
     ) {
-        // 1.0 = the classic bar (~76 dp tall, ~760 dp wide of content).
-        val byHeight = maxHeight / 76.dp
-        val byWidth = maxWidth / 700.dp
-        val k = minOf(byHeight, byWidth * 1.15f).coerceIn(0.7f, 2.4f)
+        // 1.0 = the classic bar. Grows only a little with the tile: a big tile gets more air
+        // around the text, not huge text. Held back further on narrow tiles.
+        val byHeight = maxHeight / 100.dp
+        val byWidth = maxWidth / 820.dp
+        val k = minOf(byHeight, byWidth).coerceIn(0.75f, 1.3f)
         fun f(v: Float): TextUnit = (v * k).sp
         fun d(v: Float): Dp = (v * k).dp
 
@@ -120,11 +121,11 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
 
         @Composable
         fun Bar() {
-            Box(Modifier.padding(horizontal = d(14f)).width(1.dp).fillMaxHeight(0.62f).background(Palette.Stroke))
+            Box(Modifier.padding(horizontal = d(18f)).width(1.dp).fillMaxHeight(0.5f).background(Palette.Stroke))
         }
 
         Row(
-            Modifier.fillMaxSize().padding(start = 2.dp, end = d(14f)),
+            Modifier.fillMaxSize().padding(start = d(6f), end = d(20f)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             GearButton(setupIncomplete, onOpenSettings)
@@ -133,7 +134,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             Column(Modifier.padding(start = 2.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        timeFmt.format(date), color = Palette.Text, fontSize = f(42f), lineHeight = f(44f),
+                        timeFmt.format(date), color = Palette.Text, fontSize = f(38f), lineHeight = f(40f),
                         fontWeight = FontWeight.Light, maxLines = 1, softWrap = false
                     )
                     if (!s.use24h) {
@@ -149,22 +150,24 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             // Hebrew date: takes the most room of anything flexible, so it shows in full.
             if (s.showHebrewDate) {
                 Bar()
-                Column(Modifier.weight(if (events.isNotEmpty() || hasZmanim) 1.35f else 1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            hebDate, color = Palette.Accent, fontSize = f(22f), lineHeight = f(26f), fontWeight = FontWeight.Medium,
-                            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        TileChip("\uD83D\uDCA1", f(14f), d(8f), d(3f), { torah = TorahBits.Kind.FACT }, Modifier.padding(start = d(8f)))
-                        if (isVortDay(today)) TileChip("\uD83D\uDCDC Vort", f(14f), d(8f), d(3f), { torah = TorahBits.Kind.VORT }, Modifier.padding(start = d(5f)))
-                    }
-                    if (s.clockShowParsha && extras.isNotEmpty()) {
-                        Text(
-                            Bidi.join(extras, "  \u00B7  ", rtl = s.hebrewDateHebrew),
-                            color = Palette.TextDim, fontSize = f(15f), lineHeight = f(19f),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = d(3f))
-                        )
+                // The Hebrew date gets its own full line (never cut off); the fact / vort buttons
+                // sit on the second line, after the holiday / parsha, which shortens first.
+                Column(Modifier.weight(if (events.isNotEmpty() || hasZmanim) 1.6f else 1f)) {
+                    Text(
+                        hebDate, color = Palette.Accent, fontSize = f(22f), lineHeight = f(26f), fontWeight = FontWeight.Medium,
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis
+                    )
+                    Row(Modifier.padding(top = d(4f)), verticalAlignment = Alignment.CenterVertically) {
+                        if (s.clockShowParsha && extras.isNotEmpty()) {
+                            Text(
+                                Bidi.join(extras, "  \u00B7  ", rtl = s.hebrewDateHebrew),
+                                color = Palette.TextDim, fontSize = f(15f), lineHeight = f(19f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false).padding(end = d(8f))
+                            )
+                        }
+                        TileChip("\uD83D\uDCA1", f(12f), d(7f), d(2f), { torah = TorahBits.Kind.FACT }, Modifier)
+                        if (isVortDay(today)) TileChip("\uD83D\uDCDC Vort", f(12f), d(7f), d(2f), { torah = TorahBits.Kind.VORT }, Modifier.padding(start = d(5f)))
                     }
                 }
             }
@@ -179,7 +182,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                         val more = if (i == shown.lastIndex && events.size > lines) "  +${events.size - lines}" else ""
                         Text(
                             tileEventLine(day, ev, s.use24h) + more, color = Color(EventStore.RED),
-                            fontSize = f(if (shown.size == 1) 18f else 15f), lineHeight = f(if (shown.size == 1) 22f else 19f),
+                            fontSize = f(if (shown.size == 1) 17f else 14f), lineHeight = f(if (shown.size == 1) 21f else 18f),
                             fontWeight = if (day == LocalDate.now()) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
