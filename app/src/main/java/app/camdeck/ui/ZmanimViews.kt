@@ -2,6 +2,7 @@
 
 package app.camdeck.ui
 
+import android.graphics.Typeface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +36,8 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Constraints
@@ -61,7 +64,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
+import java.time.format.TextStyle as JTextStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -70,6 +73,16 @@ private data class ZRow(val key: String, val label: String, val time: LocalDateT
 
 /** Hebrew day abbreviations, indexed by DayOfWeek.value (Monday = 1 ... Sunday = 7). */
 private val HE_DAYS = arrayOf("", "\u05D1\u05F3", "\u05D2\u05F3", "\u05D3\u05F3", "\u05D4\u05F3", "\u05D5\u05F3", "\u05E9\u05F4\u05E7", "\u05D0\u05F3")
+
+/** Clean, slightly narrow numbers for the zman times (built into Android, no download). */
+private val ZTimeFont = FontFamily(Typeface.create("sans-serif-condensed", Typeface.NORMAL))
+
+/** Same-width digits, so times line up and don't jiggle. */
+private val ZDigits = TextStyle(fontFeatureSettings = "tnum")
+
+/** Text colours on the dark cards: brighter than the general dim grey so they read from a distance. */
+private val ZLabel = Color(0xFFC3CCD9)
+private val ZTime = Color(0xFFF3F6FB)
 
 /** The field's key under its current name (older versions used "nextCandles" / "nextHavdalah"). */
 private fun ZField.ck(): String = DailyZmanim.canonicalKey(key)
@@ -108,7 +121,7 @@ internal fun upcomingTimes(months: Map<String, List<HolidayItem>>, now: LocalDat
 }
 
 /**
- * Settings → Zmanim → "Candle lighting & Shabbos ends: show". With [days] < 7 they are only shown
+ * Settings -> Zmanim -> "Candle lighting & Shabbos ends: show". With [days] < 7 they are only shown
  * when the candle lighting or the end is today or at most [days] days away, so they appear before
  * Shabbos / Yom Tov, stay through it, and disappear after it. 7 = all week.
  */
@@ -133,7 +146,7 @@ private fun zRows(s: AppSettings, day: DailyZmanim.Day?, spot: ZSpot, weekly: Ma
             val dayTag = when {
                 t.toLocalDate() == today -> ""
                 hebrew -> " " + HE_DAYS[t.dayOfWeek.value]
-                else -> " " + t.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                else -> " " + t.dayOfWeek.getDisplayName(JTextStyle.SHORT, Locale.getDefault())
             }
             return@mapNotNull ZRow(key, base + dayTag, t)
         }
@@ -163,8 +176,8 @@ private fun rememberNowMinute(): LocalDateTime {
 
 /**
  * A warning shown in front of the zmanim, or "" when all is well:
- *  - "⚠ Dec 6 — not updated" when the data isn't today's;
- *  - "⚠ via Hebcal" when today's times came from the other source because the chosen one failed.
+ *  - "Dec 6 - not updated" when the data isn't today's;
+ *  - "via Hebcal" when today's times came from the other source because the chosen one failed.
  */
 private fun staleNote(day: DailyZmanim.Day?, error: String, s: AppSettings): String {
     if (day == null) return if (error.isNotBlank()) "\u26A0 Zmanim unavailable: $error" else ""
@@ -256,31 +269,47 @@ private fun countdown(now: LocalDateTime, t: LocalDateTime): String {
 }
 
 /**
- * One zman. Two-line (label over time) for the clock bar and card, one line for under the video.
- * The time part ("4:12", "pm", countdown) is always a left-to-right block, also when the row of
- * Hebrew names runs right to left.
+ * One zman. Two-line (name over time) for the clock bar and card, one line for under the video.
+ * The time is the big part, in a clean narrow font with same-width digits; am/pm sits small on the
+ * same baseline instead of floating above it. The next one gets a soft highlighted pill and the
+ * countdown under it. The time part is always laid out left to right, also when the row of Hebrew
+ * names runs right to left.
  */
 @Composable
 private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now: LocalDateTime, twoLine: Boolean, size: Int, onVideo: Boolean) {
-    val dim = if (onVideo) Color(0xCCFFFFFF) else Palette.TextDim
-    val main = if (onVideo) Color.White else Palette.Text
-    val timeColor = when { isNext -> Palette.Accent; past -> dim.copy(alpha = 0.6f); else -> main }
-    val labelColor = when { isNext -> Palette.Accent; past -> dim.copy(alpha = 0.55f); else -> dim }
-    val bg = if (isNext) Palette.Accent.copy(alpha = if (onVideo) 0.30f else 0.18f) else Color.Transparent
+    val dim = if (onVideo) Color(0xE6FFFFFF) else ZLabel
+    val main = if (onVideo) Color.White else ZTime
+    val timeColor = when { isNext -> Palette.Accent; past -> main.copy(alpha = 0.45f); else -> main }
+    val labelColor = when { isNext -> Palette.Accent; past -> dim.copy(alpha = 0.5f); else -> dim }
+    val bg = if (isNext) Palette.Accent.copy(alpha = if (onVideo) 0.30f else 0.16f) else Color.Transparent
     val cd = if (isNext) countdown(now, r.time) else ""
-    val weight = if (isNext) FontWeight.Bold else FontWeight.SemiBold
+    val weight = if (isNext) FontWeight.Bold else FontWeight.Medium
     if (twoLine) {
         Column(
-            Modifier.clip(RoundedCornerShape(8.dp)).background(bg).padding(horizontal = 7.dp, vertical = 1.dp),
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(bg)
+                .then(if (isNext) Modifier.border(1.dp, Palette.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp)) else Modifier)
+                .padding(horizontal = 10.dp, vertical = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(r.label, fontSize = (size - 4).sp, lineHeight = (size - 2).sp, color = labelColor, maxLines = 1)
+            Text(r.label, fontSize = (size - 3).sp, lineHeight = (size).sp, color = labelColor, fontWeight = FontWeight.Medium, maxLines = 1)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(fmt(r.time, use24h), fontSize = size.sp, lineHeight = (size + 2).sp, fontWeight = weight, color = timeColor)
-                    if (!use24h) Text(ampm(r.time).lowercase(), fontSize = (size - 6).coerceAtLeast(8).sp, color = labelColor, modifier = Modifier.padding(start = 1.dp, bottom = 2.dp))
-                    if (cd.isNotBlank()) Text(" \u00B7 $cd", fontSize = (size - 5).coerceAtLeast(8).sp, color = Palette.Accent, modifier = Modifier.padding(bottom = 2.dp))
+                    Text(
+                        fmt(r.time, use24h), fontSize = (size + 5).sp, lineHeight = (size + 7).sp, fontWeight = weight,
+                        color = timeColor, fontFamily = ZTimeFont, style = ZDigits
+                    )
+                    if (!use24h) {
+                        Text(
+                            ampm(r.time).lowercase(), fontSize = (size - 5).coerceAtLeast(9).sp, color = labelColor,
+                            fontFamily = ZTimeFont, modifier = Modifier.padding(start = 2.dp, bottom = 3.dp)
+                        )
+                    }
                 }
+            }
+            if (cd.isNotBlank()) {
+                Text("in $cd", fontSize = (size - 5).coerceAtLeast(9).sp, lineHeight = (size - 3).sp, color = Palette.Accent, fontWeight = FontWeight.SemiBold)
             }
         }
     } else {
@@ -291,7 +320,7 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
             Text(r.label, fontSize = (size - 3).sp, color = labelColor, maxLines = 1, modifier = Modifier.padding(end = 4.dp))
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(fmt(r.time, use24h), fontSize = size.sp, fontWeight = weight, color = timeColor)
+                    Text(fmt(r.time, use24h), fontSize = size.sp, fontWeight = weight, color = timeColor, fontFamily = ZTimeFont, style = ZDigits)
                     if (!use24h) Text(ampm(r.time).lowercase(), fontSize = (size - 6).coerceAtLeast(8).sp, color = labelColor, modifier = Modifier.padding(start = 1.dp))
                     if (cd.isNotBlank()) Text(" ($cd)", fontSize = (size - 4).coerceAtLeast(8).sp, color = Palette.Accent)
                 }
@@ -319,7 +348,7 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
                     st.loading -> "Loading zmanim\u2026"
                     else -> "Zmanim: Settings \u2192 Zmanim"
                 },
-                color = if (note.isNotBlank()) Palette.Warn else if (onVideo) Color(0xCCFFFFFF) else Palette.TextDim,
+                color = if (note.isNotBlank()) Palette.Warn else if (onVideo) Color(0xCCFFFFFF) else ZLabel,
                 fontSize = (size - 3).sp, maxLines = 1, modifier = modifier
             )
         } else {
@@ -343,14 +372,14 @@ fun ZmanimUnderFeed(s: AppSettings, modifier: Modifier = Modifier, overlay: Bool
     if (s.zFields.none { it.spot == ZSpot.UNDER_FEED }) return
     val size = s.zFeedTextSp.coerceIn(11, 26)
     val mod = if (overlay) {
-        modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xA6000000)).padding(horizontal = 6.dp, vertical = 3.dp)
+        modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xB3000000)).padding(horizontal = 6.dp, vertical = 3.dp)
     } else {
         modifier.padding(horizontal = 2.dp)
     }
     ZLine(s, ZSpot.UNDER_FEED, mod, twoLine = false, size = size, onVideo = overlay, fill = !overlay)
 }
 
-/** Optional card version (side panel / above / below): label over time, several per line. */
+/** Optional card version (side panel / above / below / home tile): name over time, centred in the card. */
 @Composable
 fun ZmanimCard(s: AppSettings, modifier: Modifier = Modifier) {
     Column(
@@ -358,10 +387,11 @@ fun ZmanimCard(s: AppSettings, modifier: Modifier = Modifier) {
             .clip(RoundedCornerShape(20.dp))
             .background(Palette.Card)
             .border(1.dp, Palette.Stroke, RoundedCornerShape(20.dp))
-            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.Center
     ) {
         if (s.zFields.none { it.spot == ZSpot.CARD }) {
-            Text("Choose zmanim for this card in Settings \u2192 Zmanim.", color = Palette.TextDim, fontSize = 13.sp, modifier = Modifier.padding(6.dp))
+            Text("Choose zmanim for this card in Settings \u2192 Zmanim.", color = ZLabel, fontSize = 13.sp, modifier = Modifier.padding(6.dp))
         } else {
             ZLine(
                 s, ZSpot.CARD, Modifier.fillMaxWidth(), twoLine = true,
@@ -371,7 +401,7 @@ fun ZmanimCard(s: AppSettings, modifier: Modifier = Modifier) {
     }
 }
 
-/** Zmanim placed in the clock bar: label over time, spread across the free space. */
+/** Zmanim placed in the clock bar: name over time, spread across the free space. */
 @Composable
 fun ZmanimClockItems(s: AppSettings, modifier: Modifier = Modifier) {
     if (s.zFields.none { it.spot == ZSpot.CLOCK }) return
