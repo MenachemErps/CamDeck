@@ -106,20 +106,25 @@ internal fun gridClockEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean
 }
 
 /**
- * One round action button. It is exactly [size] big: Material's IconButton always reserves a 48 dp touch area, which is
- * what pushed the two stacked buttons far apart and against the text. The soft dark disc behind the picture keeps the
- * pastel icon readable on a light block or a light theme.
+ * One round action button, exactly [size] big. Material's IconButton always reserves a 48 dp touch area, which is what
+ * pushed two stacked buttons apart and against the text. On the dark theme the picture fills the button; on a light
+ * theme a soft dark disc sits behind a slightly smaller picture, because the pastel gradient would otherwise be hard
+ * to see on a pale block.
  */
 @Composable
 private fun TorahActionButton(size: Dp, description: String, onClick: () -> Unit, icon: @Composable (Dp) -> Unit) {
     val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
     Box(
         Modifier.size(size).clip(CircleShape)
-            .background(Color.Black.copy(alpha = if (light) 0.55f else 0.22f))
+            .then(if (light) Modifier.background(Color.Black.copy(alpha = 0.55f)) else Modifier)
             .clickable(onClickLabel = description, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
-    ) { icon(size * 0.78f) }
+    ) { icon(if (light) size * 0.8f else size) }
 }
+
+/** Size of one icon when the fact and vort icons are stacked at the end of the Hebrew block, and when only the fact icon is shown. */
+internal val TorahPairIcon = 28.dp
+internal val TorahSingleIcon = 38.dp
 
 /**
  * The shortcuts beside the Hebrew date: the fact icon, and on Fridays (or in vort test mode) the vort icon too.
@@ -134,8 +139,8 @@ internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = fa
         val date = if (kind == TorahBits.Kind.VORT) vortDate(clock.today) else if (clock.rolled) clock.today.plusDays(1) else clock.today
         request = Triple(kind, date, clock.rolled)
     }
-    val factSize = if (stacked) (if (showVort) 32.dp else 40.dp) else 36.dp
-    val vortSize = if (stacked) 32.dp else 36.dp
+    val factSize = if (stacked) (if (showVort) TorahPairIcon else TorahSingleIcon) else 30.dp
+    val vortSize = if (stacked) TorahPairIcon else 30.dp
     val fact: @Composable () -> Unit = {
         TorahActionButton(factSize, "Fact about this Hebrew date", { open(TorahBits.Kind.FACT) }) {
             FactIcon(it, description = "Fact about this Hebrew date")
@@ -146,7 +151,7 @@ internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = fa
             VortIcon(it, description = "Friday vort")
         }
     }
-    if (stacked) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    if (stacked) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         fact()
         if (showVort) vort()
     } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
