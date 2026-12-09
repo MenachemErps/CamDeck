@@ -10,7 +10,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalDensity
@@ -22,6 +21,8 @@ import androidx.compose.ui.unit.sp
 import app.camdeck.data.AppSettings
 import app.camdeck.data.ExtraPrefs
 
+/** The tall clock tile. The settings gear is drawn by the home grid in its top-right corner, not here. */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun BigClockTile(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit, modifier: Modifier) {
     val clock = rememberGridClockContent(s, "EEEE, MMMM d")
@@ -69,7 +70,6 @@ internal fun BigClockTile(s: AppSettings, updateReady: Boolean, setupIncomplete:
                 ClockLineTextSize(ClockText.ZMANIM) { ZmanimClockItems(s, Modifier.fillMaxWidth()) }
             }
         }
-        GearButton(setupIncomplete, onOpenSettings, Modifier.align(Alignment.TopEnd).alpha(0.85f))
         if (updateReady) Surface(onClick = onOpenSettings, color = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer,
             shape = RoundedCornerShape(50), modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
             Text("Update", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
