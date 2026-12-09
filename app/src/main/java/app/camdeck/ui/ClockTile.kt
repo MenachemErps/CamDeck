@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,6 +32,8 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             val narrow = maxWidth < 380.dp * font
             val short = maxHeight < 86.dp * font
             val clock = rememberGridClockContent(s, if (narrow) "EEE, MMM d" else "EEEE, MMM d")
+            val timeColors = blockColors(TintSlot.TIME)
+            val eventColors = blockColors(TintSlot.EVENT)
             // On a wide tile the event is a third block in the same row, so the row never grows taller than the tile.
             val inlineEvent = !narrow && clock.events.isNotEmpty()
             fun size(sp: Int, line: ClockText) = (sp * line.scale(x.textSizes)).sp
@@ -41,7 +44,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     GearButton(setupIncomplete, onOpenSettings)
                     Surface(Modifier.weight(1f).fillMaxHeight(), shape = MaterialTheme.shapes.large,
-                        color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
+                        color = timeColors.fill, contentColor = timeColors.ink) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(clock.time, fontSize = size(if (short || narrow || inlineEvent) 28 else 34, ClockText.TIME),
@@ -68,7 +71,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                 if (s.showHebrewDate && narrow) ClockHebrewBlock(s, clock, Modifier.fillMaxWidth(), tight = false)
                 if (narrow) clock.events.firstOrNull()?.let { (day, ev) ->
                     val more = if (clock.events.size > 1) "  +${clock.events.size - 1}" else ""
-                    Surface(shape = MaterialTheme.shapes.small, color = colors.errorContainer, contentColor = colors.onErrorContainer) {
+                    Surface(shape = MaterialTheme.shapes.small, color = eventColors.fill, contentColor = eventColors.ink) {
                         Text(gridClockEventLine(day, ev, s.use24h, clock.today) + more, fontSize = size(13, ClockText.EVENTS),
                             fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
@@ -82,11 +85,11 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
 
 @Composable
 private fun ClockEventBlock(s: AppSettings, clock: GridClockContent, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
+    val tint = blockColors(TintSlot.EVENT)
     val sizes = ExtraPrefs.current.textSizes
     val (day, ev) = clock.events.first()
     val more = if (clock.events.size > 1) clock.events.size - 1 else 0
-    Surface(modifier, shape = MaterialTheme.shapes.large, color = colors.errorContainer, contentColor = colors.onErrorContainer) {
+    Surface(modifier, shape = MaterialTheme.shapes.large, color = tint.fill, contentColor = tint.ink) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {
             Text(gridClockEventLine(day, ev, s.use24h, clock.today), fontSize = (14f * ClockText.EVENTS.scale(sizes)).sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -95,17 +98,24 @@ private fun ClockEventBlock(s: AppSettings, clock: GridClockContent, modifier: M
     }
 }
 
+/**
+ * The Hebrew date block. With the date in Hebrew letters the date and the parsha / holiday line fill the block and are
+ * aligned to its right edge, next to the star button. In English letters they stay on the left.
+ */
 @Composable
 private fun ClockHebrewBlock(s: AppSettings, clock: GridClockContent, modifier: Modifier, tight: Boolean) {
-    val colors = MaterialTheme.colorScheme
+    val tint = blockColors(TintSlot.HEBREW)
     val sizes = ExtraPrefs.current.textSizes
-    Surface(modifier, shape = MaterialTheme.shapes.large, color = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer) {
+    val align = if (s.hebrewDateHebrew) TextAlign.Right else TextAlign.Left
+    Surface(modifier, shape = MaterialTheme.shapes.large, color = tint.fill, contentColor = tint.ink) {
         Row(Modifier.padding(start = 10.dp, end = 3.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(clock.hebrew, fontSize = ((if (tight) 16f else 18f) * ClockText.HEBREW.scale(sizes)).sp, fontWeight = FontWeight.SemiBold,
-                    style = Bidi.style(clock.hebrew), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    style = Bidi.style(clock.hebrew), textAlign = align, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth())
                 if (s.clockShowParsha && clock.extras.isNotEmpty()) Text(Bidi.join(clock.extras, "  \u00B7  ", rtl = s.hebrewDateHebrew),
-                    fontSize = ((if (tight) 12f else 13f) * ClockText.PARSHA.scale(sizes)).sp, maxLines = if (tight) 1 else 2, overflow = TextOverflow.Ellipsis)
+                    fontSize = ((if (tight) 12f else 13f) * ClockText.PARSHA.scale(sizes)).sp, textAlign = align,
+                    maxLines = if (tight) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
             }
             GridClockTorahAction(clock)
         }
