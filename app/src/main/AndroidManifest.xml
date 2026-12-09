@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://<scrubbed-url-domain>/apk/res/android"
+    xmlns:tools="http://<scrubbed-url-domain>/tools">
 
     <!-- Streaming -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -56,8 +56,10 @@
         <intent>
             <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
         </intent>
-        <!-- "Set Shabbos lighting" tile opens the TP-Link Kasa app -->
+        <!-- "Set Shabbos lighting" tile opens the TP-Link Kasa or Tapo app. Android hides other
+             apps from CamDeck unless they are listed here, so both must be. -->
         <package android:name="com.tplink.kasa_android" />
+        <package android:name="com.tplink.iot" />
     </queries>
 
     <application
