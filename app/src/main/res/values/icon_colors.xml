@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Gradient colors for the three icons. Change these to recolor them. -->
+    <color name="icon_c1">#E4B8F6</color> <!-- start: pink-lavender -->
+    <color name="icon_c2">#B9A3F2</color> <!-- middle: violet -->
+    <color name="icon_c3">#94DAE6</color> <!-- end: cyan -->
+</resources>

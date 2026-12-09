@@ -103,23 +103,28 @@ private fun ClockEventBlock(s: AppSettings, clock: GridClockContent, modifier: M
 }
 
 /**
- * The Hebrew date block. With the date in Hebrew letters the date and the parsha / holiday line fill the block and are
- * aligned to its right edge, next to the fact and vort icons, which sit one above the other at the end of the block.
+ * The Hebrew date block. The date and the parsha / holiday line are lined up by the layout (not by text alignment): both
+ * hug the right edge of the text area when the date is in Hebrew letters, the left edge otherwise. A fixed 10 dp gap
+ * separates them from the fact and vort buttons, which sit one above the other at the end of the block, centered
+ * vertically. There is no width/height measuring in here on purpose: the row this sits in is sized by its children's
+ * minimum heights, which does not work with BoxWithConstraints.
  */
 @Composable
 private fun ClockHebrewBlock(s: AppSettings, clock: GridClockContent, modifier: Modifier, tight: Boolean) {
     val tint = blockColors(TintSlot.HEBREW)
     val sizes = ExtraPrefs.current.textSizes
-    val align = if (s.hebrewDateHebrew) TextAlign.Right else TextAlign.Left
+    val hebrewLetters = s.hebrewDateHebrew
+    val side = if (hebrewLetters) Alignment.End else Alignment.Start
+    val align = if (hebrewLetters) TextAlign.Right else TextAlign.Left
     Surface(modifier, shape = MaterialTheme.shapes.large, color = tint.fill, contentColor = tint.ink) {
-        Row(Modifier.padding(start = 10.dp, end = 3.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+        Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f), horizontalAlignment = side, verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
                 Text(clock.hebrew, fontSize = ((if (tight) 16f else 18f) * ClockText.HEBREW.scale(sizes)).sp, fontWeight = FontWeight.SemiBold,
-                    style = Bidi.style(clock.hebrew), textAlign = align, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth())
-                if (s.clockShowParsha && clock.extras.isNotEmpty()) Text(Bidi.join(clock.extras, "  \u00B7  ", rtl = s.hebrewDateHebrew),
+                    style = Bidi.style(clock.hebrew), textAlign = align, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (s.clockShowParsha && clock.extras.isNotEmpty()) Text(Bidi.join(clock.extras, "  \u00B7  ", rtl = hebrewLetters),
                     fontSize = ((if (tight) 12f else 13f) * ClockText.PARSHA.scale(sizes)).sp, textAlign = align,
-                    maxLines = if (tight) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
+                    maxLines = if (tight) 1 else 2, overflow = TextOverflow.Ellipsis)
             }
             GridClockTorahAction(clock, stacked = true)
         }
