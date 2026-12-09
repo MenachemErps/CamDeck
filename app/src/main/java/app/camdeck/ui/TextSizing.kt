@@ -5,7 +5,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import app.camdeck.data.ExtraPrefs
@@ -18,8 +21,7 @@ internal enum class TextArea(val label: String) {
 
 internal enum class ClockText(val label: String) {
     TIME("Time"), DATE("Civil date"), HEBREW("Hebrew date"), PARSHA("Parsha and holidays"),
-    EVENTS("Upcoming events"), ZMANIM("Zmanim"),
-    ;
+    EVENTS("Upcoming events"), ZMANIM("Zmanim");
     val key: String get() = "clock:$name"
 }
 
@@ -42,7 +44,7 @@ internal fun HomeTileTextSize(key: String, content: @Composable () -> Unit) {
     if (tileAreas.any { it.first == key }) ScaledText("tile:$key", LocalDensity.current, content) else content()
 }
 
-internal fun ClockText.scale(sizes: Map<String, Int>): Float = (sizes[key] ?: 100) / 100f
+internal fun ClockText.scale(sizes: Map<String, Int>): Float = (sizes[key] ?: 100).coerceIn(90, 120) / 100f
 
 @Composable
 internal fun ClockLineTextSize(line: ClockText, content: @Composable () -> Unit) {
@@ -77,7 +79,7 @@ internal fun TextSizeSettings() {
             Hint("If larger text doesn't fit, enlarge the tile from Edit home screen.")
             ResetSizes("Reset tile text sizes", "tile:", x.textSizes)
         }
-        var expanded by remember { androidx.compose.runtime.mutableStateOf(false) }
+        var expanded by remember { mutableStateOf(false) }
         SectionHeader("Grid clock text", "Adjust individual lines in both clock tile shapes. Classic mode uses the dashboard text size.")
         SettingsCard {
             SwitchRow("Show individual clock text controls", null, expanded) { expanded = it }
