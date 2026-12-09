@@ -4,16 +4,15 @@ This supplements `ui-audit.md`.
 
 ## Landed
 
-- Home grid placement and decoding use the same bounds. Older layouts can retain tiles below the previous row limit. A move that would push a neighbor out of bounds leaves the layout unchanged. The add scan includes the last legal row. Saved collisions are repaired where there is room.
-- JVM regression tests cover resize and save/reload, legacy migration, collisions, the final row, and all presets. The APK workflow runs release unit tests before publishing.
-- Classic placement choices are replaced by edit-home guidance in grid mode. Zmanim field destinations remain available. Shared settings headings and wrapping controls have improved accessibility and RTL layout.
-- Calendar event details use labeled Material controls, responsive sizing, and a separate reading text size under Settings > Screen layout.
-- Photos setup no longer changes classic placement when saving the server. Grid mode directs users to Edit home screen. The default classic side-panel height is shown only when it applies and no custom card height overrides it. The photo viewer uses a wrapping toolbar and independent text sizing under Screen layout > Detail view text.
-- Wide and tall grid clocks share date and event formatting, the Zmanim visibility rule, and the Fact/Vort action. The action holds the selected date while the dialog is open, including across Hebrew date rollover. The classic clock remains separate.
+- Grid placement and reload use the same bounds, repair saved collisions where space permits, and reject moves that would push another tile out of bounds. The release workflow runs JVM grid regression tests before publishing.
+- Grid mode hides classic placement selectors and the Photos height control without deleting classic preferences. Photos, event details, full forecast, and full calendar have separate detail-view text sizes.
+- Wide and tall grid clocks, the Classic bar, and the camera-only clock overlay share time, Hebrew date, and event formatting. The Classic bar and grid clocks share Zmanim visibility and the Fact/Vort action. The camera-only overlay still omits seconds.
+- The weather card and full forecast use drawn condition icons, improved contrast, and layouts that account for available space. The full forecast retains hourly scrolling and daily temperature ranges.
+- Month navigation has labeled buttons. The full calendar puts the schedule below the grid at narrow widths and beside it on wider displays. Month navigation moves the selected day into the new month. The dashboard month tile uses the active layout to decide whether the clock already shows the Hebrew date and parsha.
 
 ## Still open
 
-- Finish the full calendar and weather icon pass, remaining feature-specific Light-mode contrast, and independent typography for other screens and individual clock lines.
-- Bring the classic clock onto the shared formatting without changing its layout or Hebrew date rollover, event visibility, or Zmanim behavior.
-- On the tablet, resize Google/Samsung widgets and reboot, check the largest text settings in small tiles, and enter and exit edit mode while a camera is live. A passing build and JVM tests do not verify these behaviors.
-- On the tablet, test the Photos toolbar at the largest text setting in portrait and landscape, and verify slideshow, swipe, and zoom. Check both grid clock shapes with seconds, long Hebrew dates, and Vort test mode.
+- Independent sizing for individual clock lines and other feature screens, plus an app-wide Light-mode review beyond the changed weather and calendar surfaces.
+- Tablet: resize Google/Samsung widgets and reboot; check largest text in small tiles; enter and exit edit mode while a camera is live.
+- Tablet: compare Classic, wide, and tall clocks around Hebrew date rollover, with seconds, a long event name, Zmanim, and Vort test mode. Check Photos toolbar, slideshow, swipe, and zoom.
+- Tablet: check forecast scrolling and daily range bars, calendar month navigation and selected-day schedule, invitation scan, and the largest forecast/calendar text sizes in portrait and landscape in both themes.
