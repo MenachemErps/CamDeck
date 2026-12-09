@@ -1,6 +1,6 @@
 # Photos by Hebrew date
 
-Settings \u2192 Photos \u2192 Which photos \u2192 "Same Hebrew date in earlier years".
+Settings > Photos > Which photos > "Same Hebrew date in earlier years".
 
 ## Who decides which photos
 
@@ -29,4 +29,8 @@ The search call needs the API key to have `asset.read` in addition to `memory.re
 
 ## Not verified
 
-The request and response shapes follow Immich's documented search API but were not run against a live server from the build. Use Settings \u2192 Photos \u2192 Test, then Refresh now, and check Diagnostics for the line "Hebrew date ... asked Immich about N days".
+The request and response shapes follow Immich's documented search API but were not run against a live server from the build. Use Settings > Photos > Test, then Refresh now, and check Diagnostics for the line "Hebrew date ... asked Immich about N days".
+
+# Clock tile colors and the Hebrew date block
+
+Settings > Colors sets the color and strength of the three blocks on the clock tile (time and date, Hebrew date, events). "Automatic" keeps the theme color. Strength below 100% lets the tile behind show through, and the text color switches between dark and light by how bright the result is. With the date in Hebrew letters, the date and the parsha / holiday line are aligned to the right edge of the Hebrew date block.

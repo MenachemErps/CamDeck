@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -114,8 +115,9 @@ fun ColorSettings() {
                     FilterChip(selected = chosen == null, onClick = { setColor(slot, null) }, label = { Text("Automatic") })
                 }) + TINT_CHOICES.map { (name, color) ->
                     @Composable {
-                        Swatch(color, name, chosen != null && (chosen and 0xFFFFFF) == (color.value.shr(32).toInt() and 0xFFFFFF)) {
-                            setColor(slot, 0xFF000000.toInt() or (color.value.shr(32).toInt() and 0xFFFFFF))
+                        val rgb = color.toArgb() and 0xFFFFFF
+                        Swatch(color, name, chosen != null && (chosen and 0xFFFFFF) == rgb) {
+                            setColor(slot, 0xFF000000.toInt() or rgb)
                         }
                     }
                 }

@@ -57,6 +57,7 @@ private enum class Section(val title: String, val icon: ImageVector) {
     CAMERAS("Cameras", Icons.Filled.PlayArrow),
     LAYOUT("Screen layout", Icons.Filled.Home),
     CLOCK("Clock & Hebrew date", Icons.Filled.DateRange),
+    COLORS("Colors", Icons.Filled.Edit),
     ZMANIM("Zmanim", Icons.Filled.Star),
     CALENDAR("Calendar & events", Icons.Filled.DateRange),
     AI("AI & API keys", Icons.Filled.Build),
@@ -72,7 +73,7 @@ private enum class Section(val title: String, val icon: ImageVector) {
 }
 
 private val sectionGroups = listOf(
-    "Display" to listOf(Section.LAYOUT, Section.CAMERAS, Section.CLOCK, Section.WIDGETS),
+    "Display" to listOf(Section.LAYOUT, Section.CAMERAS, Section.CLOCK, Section.COLORS, Section.WIDGETS),
     "Daily information" to listOf(Section.CALENDAR, Section.ZMANIM, Section.WEATHER),
     "Media & AI" to listOf(Section.MUSIC, Section.PHOTOS, Section.AI),
     "Device & maintenance" to listOf(Section.KIOSK, Section.UPDATES, Section.BACKUP, Section.DIAGNOSTICS, Section.ABOUT),
@@ -127,6 +128,7 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                         Section.CAMERAS -> CamerasSection(settings)
                         Section.LAYOUT -> LayoutSection(settings)
                         Section.CLOCK -> ClockSection(settings)
+                        Section.COLORS -> ColorSettings()
                         Section.ZMANIM -> ZmanimSettings(settings)
                         Section.CALENDAR -> CalendarSection(activity, settings)
                         Section.AI -> AiSettingsSection(settings)
@@ -352,7 +354,7 @@ private fun ClockSection(s: AppSettings) {
             SwitchRow("This week's parsha and today's holiday", "Shown after the Hebrew date.", s.clockShowParsha) { v -> Prefs.update { it.copy(clockShowParsha = v) } }
         }
     }
-    Hint("To add zmanim or events to the clock, see Zmanim or Calendar & events.")
+    Hint("To add zmanim or events to the clock, see Zmanim or Calendar & events. To change the colors of the blocks, see Colors.")
 }
 
 @Composable
