@@ -2,29 +2,18 @@ package app.camdeck.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -33,12 +22,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.data.AppSettings
 import app.camdeck.data.CustomEvent
+import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.ZSpot
 import app.camdeck.info.DailyZmanim
 import app.camdeck.info.EventStore
 import app.camdeck.info.HebcalMonth
 import app.camdeck.info.HebrewDate
 import app.camdeck.info.HolidayItem
+import app.camdeck.info.TorahBits
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.time.LocalDate
@@ -48,12 +39,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
-/**
- * A big, glanceable clock for a tall clock tile, in the same style as the clock bar (v1.0.74):
- * the time sized to the tile, the date, the Hebrew date right-aligned on its own line with the
- * holiday / parsha under it, your next event in red, and any zmanim set "next to the time" (only
- * on days they actually show). Ticks once a minute, or every second only when seconds are shown.
- */
+/** Tall clock tile. Ticks once a minute unless seconds are enabled. */
 @Composable
 internal fun BigClockTile(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit, modifier: Modifier) {
     val now by produceState(System.currentTimeMillis(), s.showSeconds) {
@@ -63,16 +49,18 @@ internal fun BigClockTile(s: AppSettings, updateReady: Boolean, setupIncomplete:
             delay(step - (value % step) + 5)
         }
     }
+    val colors = MaterialTheme.colorScheme
     val zst by DailyZmanim.state.collectAsState()
     val months by HebcalMonth.data.collectAsState()
     val minute = now / 60_000
-    val rolled = remember(minute, zst, s.hebChange) { hebRolled(s, DailyZmanim.current(zst)) }
+    val today = remember(minute) { LocalDate.now() }
+    val rolled = remember(minute, zst, s.hebChange, s.weatherLat, s.weatherLon) { hebRolled(s, DailyZmanim.current(zst)) }
     val hebDate = remember(minute, rolled, s.hebrewDateHebrew, s.hebNightLabel) {
         HebrewDate.clockText(now, rolled, s.hebrewDateHebrew, s.hebNightLabel)
     }
-    val extras = remember(months, minute / 10, s.hebrewDateHebrew) { bigExtras(months, s.hebrewDateHebrew) }
+    val extras = remember(months, today, s.hebrewDateHebrew) { bigExtras(months, today, s.hebrewDateHebrew) }
     val events = remember(minute, s.customEvents, s.eventsInClock) { EventStore.clockItems(s) }
-    val hasZmanim = remember(minute, zst, months, s.zFields) { bigZmanimShowing(s, DailyZmanim.current(zst, LocalDate.now()), months) }
+    val hasZmanim = remember(minute, zst, months, s.zFields) { bigZmanimShowing(s, DailyZmanim.current(zst, today), months) }
     val pattern = when {
         s.use24h && s.showSeconds -> "HH:mm:ss"
         s.use24h -> "HH:mm"
@@ -83,84 +71,79 @@ internal fun BigClockTile(s: AppSettings, updateReady: Boolean, setupIncomplete:
     val dateFmt = remember { SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()) }
     val ampmFmt = remember { SimpleDateFormat("a", Locale.US) }
     val date = Date(now)
-    val shape = RoundedCornerShape(24.dp)
-    BoxWithConstraints(
-        modifier
-            .clip(shape)
-            .background(Brush.linearGradient(listOf(Palette.CardHi, Palette.Card)))
-            .border(1.dp, Palette.Stroke.copy(alpha = 0.6f), shape)
-    ) {
+    var torah by remember { mutableStateOf<TorahBits.Kind?>(null) }
+    torah?.let { kind ->
+        val forDate = if (kind == TorahBits.Kind.VORT) vortDate(today) else if (rolled) today.plusDays(1) else today
+        TorahBitDialog(kind, forDate, rolled) { torah = null }
+    }
+    val shape = MaterialTheme.shapes.extraLarge
+    BoxWithConstraints(modifier.clip(shape).background(Brush.linearGradient(listOf(colors.surfaceContainerHigh, colors.surfaceContainer)))
+        .border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), shape)) {
         val density = LocalDensity.current
-        val bigDp = minOf(maxHeight * (if (hasZmanim) 0.32f else 0.40f), maxWidth * (if (s.showSeconds) 0.15f else 0.2f))
+        val sizes = ExtraPrefs.current.textSizes
+        val timeScale = ((sizes["DASHBOARD"] ?: 100) * (sizes["tile:clock"] ?: 100) / 10_000f).coerceIn(0.8f, 1.15f)
+        val bigDp = minOf(maxHeight * (if (hasZmanim) 0.29f else 0.36f), maxWidth * (if (s.showSeconds) 0.14f else 0.18f)) * timeScale
         val big = with(density) { bigDp.toSp() }
-        Column(
-            Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.Center
-        ) {
+        val inset = if (maxWidth < 220.dp) 12.dp else 22.dp
+        Column(Modifier.fillMaxSize().padding(horizontal = inset, vertical = 10.dp), verticalArrangement = Arrangement.Center) {
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    timeFmt.format(date),
-                    color = BigText, fontSize = big, lineHeight = big, fontWeight = FontWeight.Light,
-                    maxLines = 1, softWrap = false
-                )
-                if (!s.use24h) {
-                    Text(
-                        ampmFmt.format(date).lowercase(),
-                        color = BigTextSoft, fontSize = 18.sp, maxLines = 1,
-                        modifier = Modifier.padding(start = 6.dp, bottom = 8.dp)
-                    )
-                }
+                Text(timeFmt.format(date), color = colors.onSurface, fontSize = big, lineHeight = big, fontWeight = FontWeight.Light,
+                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (!s.use24h) Text(ampmFmt.format(date).lowercase(), color = colors.onSurfaceVariant, fontSize = 14.sp, maxLines = 1,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
             }
-            Text(dateFmt.format(date), color = BigTextSoft, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(dateFmt.format(date), color = colors.onSurfaceVariant, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (s.showHebrewDate) {
-                Text(
-                    hebDate, color = BigHebrew, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(hebDate, color = colors.primary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = Bidi.style(hebDate), modifier = Modifier.weight(1f))
+                    BigClockTorahAction(isVortDay(today)) { torah = it }
+                }
                 if (s.clockShowParsha && extras.isNotEmpty()) {
-                    Text(
-                        Bidi.join(extras, "  \u00B7  ", rtl = s.hebrewDateHebrew),
-                        color = BigTextSoft, fontSize = 15.sp, textAlign = TextAlign.End,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth()
-                    )
+                    Text(Bidi.join(extras, "  \u00B7  ", rtl = s.hebrewDateHebrew), color = colors.onSurfaceVariant, fontSize = 14.sp,
+                        textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
                 }
             }
             events.firstOrNull()?.let { (day, ev) ->
                 val more = if (events.size > 1) "  +${events.size - 1}" else ""
-                Text(
-                    bigEventLine(day, ev, s.use24h) + more, color = BigEvent, fontSize = 16.sp,
-                    fontWeight = if (day == LocalDate.now()) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp)
-                )
+                Text(bigEventLine(day, ev, s.use24h) + more, color = colors.error, fontSize = 15.sp,
+                    fontWeight = if (day == today) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
             }
             if (hasZmanim) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 ZmanimClockItems(s, Modifier.fillMaxWidth())
             }
         }
-        GearButton(setupIncomplete, onOpenSettings, Modifier.align(Alignment.TopEnd).alpha(0.7f))
+        GearButton(setupIncomplete, onOpenSettings, Modifier.align(Alignment.TopEnd).alpha(0.85f))
         if (updateReady) {
-            Text(
-                "Update", color = Palette.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(12.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Palette.Good)
-                    .clickable { onOpenSettings() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            )
+            Surface(onClick = onOpenSettings, color = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer,
+                shape = RoundedCornerShape(50), modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
+                Text("Update", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+            }
         }
     }
 }
 
-/** Same colours as the clock bar, brighter than the general dim grey so it reads from across the room. */
-private val BigText = Color(0xFFF2F5FA)
-private val BigTextSoft = Color(0xFFC9D2DE)
-private val BigHebrew = Color(0xFFA9D1FF)
-private val BigEvent = Color(0xFFFF7B7B)
+@Composable
+private fun BigClockTorahAction(showVort: Boolean, onPick: (TorahBits.Kind) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Box {
+        IconButton(onClick = { if (showVort) menu = true else onPick(TorahBits.Kind.FACT) }, modifier = Modifier.size(36.dp)) {
+            Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
+                Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Star, if (showVort) "Daily fact and Friday vort" else "Fact about this Hebrew date", Modifier.size(16.dp))
+                }
+            }
+        }
+        DropdownMenu(expanded = menu && showVort, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Fact about this Hebrew date") }, onClick = { menu = false; onPick(TorahBits.Kind.FACT) })
+            DropdownMenuItem(text = { Text("Friday vort") }, onClick = { menu = false; onPick(TorahBits.Kind.VORT) })
+        }
+    }
+}
 
-/** True when a zman set "next to the time" has something to show today (same rule as the clock bar). */
 private fun bigZmanimShowing(s: AppSettings, day: DailyZmanim.Day?, months: Map<String, List<HolidayItem>>): Boolean {
     val fields = s.zFields.filter { it.spot == ZSpot.CLOCK }
     if (fields.isEmpty()) return false
@@ -169,14 +152,11 @@ private fun bigZmanimShowing(s: AppSettings, day: DailyZmanim.Day?, months: Map<
     val weeklyOn = weeklyVisible(weekly, now.toLocalDate())
     return fields.any { f ->
         val key = DailyZmanim.canonicalKey(f.key)
-        if (key in DailyZmanim.WEEKLY_KEYS) weeklyOn && weekly[key] != null
-        else day == null || day.entries.any { it.key == key }
+        if (key in DailyZmanim.WEEKLY_KEYS) weeklyOn && weekly[key] != null else day == null || day.entries.any { it.key == key }
     }
 }
 
-/** Today's holiday / Rosh Chodesh and this week's parsha (same as the clock bar). */
-private fun bigExtras(all: Map<String, List<HolidayItem>>, hebrew: Boolean): List<String> {
-    val today = LocalDate.now()
+private fun bigExtras(all: Map<String, List<HolidayItem>>, today: LocalDate, hebrew: Boolean): List<String> {
     val ym = YearMonth.from(today)
     val items = all[ym.toString()].orEmpty() + all[ym.plusMonths(1).toString()].orEmpty()
     val out = mutableListOf<String>()
@@ -189,7 +169,6 @@ private fun bigExtras(all: Map<String, List<HolidayItem>>, hebrew: Boolean): Lis
     return out.distinct()
 }
 
-/** "Tomorrow 7:30pm Title", always left to right (same as the clock bar). */
 private fun bigEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean): String {
     val today = LocalDate.now()
     val d = when (day) {
