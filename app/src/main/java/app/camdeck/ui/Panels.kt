@@ -856,9 +856,9 @@ internal fun NavText(label: String, onClick: () -> Unit) {
 }
 
 /**
- * One day: the regular day number on the left, the Hebrew day on the right. The day number is
- * measured first and never wraps; the Hebrew day gets what's left. Before, a two-digit day next to
- * a two-letter Hebrew day ("21" / "י״א") broke onto two lines on narrow cells.
+ * One day: the day number over the Hebrew day, with small dots for holidays and events.
+ * Shabbos and holiday days get a thin outline (gold for holidays) instead of a filled grey box,
+ * so a week of Chanukah or a row of Shabbosim doesn't turn the month into heavy blocks.
  */
 @Composable
 private fun DayCell(
@@ -878,9 +878,11 @@ private fun DayCell(
             val major = holidays?.any { it.major } == true
             val holiday = holidays?.any { it.category == "holiday" } == true
             val roshChodesh = holidays?.any { it.category == "roshchodesh" } == true
-            val bg = when {
-                major -> Palette.Accent2.copy(alpha = 0.13f)
-                shabbos -> Palette.CardHi.copy(alpha = 0.7f)
+            val shape = RoundedCornerShape(10.dp)
+            val bg = if (major) Palette.Accent2.copy(alpha = 0.06f) else Color.Transparent
+            val outline = when {
+                major -> Palette.Accent2.copy(alpha = if (past) 0.3f else 0.6f)
+                shabbos -> Palette.Stroke.copy(alpha = if (past) 0.5f else 0.9f)
                 else -> Color.Transparent
             }
             val heb = when {
@@ -890,7 +892,12 @@ private fun DayCell(
                 else -> "${cell.hDay}"
             }
             Column(
-                Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(bg).padding(top = 3.dp, bottom = 3.dp),
+                Modifier
+                    .fillMaxSize()
+                    .clip(shape)
+                    .background(bg)
+                    .then(if (outline != Color.Transparent) Modifier.border(1.dp, outline, shape) else Modifier)
+                    .padding(top = 3.dp, bottom = 3.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
