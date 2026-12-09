@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -65,7 +66,6 @@ import app.camdeck.data.WidgetSlot
 import app.camdeck.info.CalEvent
 import app.camdeck.info.CalendarRepository
 import app.camdeck.info.DailyZmanim
-import app.camdeck.info.EventStore
 import app.camdeck.info.HebcalMonth
 import app.camdeck.info.HebrewDate
 import app.camdeck.info.HolidayItem
@@ -314,7 +314,8 @@ internal val RainBlue = Color(0xFFBFE3FF)
 
 /** Condition artwork uses normalized coordinates, not font-dependent emoji. */
 @Composable
-internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Color = OnSky, describe: Boolean = true) {
+internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Color = OnSky, describe: Boolean = true,
+    celestial: Color = ink, precipitation: Color = ink) {
     val description = WeatherRepository.describe(code, isDay).second
     Canvas(if (describe) modifier.semantics { contentDescription = description } else modifier) {
         val u = minOf(size.width, size.height) / 24f
@@ -325,12 +326,12 @@ internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Co
             drawLine(color, p(x, y), p(xx, yy), 1.65f * u, StrokeCap.Round)
         fun sun(cx: Float, cy: Float, radius: Float) {
             if (isDay) {
-                drawCircle(ink, radius * u, p(cx, cy))
+                drawCircle(celestial, radius * u, p(cx, cy))
                 repeat(8) { i ->
                     val a = i * Math.PI / 4
                     val dx = kotlin.math.cos(a).toFloat()
                     val dy = kotlin.math.sin(a).toFloat()
-                    line(cx + dx * (radius + 1.6f), cy + dy * (radius + 1.6f), cx + dx * (radius + 3.2f), cy + dy * (radius + 3.2f))
+                    line(cx + dx * (radius + 1.6f), cy + dy * (radius + 1.6f), cx + dx * (radius + 3.2f), cy + dy * (radius + 3.2f), celestial)
                 }
             } else {
                 val moon = Path().apply {
@@ -340,7 +341,7 @@ internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Co
                     quadraticTo(p(cx - 1f, cy + 4f).x, p(cx - 1f, cy + 4f).y, p(cx + 2f, cy - radius).x, p(cx + 2f, cy - radius).y)
                     close()
                 }
-                drawPath(moon, ink)
+                drawPath(moon, celestial)
             }
         }
         if (code == 0) {
@@ -356,12 +357,30 @@ internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Co
             drawCircle(cloud, 3.6f * u, p(18f, 12.4f))
             drawRect(cloud, p(8f, 12f), Size(10f * u, 4f * u))
             when {
-                code in 95..99 -> { line(13f, 17f, 10f, 20f); line(10f, 20f, 14f, 20f); line(14f, 20f, 11f, 23f) }
-                code in setOf(71, 73, 75, 77, 85, 86) -> listOf(7f, 12f, 17f).forEach { drawCircle(ink, 1.1f * u, p(it, 20f)) }
-                code in 51..67 || code in 80..82 -> listOf(8f, 13f, 18f).forEach { line(it, 18.5f, it - 1.7f, 21.5f) }
+                code in 95..99 -> { line(13f, 17f, 10f, 20f, celestial); line(10f, 20f, 14f, 20f, celestial); line(14f, 20f, 11f, 23f, celestial) }
+                code in setOf(71, 73, 75, 77, 85, 86) -> listOf(7f, 12f, 17f).forEach { drawCircle(precipitation, 1.1f * u, p(it, 20f)) }
+                code in 51..67 || code in 80..82 -> listOf(8f, 13f, 18f).forEach { line(it, 18.5f, it - 1.7f, 21.5f, precipitation) }
             }
         }
     }
+}
+
+private data class WeatherTileColors(val sky: Color, val horizon: Color, val panel: Color, val selected: Color,
+    val ink: Color, val muted: Color, val sun: Color, val rain: Color)
+
+private fun tileWeatherColors(code: Int, isDay: Boolean, light: Boolean): WeatherTileColors {
+    val (sky, horizon) = when {
+        !isDay -> if (light) 0xFFE5E1FF to 0xFFD3DEFF else 0xFF20234F to 0xFF343E75
+        code in 95..99 -> if (light) 0xFFEBDFFF to 0xFFDAD5FA else 0xFF392755 to 0xFF504477
+        code in 71..77 || code in 85..86 -> if (light) 0xFFE5F5FF to 0xFFCFEBF5 else 0xFF15384E to 0xFF26516A
+        code in 51..67 || code in 80..82 -> if (light) 0xFFCBF1EC to 0xFFBFE4FA else 0xFF124049 to 0xFF1E4F68
+        code == 3 || code == 45 || code == 48 -> if (light) 0xFFE1EAFB to 0xFFD5E0F4 else 0xFF29384F to 0xFF3D4D69
+        else -> if (light) 0xFFC9E9FF to 0xFFFFE6B1 else 0xFF123D69 to 0xFF315586
+    }
+    return if (light) WeatherTileColors(Color(sky), Color(horizon), Color(0xFFF4F8FF), Color(0xFFFFE1A3),
+        Color(0xFF12253D), Color(0xFF344B65), Color(0xFF795000), Color(0xFF005A75))
+    else WeatherTileColors(Color(sky), Color(horizon), Color(0xFF1B2C49), Color(0xFF374D76),
+        Color(0xFFF6F8FF), Color(0xFFD1DDF3), Color(0xFFFFD477), Color(0xFF8EE6FF))
 }
 
 @Composable
@@ -382,25 +401,26 @@ fun WeatherCard(s: AppSettings, modifier: Modifier) {
         }
         return
     }
-    val shape = MaterialTheme.shapes.large
-    BoxWithConstraints(modifier.clip(shape).background(weatherGradient(w.code, w.isDay), shape)
+    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val c = remember(w.code, w.isDay, light) { tileWeatherColors(w.code, w.isDay, light) }
+    val shape = MaterialTheme.shapes.extraLarge
+    BoxWithConstraints(modifier.clip(shape).background(Brush.verticalGradient(listOf(c.sky, c.horizon)))
         .clickable(onClickLabel = "Open full forecast") { detail = true }) {
         val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val showHours = !constraints.hasBoundedHeight || maxHeight >= 120.dp * font
-        val showDays = !constraints.hasBoundedHeight || maxHeight >= 190.dp * font
-        val tight = maxWidth < 245.dp * font
-        val short = constraints.hasBoundedHeight && maxHeight < 72.dp * font
+        val showHours = !constraints.hasBoundedHeight || maxHeight >= 155.dp * font
+        val showDays = !constraints.hasBoundedHeight || maxHeight >= 250.dp * font
+        val tight = maxWidth < 225.dp * font
+        val short = constraints.hasBoundedHeight && maxHeight < 88.dp * font
         val ageMin = ((now - w.fetchedAt) / 60_000).toInt()
-        Column(Modifier.fillMaxWidth().then(if (constraints.hasBoundedHeight && showHours) Modifier.fillMaxHeight() else Modifier)
-            .padding(horizontal = if (tight) 8.dp else 12.dp, vertical = if (short) 4.dp else 8.dp),
-            verticalArrangement = if (constraints.hasBoundedHeight && showHours) Arrangement.SpaceBetween else Arrangement.spacedBy(6.dp)) {
-            WeatherHeader(s, w, tight, short)
-            if (showHours) HourlyRow(s, w)
-            if (showDays) {
-                HorizontalDivider(color = Color(0x55FFFFFF))
-                DailyRow(w)
-            }
-            if (ageMin > 60 && !short) Text("Updated ${ageText(ageMin)} ago", color = Color(0xFFFFDEA0), fontSize = 10.sp, maxLines = 1)
+        val localNow = remember(now) { LocalDateTime.now() }
+        val body = if (constraints.hasBoundedHeight && showHours) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
+            else Modifier.fillMaxWidth()
+        Column(body.padding(if (short) 6.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically)) {
+            WeatherHeader(s, w, c, tight, short, localNow.toLocalDate())
+            if (showHours) HourlyRow(s, w, c, localNow)
+            if (showDays) DailyRow(w, c, localNow.toLocalDate())
+            if (ageMin > 60 && !short) Text("Updated ${ageText(ageMin)} ago", color = c.muted,
+                fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
         }
     }
     if (detail) WeatherDetailDialog(s, w) { detail = false }
@@ -416,73 +436,100 @@ internal fun hm(t: LocalDateTime, use24h: Boolean): String =
     t.format(DateTimeFormatter.ofPattern(if (use24h) "HH:mm" else "h:mm a", Locale.US)).lowercase(Locale.US)
 
 @Composable
-private fun WeatherHeader(s: AppSettings, w: Weather, tight: Boolean, short: Boolean) {
-    val desc = WeatherRepository.describe(w.code, w.isDay).second
-    val today = w.days.firstOrNull()
+private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tight: Boolean, short: Boolean, date: LocalDate) {
+    val desc = w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second }
+    val today = w.days.firstOrNull { it.date == date }
     val rainPct = WeatherRepository.rainChanceAhead(w)
     val rainAmt = WeatherRepository.rainAmountAhead(w)
     val showRain = WeatherRepository.rainWorthShowing(rainPct, rainAmt, w.fahrenheit)
-    val sunset = w.sunset?.takeIf { it.toLocalDate() == LocalDate.now() }
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            WeatherGlyph(w.code, w.isDay, Modifier.size(if (tight) 22.dp else 32.dp), describe = false)
-            Text("${w.temp.roundToInt()}\u00B0", color = OnSky, fontSize = if (tight) 23.sp else 34.sp,
-                fontWeight = FontWeight.Light, maxLines = 1, softWrap = false)
+    val sunset = w.sunset?.takeIf { it.toLocalDate() == date }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(if (tight || short) 30.dp else 42.dp).background(c.selected, CircleShape), contentAlignment = Alignment.Center) {
+                WeatherGlyph(w.code, w.isDay, Modifier.size(if (tight || short) 20.dp else 29.dp), c.muted,
+                    describe = false, celestial = c.sun, precipitation = c.rain)
+            }
+            Text("${w.temp.roundToInt()}\u00B0", color = c.ink, fontSize = if (tight || short) 26.sp else 39.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             Column(Modifier.weight(1f)) {
-                Text(desc, color = OnSky, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!short && today != null) Text("H ${today.max.roundToInt()}\u00B0  L ${today.min.roundToInt()}\u00B0", color = OnSkyDim, fontSize = 11.sp, maxLines = 1)
-            }
-            if (!tight && !short) Column(horizontalAlignment = Alignment.End) {
-                Text("Feels ${w.feelsLike.roundToInt()}\u00B0", color = OnSkyDim, fontSize = 11.sp, maxLines = 1)
-                if (showRain) Text("Rain $rainPct%", color = RainBlue, fontSize = 11.sp, maxLines = 1)
-                if (sunset != null) Text("Sunset ${hm(sunset, s.use24h)}", color = OnSkyDim, fontSize = 11.sp, maxLines = 1)
+                Text(desc, color = c.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!short && today != null) Text("H ${today.max.roundToInt()}\u00B0  L ${today.min.roundToInt()}\u00B0",
+                    color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (tight && !short) {
-            val summary = listOfNotNull("Feels ${w.feelsLike.roundToInt()}\u00B0", if (showRain) "Rain $rainPct%" else null,
-                sunset?.let { "Sunset ${hm(it, s.use24h)}" }).joinToString("  \u00B7  ")
-            Text(summary, color = OnSkyDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!short) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            WeatherMetric("Feels ${w.feelsLike.roundToInt()}\u00B0", c.panel, c.ink)
+            if (showRain) WeatherMetric("Rain $rainPct%", c.panel, c.rain)
+            if (sunset != null) WeatherMetric("Sunset ${hm(sunset, s.use24h)}", c.selected, c.ink)
         }
     }
 }
 
 @Composable
-private fun HourlyRow(s: AppSettings, w: Weather) {
-    val nowHour = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+private fun WeatherMetric(label: String, background: Color, ink: Color) {
+    Text(label, color = ink, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+        modifier = Modifier.background(background, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp))
+}
+
+@Composable
+private fun ForecastBand(label: String, c: WeatherTileColors, content: @Composable RowScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(c.panel).padding(vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = c.ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp), content = content)
+    }
+}
+
+@Composable
+private fun ForecastCell(label: String, code: Int, isDay: Boolean, temperature: String, low: String?, rain: String?,
+    selected: Boolean, width: Dp, c: WeatherTileColors) {
+    Column(Modifier.width(width).clip(MaterialTheme.shapes.medium).background(if (selected) c.selected else Color.Transparent)
+        .padding(vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, color = c.muted, fontSize = 11.sp, maxLines = 1)
+        WeatherGlyph(code, isDay, Modifier.size(19.dp), c.muted, celestial = c.sun, precipitation = c.rain)
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(temperature, color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            if (low != null) Text(low, color = c.muted, fontSize = 13.sp, maxLines = 1)
+        }
+        if (rain != null) Text(rain, color = c.rain, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun HourlyRow(s: AppSettings, w: Weather, c: WeatherTileColors, now: LocalDateTime) {
+    val nowHour = now.withMinute(0).withSecond(0).withNano(0)
     val hours = w.hours.filter { !it.time.isBefore(nowHour) }.take(48)
+    if (hours.isEmpty()) return
     val anyRain = hours.any { it.precipPct >= 30 }
-    val fmt = DateTimeFormatter.ofPattern(if (s.use24h) "HH" else "ha", Locale.US)
-    val width = 42.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    val fmt = remember(s.use24h) { DateTimeFormatter.ofPattern(if (s.use24h) "HH" else "ha", Locale.US) }
+    val width = 46.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    ForecastBand("Hourly", c) {
         hours.forEachIndexed { i, h ->
-            val newDay = i > 0 && h.time.hour == 0
-            Column(Modifier.width(width), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(when {
-                    h.time == nowHour -> "Now"
-                    newDay -> h.time.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
-                    else -> h.time.format(fmt).lowercase(Locale.US)
-                }, color = OnSkyDim, fontSize = 10.sp, maxLines = 1)
-                WeatherGlyph(h.code, h.isDay, Modifier.size(18.dp))
-                Text("${h.temp.roundToInt()}\u00B0", color = OnSky, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                if (anyRain) Text(if (h.precipPct >= 30) "${h.precipPct}%" else " ", color = RainBlue, fontSize = 9.sp)
+            val current = h.time == nowHour
+            val label = when {
+                current -> "Now"
+                i > 0 && h.time.hour == 0 -> h.time.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                else -> h.time.format(fmt).lowercase(Locale.US)
             }
+            ForecastCell(label, h.code, h.isDay, "${h.temp.roundToInt()}\u00B0", null,
+                if (anyRain) if (h.precipPct >= 30) "${h.precipPct}%" else " " else null, current, width, c)
         }
     }
 }
 
 @Composable
-private fun DailyRow(w: Weather) {
+private fun DailyRow(w: Weather, c: WeatherTileColors, today: LocalDate) {
+    if (w.days.isEmpty()) return
     val anyRain = w.days.any { WeatherRepository.rainWorthShowing(it.precipPct, it.precipAmount, w.fahrenheit) }
-    val width = 50.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    val width = 62.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    ForecastBand("Daily", c) {
         w.days.forEach { d ->
-            Column(Modifier.width(width), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(if (d.date == LocalDate.now()) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()),
-                    color = OnSkyDim, fontSize = 10.sp, maxLines = 1)
-                WeatherGlyph(d.code, true, Modifier.size(18.dp))
-                Text("${d.max.roundToInt()}\u00B0  ${d.min.roundToInt()}\u00B0", color = OnSky, fontSize = 11.sp, maxLines = 1)
-                if (anyRain) Text(if (WeatherRepository.rainWorthShowing(d.precipPct, d.precipAmount, w.fahrenheit)) "${d.precipPct}%" else " ", color = RainBlue, fontSize = 9.sp)
-            }
+            val current = d.date == today
+            val rain = WeatherRepository.rainWorthShowing(d.precipPct, d.precipAmount, w.fahrenheit)
+            ForecastCell(if (current) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()),
+                d.code, true, "${d.max.roundToInt()}\u00B0", "${d.min.roundToInt()}\u00B0",
+                if (anyRain) if (rain) "${d.precipPct}%" else " " else null, current, width, c)
         }
     }
 }
