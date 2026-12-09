@@ -146,13 +146,20 @@ class WidgetHostManager(private val activity: ComponentActivity) {
             view.removeCallbacks(publish)
             view.postDelayed(publish, 250L)
         }
+        // A layout pass can change padding or display density without changing pixel bounds.
+        // Compare the actual dp size in publish, and ignore pure position changes here.
         view.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
-            if (r - l != oldR - oldL || b - t != oldB - oldT) schedule()
+            if (r - l != oldR - oldL || b - t != oldB - oldT || (l == oldL && t == oldT)) schedule()
         }
         view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) { schedule() }
+            override fun onViewAttachedToWindow(v: View) {
+                // The provider may have changed options while this view was off screen.
+                lastSize = null
+                schedule()
+            }
             override fun onViewDetachedFromWindow(v: View) { v.removeCallbacks(publish) }
         })
+        if (view.isAttachedToWindow) schedule()
     }
 
     fun startListening() { try { host.startListening() } catch (_: Exception) {} }

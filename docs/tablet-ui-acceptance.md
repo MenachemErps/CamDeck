@@ -1,0 +1,9 @@
+# Samsung tablet UI acceptance
+
+A green APK build does not verify the Samsung launcher providers, live camera, or visual layout. Record the APK version, Android version, orientation, theme, and text size for any failure. Do not include camera URLs or API keys in screenshots or logs.
+
+- [ ] **Widget resize and reboot:** Add one Google and one Samsung widget. Resize each in both directions, save, and reopen CamDeck. Reboot and confirm each widget stays bound and in the saved tile. Confirm each provider that supports responsive layouts uses the new dimensions; note provider name and exact tile size if it does not.
+- [ ] **Live camera during edits:** Start the UniFi Protect stream. Enter Edit home screen, move and resize a non-camera tile, save, and repeat with Cancel. The stream should not show Paused or require manual recovery. Repeat while resizing the camera tile and note any black frames or reconnection.
+- [ ] **Largest text in small tiles:** Check both grid clock shapes with seconds, a long Hebrew date, a long event, and Zmanim. In the tall clock, scroll to the bottom and confirm the last line is reachable. Check the weather, calendar, and Photos tiles at their minimum sizes. No essential control should be unreachable.
+- [ ] **Clock rollover:** Compare Classic and both grid clocks around the configured Hebrew date boundary. Check date, event visibility, weekly Zmanim, and the Fact/Vort shortcut, including Vort test mode.
+- [ ] **Detail screens:** In Light and Dark, portrait and landscape, open forecast and scroll both forecasts; navigate months, select a day, and scan an invitation; open Photos and test slideshow, swipe, and zoom. At the largest text setting, verify that the event editor can still reach Save, Cancel, and the photo controls, and that native pickers remain readable.
