@@ -46,13 +46,25 @@ object Palette {
     internal fun applyFrom(s: ColorScheme, dark: Boolean) { active.value = Colors(s, dark) }
 }
 
+/**
+ * The third accent is teal, never purple. Wallpaper (dynamic) colors derive tertiary by shifting the hue,
+ * which lands on mauve/pink for many wallpapers, so it is replaced here for both themes.
+ */
+private fun ColorScheme.withTealAccent(dark: Boolean): ColorScheme = if (dark) copy(
+    tertiary = Color(0xFF5FD7C2), onTertiary = Color(0xFF00382F),
+    tertiaryContainer = Color(0xFF16504A), onTertiaryContainer = Color(0xFFBFF5EB),
+) else copy(
+    tertiary = Color(0xFF006B5E), onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFB9F0E4), onTertiaryContainer = Color(0xFF00201B),
+)
+
 private val CamDeckFallbackScheme = darkColorScheme(
     primary = Color(0xFF5CC8FF), onPrimary = Color(0xFF00131F),
     primaryContainer = Color(0xFF004C6B), onPrimaryContainer = Color(0xFFC6E7FF),
-    secondary = Color(0xFF9D8CFF), onSecondary = Color(0xFF1B0F4D),
-    secondaryContainer = Color(0xFF2E2A55), onSecondaryContainer = Color(0xFFE4DFFF),
-    tertiary = Color(0xFF9D8CFF), onTertiary = Color(0xFF1B0F4D),
-    tertiaryContainer = Color(0xFF2E2A55), onTertiaryContainer = Color(0xFFE4DFFF),
+    secondary = Color(0xFF9FB6CC), onSecondary = Color(0xFF10202E),
+    secondaryContainer = Color(0xFF273748), onSecondaryContainer = Color(0xFFDCE8F5),
+    tertiary = Color(0xFF5FD7C2), onTertiary = Color(0xFF00382F),
+    tertiaryContainer = Color(0xFF16504A), onTertiaryContainer = Color(0xFFBFF5EB),
     background = Color(0xFF0A0E13), onBackground = Color(0xFFF1F5F9),
     surface = Color(0xFF111821), onSurface = Color(0xFFF1F5F9),
     surfaceVariant = Color(0xFF16202B), onSurfaceVariant = Color(0xFF94A3B8),
@@ -67,8 +79,8 @@ private val CamDeckLightScheme = lightColorScheme(
     primaryContainer = Color(0xFFC6E7FF), onPrimaryContainer = Color(0xFF001E2D),
     secondary = Color(0xFF455D70), onSecondary = Color.White,
     secondaryContainer = Color(0xFFD4E5F6), onSecondaryContainer = Color(0xFF102333),
-    tertiary = Color(0xFF5D4D83), onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFE9DDFF), onTertiaryContainer = Color(0xFF221443),
+    tertiary = Color(0xFF006B5E), onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFB9F0E4), onTertiaryContainer = Color(0xFF00201B),
     background = Color(0xFFF5F8FC), onBackground = Color(0xFF171D24),
     surface = Color(0xFFF8FAFD), onSurface = Color(0xFF171D24),
     surfaceVariant = Color(0xFFDFE7F0), onSurfaceVariant = Color(0xFF414B57),
@@ -95,7 +107,7 @@ fun CamDeckTheme(content: @Composable () -> Unit) {
     }
     val scheme = remember(context, configuration, dark, appearance.wallpaperColors) {
         if (appearance.wallpaperColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            (if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)).withTealAccent(dark)
         } else if (dark) CamDeckFallbackScheme else CamDeckLightScheme
     }
     SideEffect { Palette.applyFrom(scheme, dark) }
