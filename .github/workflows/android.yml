@@ -44,6 +44,24 @@ jobs:
         with:
           gradle-version: '8.14.3'
 
+      # Android Studio needs the Gradle wrapper (gradlew, gradlew.bat, gradle/wrapper/). It is
+      # generated here once, with the same Gradle version CI builds with, and committed back so
+      # the project opens and syncs in Android Studio. Later runs see it and skip this step.
+      # A failed push never fails the build; it is simply tried again on the next run.
+      - name: Gradle wrapper for Android Studio
+        id: wrapper
+        run: |
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ] || [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
+            gradle --no-daemon wrapper --gradle-version 8.14.3 --distribution-type bin
+            chmod +x gradlew
+            D1=github; D2=com
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.${D1}.${D2}"
+            git add gradlew gradlew.bat gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties
+            git commit -m "Add Gradle wrapper 8.14.3 for Android Studio [skip ci]"
+            git push || echo "::warning::Couldn't push the Gradle wrapper; it will be added on the next build."
+          fi
+
       # The signing key lives only in repository secrets, never in the repository.
       # Without it the APK is debug-signed, uploaded as a build artifact, and no release is published.
       - name: Signing key from secrets
@@ -106,6 +124,7 @@ jobs:
             echo "- java: ${{ steps.java.outcome }}"
             echo "- sdk: ${{ steps.sdk.outcome }}"
             echo "- gradle setup: ${{ steps.gradle.outcome }}"
+            echo "- gradle wrapper: ${{ steps.wrapper.outcome }}"
             echo "- signing key: ${{ steps.key.outcome }}"
             echo "- build: ${{ steps.build.outcome }}"
             echo "- upload: ${{ steps.upload.outcome }}"

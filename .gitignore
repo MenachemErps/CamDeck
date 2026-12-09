@@ -1,0 +1,20 @@
+# Android Studio / IntelliJ
+*.iml
+/.idea/
+.DS_Store
+/captures/
+
+# Gradle (the wrapper in gradle/wrapper/ IS committed)
+.gradle/
+/build/
+/app/build/
+.externalNativeBuild/
+.cxx/
+
+# Machine-specific: Android Studio writes the SDK path here
+/local.properties
+
+# Signing keys never go in the repository (CI reads them from secrets)
+/keystore/
+*.jks
+*.keystore
