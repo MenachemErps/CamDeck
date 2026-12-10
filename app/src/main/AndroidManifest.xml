@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://<scrubbed-url-domain>/apk/res/android"
+    xmlns:tools="http://<scrubbed-url-domain>/tools">
 
     <!-- Streaming -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -32,6 +32,9 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
 
+    <!-- CD ripping from a USB drive. Not required, so the app still installs on devices without USB host mode. -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
     <!-- Music player: read audio files saved on the tablet (asked the first time the library opens) -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
@@ -62,7 +65,7 @@
              apps from CamDeck unless they are listed here, so both must be. -->
         <package android:name="com.tplink.kasa_android" />
         <package android:name="com.tplink.iot" />
-        <!-- The Zemer tile and screen use the installed Zemer app as the player. Without this entry Android
+        <!-- The music player uses the installed Zemer app as a source. Without this entry Android
              would hide the app from CamDeck and report it as not installed. -->
         <package android:name="com.jtech.zemer" />
     </queries>
@@ -102,6 +105,14 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- A USB CD drive (or USB-to-SATA adapter) was plugged in: Android can offer to always open CamDeck for it, and then
+                 keeps the permission to use it instead of asking again. -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
         </activity>
 
         <!-- Kept for sharing files with other apps (cache/capture only). -->
