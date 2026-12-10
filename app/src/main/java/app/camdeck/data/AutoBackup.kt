@@ -31,10 +31,14 @@ import java.util.UUID
 /**
  * App settings and events are backed up separately from app-private storage. Backups also hold the
  * newer settings (music tile, Shabbos music lock, Shabbos zmanim, vort test mode) under "extras".
+ *
+ * Backup files sit in Download/CamDeck, where any file manager can open them, so they never hold
+ * the Settings PIN or keys. Restoring keeps the tablet's current PIN and update settings.
  */
 object AutoBackup {
     private const val FOLDER = "CamDeck"
     private const val PREFIX = "CamDeck-backup-"
+    /** Days kept: the newest backup of each of the last [KEEP] days that have one. */
     private const val KEEP = 7
     private const val CHECK_MS = 15 * 60_000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -83,8 +87,9 @@ object AutoBackup {
         }
     }
 
+    /** Settings as written to the file: no widgets (device-specific), no keys and no PIN. */
     private fun safeSettings(): JSONObject = Prefs.current.copy(
-        widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = ""
+        widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = "", pin = ""
     ).toJson()
 
     private fun extrasJson(): JSONObject = ExtraPrefs.current.toJson()
@@ -156,19 +161,22 @@ object AutoBackup {
             throw e
         }
         // Only prune files owned by this installation, after a verified new backup exists.
-        val own = mutableListOf<Pair<String, Uri>>()
+        val own = mutableListOf<BackupPrune.Entry<Uri>>()
         resolver.query(collection,
-            arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
-            "${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(relative),
-            "${MediaStore.MediaColumns.DISPLAY_NAME} DESC")?.use { c ->
+            arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_ADDED),
+            "${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(relative), null)?.use { c ->
             while (c.moveToNext()) {
                 val filename = c.getString(1) ?: continue
-                if (filename.startsWith(PREFIX) && filename.endsWith(".json"))
-                    own += filename to ContentUris.withAppendedId(collection, c.getLong(0))
+                if (filename.startsWith(PREFIX) && filename.endsWith(".json")) {
+                    // DATE_ADDED is in seconds; the id breaks ties between files added in the same second.
+                    val id = c.getLong(0)
+                    val at = c.getLong(2) * 1_000_000L + id
+                    own += BackupPrune.Entry(filename, at, ContentUris.withAppendedId(collection, id))
+                }
             }
         }
-        own.sortedByDescending { it.first }.drop(KEEP).forEach { (_, old) ->
-            try { resolver.delete(old, null, null) } catch (_: Exception) {}
+        BackupPrune.toDelete(PREFIX, own, KEEP, uri).forEach { old ->
+            try { resolver.delete(old.handle, null, null) } catch (_: Exception) {}
         }
     }
 
@@ -179,8 +187,9 @@ object AutoBackup {
         tmp.writeBytes(bytes)
         if (!tmp.readBytes().contentEquals(bytes)) throw IOException("Backup verification failed")
         if (!tmp.renameTo(target)) throw IOException("Could not publish backup")
-        dir.listFiles { f -> f.name.startsWith(PREFIX) && f.name.endsWith(".json") }
-            ?.sortedByDescending { it.name }?.drop(KEEP)?.forEach { it.delete() }
+        val own = dir.listFiles { f -> f.name.startsWith(PREFIX) && f.name.endsWith(".json") }
+            ?.map { BackupPrune.Entry(it.name, it.lastModified(), it) }.orEmpty()
+        BackupPrune.toDelete(PREFIX, own, KEEP, target).forEach { it.handle.delete() }
     }
 
     /** Validate before touching current settings; preserve existing calendar mirror IDs on matching events. */
@@ -206,6 +215,11 @@ object AutoBackup {
                 updateToken = current.updateToken,
                 googleWeatherKey = current.googleWeatherKey,
                 visionKey = current.visionKey,
+                // A backup file can be old or edited: it must never change the PIN or where
+                // updates come from. Older backups that still contain a PIN are ignored here too.
+                pin = current.pin,
+                updateRepo = current.updateRepo,
+                autoUpdate = current.autoUpdate,
                 // Keep the current destination rather than silently moving restored events.
                 eventsCalendarId = current.eventsCalendarId
             )
