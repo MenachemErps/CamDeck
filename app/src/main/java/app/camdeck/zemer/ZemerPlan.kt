@@ -23,7 +23,8 @@ object ZemerPlan {
     /**
      * The ids to hand to Zemer, one per container, in the order they should play: Zemer plays the first, and the rest follow when it ends.
      *  - [tapped] (a song picked in a list) starts its own container at that song, and that container goes first;
-     *  - [whole] (Play all, Play folder, an album or artist row) starts every container at its first song (lowest track number);
+     *  - [whole] (Play all, Play folder, an album or artist row) starts every container at its first song: the lowest track number, or, when
+     *    songs have none, the first one in [items] (the lists the screens pass are already in album order);
      *  - containers are ordered by folder (artist, then album); with [shuffle] their order is mixed up.
      */
     fun starts(items: List<Item>, tapped: Item?, whole: Boolean, shuffle: Boolean, random: Random = Random()): List<String> {
@@ -41,7 +42,17 @@ object ZemerPlan {
         return keys.map { k ->
             val g = groups.getValue(k)
             if (k == tappedKey && tapped != null) tapped.zemer
-            else (g.minWithOrNull(compareBy({ order(it) }, { it.zemer })) ?: g.first()).zemer
+            else (g.minByOrNull { order(it) } ?: g.first()).zemer
         }
+    }
+
+    /**
+     * The songs that may stay in the queue Zemer builds for the container of [startId]: the songs of [items] that are in that container.
+     * Zemer queues a whole container (a search has every album of an artist in it), so once it has built the queue CamDeck removes the
+     * songs that are not in [items]: playing an album then plays that album and not whatever else the container holds.
+     */
+    fun allowedIn(items: List<Item>, startId: String): Set<String> {
+        val c = container(startId)
+        return items.filter { container(it.zemer) == c }.map { songId(it.zemer) }.toSet()
     }
 }
