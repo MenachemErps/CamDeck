@@ -98,7 +98,7 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     // Invitation scanner: camera inside the app (front camera first)
     implementation("androidx.camera:camera-camera2:1.4.2")
-    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
     implementation("androidx.camera:camera-view:1.4.2")
 
     // Video engines (open source, not rebuilt here)
