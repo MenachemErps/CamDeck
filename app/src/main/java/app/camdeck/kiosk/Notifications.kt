@@ -22,19 +22,21 @@ object Notifications {
         nm.createNotificationChannel(ch)
     }
 
-    fun keepAlive(context: Context): Notification {
+    /** The always-there notification. With a [problem] it says why CamDeck can't bring itself back (see [KioskPolicy.returnProblem]). */
+    fun keepAlive(context: Context, problem: String? = null): Notification {
         val open = PendingIntent.getActivity(
             context, 0,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        val b = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_camdeck)
-            .setContentTitle("CamDeck is running")
-            .setContentText("Keeping the camera display on screen")
+            .setContentTitle(if (problem == null) "CamDeck is running" else "CamDeck can't come back by itself")
+            .setContentText(problem ?: "Keeping the camera display on screen")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(open)
-            .build()
+        if (problem != null) b.setStyle(NotificationCompat.BigTextStyle().bigText(problem))
+        return b.build()
     }
 }
