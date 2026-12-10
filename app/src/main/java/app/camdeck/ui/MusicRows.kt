@@ -34,20 +34,25 @@ import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.music.MusicPlayer
 
-// The rows of the music library and Up next lists, and the A-Z letter bar. Moved out of MusicViews.kt so each file stays small.
+// The rows of the music library and Up next lists, and the A-Z letter bar.
 
 /**
  * One track in a list. Everything it shows comes in as parameters, so a row only redraws when
  * its own track becomes (or stops being) the one playing. Before, every row also listened to
  * the player and redrew twice a second while music played.
- * The menu button (tablet and network songs) has Play next and Add to queue, like other music players. In Up next ([onRemove] set)
- * it has Move to play next, Move to end and Remove from Up next: a move takes the song out of the queue and puts it back right
- * after the song playing, or at the end. [menu] = false hides Play next / Add to queue.
+ *
+ * The menu button:
+ *  - in the library ([menu] true; tablet and network songs): Play next and Add to queue, like other music players;
+ *  - in Up next: Move to play next / Move to end ([onMove], true = next) and Remove from Up next ([onRemove]). The caller wires
+ *    them to [MusicPlayer.moveInQueue] and [MusicPlayer.removeFromQueue] with the song's queue index.
  */
 @Composable
 internal fun MpTrackRow(
     t: MusicPlayer.Track, current: Boolean, enabled: Boolean, playing: Boolean,
-    menu: Boolean = true, onRemove: (() -> Unit)? = null, onClick: () -> Unit,
+    menu: Boolean = true,
+    onRemove: (() -> Unit)? = null,
+    onMove: ((toNext: Boolean) -> Unit)? = null,
+    onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     Row(
@@ -76,9 +81,9 @@ internal fun MpTrackRow(
         if (current && playing) EqBars(cs.primary)
         else if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
         val canAdd = menu && enabled && MusicPlayer.canEnqueue(t)
+        val canMove = onMove != null && enabled
         val canRemove = onRemove != null && enabled
-        val canMove = canRemove && MusicPlayer.canEnqueue(t)
-        if (canAdd || canRemove) {
+        if (canAdd || canMove || canRemove) {
             Box {
                 var menuOpen by remember { mutableStateOf(false) }
                 IconButton(onClick = { menuOpen = true; AppState.touch() }) {
@@ -90,14 +95,8 @@ internal fun MpTrackRow(
                         DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menuOpen = false; MusicPlayer.enqueue(t, next = false) })
                     }
                     if (canMove) {
-                        DropdownMenuItem(
-                            text = { Text("Move to play next") },
-                            onClick = { menuOpen = false; onRemove?.invoke(); MusicPlayer.enqueue(t, next = true) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Move to end") },
-                            onClick = { menuOpen = false; onRemove?.invoke(); MusicPlayer.enqueue(t, next = false) },
-                        )
+                        DropdownMenuItem(text = { Text("Move to play next") }, onClick = { menuOpen = false; onMove?.invoke(true) })
+                        DropdownMenuItem(text = { Text("Move to end") }, onClick = { menuOpen = false; onMove?.invoke(false) })
                     }
                     if (canRemove) {
                         DropdownMenuItem(text = { Text("Remove from Up next") }, onClick = { menuOpen = false; onRemove?.invoke() })
@@ -121,7 +120,7 @@ internal fun MpAlbumRow(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpe
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(Bidi.ltrLine(first.album.ifBlank { "Unknown album" }), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
+            val artist = albumArtistLine(tracks)
             Text(
                 Bidi.ltrLine((if (first.isNetwork) "\uD83C\uDF10 " else "") + "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
                 color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -131,6 +130,14 @@ internal fun MpAlbumRow(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpe
         Text("\u203A", color = cs.onSurfaceVariant, fontSize = 22.sp, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
     }
 }
+
+/**
+ * The artist shown for an album: its album artist when the songs have one ("Various Artists" for a compilation), else up to two of
+ * its songs' artists.
+ */
+internal fun albumArtistLine(tracks: List<MusicPlayer.Track>): String =
+    tracks.firstOrNull { it.albumArtist.isNotBlank() }?.albumArtist?.trim()
+        ?: tracks.map { it.artist.trim() }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
 
 /** An artist with all of their tracks (from the tablet, the shares and Zemer together). Tap to open their albums and singles; Play plays everything. */
 @Composable
