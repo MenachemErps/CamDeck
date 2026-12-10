@@ -16,10 +16,12 @@ What they share, and what CamDeck should copy:
 - Tag editor and file operations (move, copy, rename) in Musicolet; CamDeck keeps the share read-only on purpose.
 
 ## Work items
-1. IN PROGRESS: Natural sort for folders and songs; track order from file names when tags have none
+1. DONE (PR 95): Natural sort for folders and songs; track order from file names when tags have none
    (network files "01 - x.mp3", "1-03 x.flac", and titles like "01 - Name"). File: ui/MusicBrowser.kt.
-2. TODO: Read real track and disc numbers from Android's media library (MediaStore "track" column) for tablet music,
-   and keep them in the saved queue and the network index (trackJson / trackOf). File: music/MusicPlayer.kt.
+2. DONE (PR 96): Real track and disc numbers from Android's media library (MediaStore "track" column) for tablet music,
+   kept in the saved queue and the network index. File: music/MusicPlayer.kt.
+2b. IN PROGRESS (PR 97): Library lists in natural order (albums, artists); an artist plays album by album in track
+   order (before: title order); recent albums saved off the main thread (handoff item). File: ui/MusicViews.kt.
 3. TODO: Network shares: read track number, album artist, year from the file tags during the scan (NetShares.kt), at
    background pace, cached per file size+date.
 4. TODO: Album artist instead of first-artist for tablet/NAS albums (compilations stop splitting into many tiles).
@@ -31,9 +33,9 @@ What they share, and what CamDeck should copy:
 10. TODO: Continue listening also records Folders, Songs and Search (handoff gap).
 11. TODO: Z1 Zemer album order (waits for the Diagnostics track-number line from the tablet).
 12. TODO: Hebrew and English spellings of the same artist.
-13. TODO: noteAlbum main-thread write; StrictMode guard for Media3; remove ZemerTile stub; hide Rip CDs behind
-    "Paused features".
-14. TODO: Read the unreviewed files (ZemerBrowse.kt, NetShares.kt, MusicStrip.kt, MusicViews.kt in full).
+13. TODO: StrictMode guard for Media3; remove ZemerTile stub; hide Rip CDs behind "Paused features".
+    (noteAlbum main-thread write: fixed in PR 97.)
+14. TODO: Read the unreviewed files (ZemerBrowse.kt, NetShares.kt, MusicStrip.kt). MusicViews.kt and MusicPlayer.kt now read in full.
 
 ## GitHub connector rules (researched, GitHub REST docs)
 - Requests one at a time, never in parallel.
@@ -43,3 +45,4 @@ What they share, and what CamDeck should copy:
 - A 403 that is not a rate limit (no retry-after, remaining not 0, no rate-limit message) is a permission error: never retry.
 - After a write that returned nothing, read back first (the write may have happened) before writing again.
 - Push files together in one commit (push_files) rather than one request per file; read only the files needed.
+- Observed: the connector stops answering after about 20 calls in one turn; re-running tool discovery and waiting helps.

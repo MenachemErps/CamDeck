@@ -71,6 +71,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -110,6 +111,7 @@ import app.camdeck.zemer.ZemerPrefs
 import app.camdeck.zemer.ZemerRemote
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -584,11 +586,24 @@ private enum class LibMode(val label: String) { HOME("Home"), FOLDERS("Folders")
 /** The name an artist is listed under in the Artists view (and the key of the artist that is opened). */
 private fun artistKey(t: MusicPlayer.Track): String = t.artist.trim().ifBlank { "Unknown artist" }
 
+/** Songs inside one album: the album's own order, then title in natural order (2 before 10). */
+private val inAlbumOrder: Comparator<MusicPlayer.Track> =
+    compareBy<MusicPlayer.Track> { trackOrder(it) }.thenComparator { a, b -> NaturalOrder.compare(a.title, b.title) }
+
+/**
+ * An artist's songs the way music players play an artist: album by album (albums in natural order), each album in its own track order.
+ * Before, an artist's songs were in title order, so Play artist jumped between albums.
+ */
+private val artistOrder: Comparator<MusicPlayer.Track> =
+    Comparator<MusicPlayer.Track> { a, b -> NaturalOrder.compare(a.album, b.album) }
+        .thenBy { it.albumId }
+        .then(inAlbumOrder)
+
 /** An artist's songs split into real albums and singles (see [MusicDrill]). */
 private fun drillSplit(tracks: List<MusicPlayer.Track>): MusicDrill.Split<MusicPlayer.Track> =
     MusicDrill.split(
         tracks, albumId = { it.albumId }, albumName = { it.album }, title = { it.title }, otherName = ZemerNames.OTHER,
-        inAlbum = compareBy<MusicPlayer.Track> { trackOrder(it) }.thenBy { it.title.lowercase() },
+        inAlbum = inAlbumOrder,
     )
 
 /**
@@ -624,11 +639,15 @@ private fun MpLibrary(modifier: Modifier) {
     // Drill-down: tap an artist to see its albums and singles, tap an album to see its songs, tap a song to play it.
     var openArtist by rememberSaveable { mutableStateOf<String?>(null) }
     var openAlbum by rememberSaveable { mutableStateOf<Long?>(null) }
-    // The albums opened or played most recently (newest first), kept on the tablet.
+    // The albums opened or played most recently (newest first), kept on the tablet. Written off the main thread.
     var recentIds by remember { mutableStateOf(RecentAlbums.fromCsv(Prefs.getCache("music_recent").orEmpty())) }
+    val saveScope = rememberCoroutineScope()
     val noteAlbum: (Long) -> Unit = { id ->
-        recentIds = RecentAlbums.touch(recentIds, id)
-        Prefs.putCache("music_recent", RecentAlbums.toCsv(recentIds))
+        val updated = RecentAlbums.touch(recentIds, id)
+        recentIds = updated
+        saveScope.launch(Dispatchers.IO) {
+            try { Prefs.putCache("music_recent", RecentAlbums.toCsv(updated)) } catch (_: Exception) {}
+        }
     }
     val cs = MaterialTheme.colorScheme
 
@@ -642,10 +661,11 @@ private fun MpLibrary(modifier: Modifier) {
     // A folder that no longer exists (after Refresh or removing a share): back to the top.
     val view = remember(lib, path) { folderView(lib, path) }
     LaunchedEffect(view, path) { if (path.isNotEmpty() && view.folders.isEmpty() && view.tracks.isEmpty() && lib.isNotEmpty()) path = "" }
+    // Albums in natural name order ("Vol. 2" before "Vol. 10"), each album in its own track order.
     val albums = remember(filtered) {
         filtered.groupBy { it.albumId }.values
-            .map { g -> g.sortedWith(compareBy<MusicPlayer.Track> { trackOrder(it) }.thenBy { it.title.lowercase() }) }
-            .sortedBy { it.first().album.lowercase() }
+            .map { g -> albumSorted(g) }
+            .sortedWith { a, b -> NaturalOrder.compare(a.first().album, b.first().album) }
     }
     // The recent albums that still exist, newest first.
     val recentAlbums = remember(albums, recentIds) {
@@ -653,9 +673,9 @@ private fun MpLibrary(modifier: Modifier) {
         recentIds.mapNotNull { byId[it] }
     }
     val artists = remember(filtered) {
-        filtered.groupBy { it.artist.trim().ifBlank { "Unknown artist" } }.values
-            .map { g -> g.sortedBy { it.title.lowercase() } }
-            .sortedBy { it.first().artist.trim().ifBlank { "Unknown artist" }.lowercase() }
+        filtered.groupBy { artistKey(it) }.values
+            .map { g -> g.sortedWith(artistOrder) }
+            .sortedWith { a, b -> NaturalOrder.compare(artistKey(a.first()), artistKey(b.first())) }
     }
     // The open artist (its songs), its albums and singles, and the open album (its songs). Null when nothing is open.
     val openArtistName = openArtist
@@ -769,7 +789,7 @@ private fun MpLibrary(modifier: Modifier) {
                     val split = artistSplit
                     val openAl = openAlbumTracks
                     if (artistTracks == null || split == null) {
-                        // The artists. Tap one to open it; the Play button plays all its songs.
+                        // The artists. Tap one to open it; the Play button plays all its songs, album by album.
                         itemsIndexed(artists, key = { i, g -> "r${g.first().artist}_$i" }) { _, g ->
                             MpArtistRow(
                                 g, canPlay = !locked,
