@@ -95,7 +95,9 @@ object ZemerLock {
  *  - during Shabbos and Yom Tov (the same lock as CamDeck's own music player) it stops playing and refuses to start.
  * The gate covers playback started from CamDeck. Playback started inside the Zemer app is only guarded when "guard everything" is on.
  *
- * Everything here runs on the main thread: Media3 controllers may only be used from the thread they were built on.
+ * Everything here runs on the main thread: Media3 controllers may only be used from the thread they were built on, and throw
+ * IllegalStateException anywhere else. Code that runs on another thread (the library sync) must go through the suspend functions below,
+ * which switch to the main thread themselves.
  */
 object ZemerRemote {
     const val PACKAGE = "com.jtech.zemer"
@@ -624,14 +626,21 @@ object ZemerRemote {
         }
     }
 
-    /** True when nothing is playing and nothing is queued that somebody might want back, so the queue can be borrowed to read albums. */
-    fun canProbe(): Boolean {
-        val b = browser ?: return false
-        if (!b.isConnected || probing || chain.isNotEmpty()) return false
-        if (isActive(b)) return false
-        val st = b.playbackState
-        return b.mediaItemCount == 0 || st == Player.STATE_IDLE || st == Player.STATE_ENDED
+    /** True when nothing is playing and nothing is queued that somebody might want back, so the queue can be borrowed to read albums. Main thread only. */
+    private fun canProbeHere(): Boolean = try {
+        val b = browser
+        if (b == null || !b.isConnected || probing || chain.isNotEmpty()) false
+        else if (isActive(b)) false
+        else b.mediaItemCount == 0 || b.playbackState == Player.STATE_IDLE || b.playbackState == Player.STATE_ENDED
+    } catch (_: IllegalStateException) {
+        false
     }
+
+    /**
+     * The same question from any thread. Media3 controllers may only be touched on the thread they were built on (the main thread) and
+     * throw IllegalStateException anywhere else, so the question is asked there. The sync runs on a background thread.
+     */
+    suspend fun canProbe(): Boolean = withContext(Dispatchers.Main.immediate) { canProbeHere() }
 
     /**
      * Has Zemer build the queue for [mediaId] without playing it, and learns the albums of its songs. Only when [canProbe]; the queue is
@@ -639,7 +648,7 @@ object ZemerRemote {
      */
     suspend fun learnFrom(mediaId: String): Boolean = withContext(Dispatchers.Main.immediate) {
         val b = browser
-        if (b == null || !canProbe()) return@withContext false
+        if (b == null || !canProbeHere()) return@withContext false
         probing = true
         try {
             b.playWhenReady = false
