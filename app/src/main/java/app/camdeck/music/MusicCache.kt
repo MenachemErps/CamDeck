@@ -42,9 +42,12 @@ import java.util.EnumSet
  *    runs at the shared background pace ([NetBudget.bulk]), slowing to a trickle whenever a
  *    camera starts or freezes. Before, it pulled the whole file at full Wi-Fi speed, which could
  *    make the live video stutter for several seconds at every track change.
- *  - Album art for network tracks: the picture inside the file (read from the cached copy, or
- *    from the player while it plays) or a cover.jpg / folder.jpg in the same folder on the share,
- *    each looked up once and saved.
+ *  - Album art for network tracks, the way music players find it: a picture in the album's folder
+ *    (cover / folder / front / album art by name first, otherwise the largest picture there), else
+ *    the picture inside the song itself, read from the share without downloading the whole song
+ *    ([NetTags.embeddedPicture]). Before, only a picture named cover / folder / front / album was
+ *    looked for, so albums whose cover is inside the files (most of them) showed no cover until a
+ *    song had been played. Looked up once per folder and saved.
  *  - Oldest-played copies are removed above the size set in Settings → Music (1 GB by default,
  *    never more than a quarter of the free space). 0 turns the cache off.
  *
@@ -62,8 +65,23 @@ object MusicCache {
     @Volatile private var artFailAt = 0L
 
     fun init(context: Context) {
-        if (appContext == null) appContext = context.applicationContext
+        if (appContext != null) return
+        val app = context.applicationContext
+        appContext = app
+        // Once, after the update that reads network tags: forget the saved list of network songs (it was made without tags), so
+        // the shares are listed again and their tags read.
+        try {
+            val marker = File(app.filesDir, "music_net_tags.v1")
+            if (!marker.exists()) {
+                File(app.filesDir, "music_network_index.json").delete()
+                marker.writeText("")
+            }
+        } catch (_: Exception) {
+        }
     }
+
+    /** The app, for the other music helpers ([NetTags]); null before [init]. */
+    val context: Context? get() = appContext
 
     private fun root(): File? = appContext?.let { File(it.cacheDir, "music").apply { mkdirs() } }
     private fun artDir(): File? = appContext?.let { File(it.cacheDir, "music_art").apply { mkdirs() } }
@@ -288,10 +306,12 @@ object MusicCache {
     }
 
     private val COVER = Regex("^(cover|folder|front|album|albumart)[^.]*\\.(jpe?g|png|webp)$", RegexOption.IGNORE_CASE)
+    private val PICTURE = Regex("^[^.].*\\.(jpe?g|png|webp)$", RegexOption.IGNORE_CASE)
     private val ORDER = listOf("cover", "folder", "front", "albumart", "album")
 
     /**
-     * Looks once for a cover picture next to the track on the share (cover.jpg, folder.jpg …).
+     * Looks once for the album's cover: a picture next to the track on the share (cover.jpg,
+     * folder.jpg \u2026, or the largest picture there), else the picture inside the track itself.
      * Found or not, the answer is remembered (a missing one is checked again after 3 days), so
      * scrolling a long list never sends more than one request per folder.
      * Returns true when new art was saved.
@@ -300,7 +320,8 @@ object MusicCache {
         val uri = t.uri
         val fk = "f" + folderKeyOf(uri)
         if (artFile(fk)?.exists() == true) return@withContext false
-        val none = artDir()?.let { File(it, "$fk.none") } ?: return@withContext false
+        // ".none2": "no cover" answers from before pictures inside songs were read (".none") are asked again.
+        val none = artDir()?.let { File(it, "$fk.none2") } ?: return@withContext false
         if (none.exists() && System.currentTimeMillis() - none.lastModified() < 3 * 86_400_000L) return@withContext false
         if (System.currentTimeMillis() - artFailAt < 5 * 60_000L) return@withContext false
         synchronized(folderLookups) { if (!folderLookups.add(fk)) return@withContext false }
@@ -316,17 +337,26 @@ object MusicCache {
         }
     }
 
+    private fun noCover(none: File) {
+        none.writeText("")
+        none.setLastModified(System.currentTimeMillis())
+    }
+
     private fun folderArtFromShare(uri: Uri, fk: String, none: File): Boolean {
         val id = uri.authority ?: return false
         val dir = uri.pathSegments.dropLast(1).joinToString("\\")
         val disk = NetShares.disk(id)
-        val pick = disk.list(dir)
-            .filter { COVER.matches(it.fileName) && it.endOfFile in 1..(8L * 1024 * 1024) }
+        val pictures = disk.list(dir).filter { PICTURE.matches(it.fileName) && it.endOfFile in 1..(8L * 1024 * 1024) }
+        // A cover by its usual name first; otherwise any picture in the folder (the largest: usually the front cover).
+        val pick = pictures.filter { COVER.matches(it.fileName) }
             .minByOrNull { f -> ORDER.indexOfFirst { f.fileName.lowercase().startsWith(it) }.let { if (it < 0) 99 else it } }
+            ?: pictures.maxByOrNull { it.endOfFile }
         if (pick == null) {
-            none.writeText("")
-            none.setLastModified(System.currentTimeMillis())
-            return false
+            // No picture in the folder: the picture inside the song (most music keeps its cover there).
+            val track = uri.pathSegments.joinToString("\\")
+            val ok = NetTags.embeddedPicture(disk, track)?.let { saveArt(fk, it) } == true
+            if (!ok) noCover(none)
+            return ok
         }
         val path = if (dir.isEmpty()) pick.fileName else dir + "\\" + pick.fileName
         val f = disk.openFile(
@@ -351,10 +381,7 @@ object MusicCache {
             try { f.close() } catch (_: Exception) {}
         }
         val ok = bytes != null && saveArt(fk, bytes)
-        if (!ok) {
-            none.writeText("")
-            none.setLastModified(System.currentTimeMillis())
-        }
+        if (!ok) noCover(none)
         return ok
     }
 }
