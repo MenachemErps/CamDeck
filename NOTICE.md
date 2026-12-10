@@ -31,5 +31,9 @@ libVLC is dynamically linked as a separate library inside the APK, as published 
 | US National Weather Service | Weather (default) | US government public data |
 | Google Weather API | Weather (optional, user's own key) | Google's terms |
 | OpenAI, Google Gemini, Anthropic, OpenRouter | Optional AI features with the user's own key | Each provider's terms |
+| MusicBrainz | Identifying a CD and its album details (CD ripper) | Used under the MusicBrainz terms of service; its core data is CC0 |
+| Cover Art Archive | Album cover pictures (CD ripper) | Used under the Cover Art Archive terms; the pictures belong to their owners |
 
 The sunrise and sunset fallback uses the public-domain US Naval Observatory "Almanac for Computers" algorithm.
+
+The Zemer feature is a remote control for the Zemer app installed on the same tablet. No Zemer code or data is part of CamDeck: it connects to Zemer's own media service and only asks it to play.
