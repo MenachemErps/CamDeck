@@ -1,5 +1,6 @@
 package app.camdeck.ui
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -42,8 +43,85 @@ private fun startsWithPath(folder: List<String>, segs: List<String>): Boolean {
     return true
 }
 
-/** A song's place on its album when it has one (Zemer albums); everything else has none and is ordered by title. */
-fun trackOrder(t: MusicPlayer.Track): Int = if (t.trackNo > 0) t.trackNo else Int.MAX_VALUE
+/**
+ * Compares names the way people read them, as good music players and file managers do: "Track 2" comes before
+ * "Track 10", "Disc 1" before "Disc 2", and upper or lower case doesn't matter.
+ */
+object NaturalOrder : Comparator<String> {
+    private fun isDigit(c: Char) = c in '0'..'9'
+
+    override fun compare(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        while (i < a.length && j < b.length) {
+            val ca = a[i]
+            val cb = b[j]
+            if (isDigit(ca) && isDigit(cb)) {
+                var ei = i
+                while (ei < a.length && isDigit(a[ei])) ei++
+                var ej = j
+                while (ej < b.length && isDigit(b[ej])) ej++
+                val na = a.substring(i, ei).trimStart('0')
+                val nb = b.substring(j, ej).trimStart('0')
+                if (na.length != nb.length) return na.length - nb.length
+                val c = na.compareTo(nb)
+                if (c != 0) return c
+                i = ei
+                j = ej
+            } else {
+                val c = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+                if (c != 0) return c
+                i++
+                j++
+            }
+        }
+        return (a.length - i) - (b.length - j)
+    }
+}
+
+/** "1-03 Name.flac" (disc 1, track 3), "03 - Name.mp3", "03. Name", "03_Name", "03 Name". A year like "1999 - x" is not a track. */
+private val FILE_NO = Regex("^(?:(\\d{1,2})[-.](\\d{1,3})(?=[\\s._)\\-])|(\\d{1,3})(?=[\\s._)\\-]))")
+
+/** Titles taken from a file name with no tags: "01 - Name", "01. Name", "01_Name" (a title like "7 Nights" is left alone). */
+private val TITLE_NO = Regex("^(\\d{1,3})\\s*[-._)]")
+
+/**
+ * The number in a track's file name or untagged title, as disc times 1000 plus track (so discs stay in order), or 0.
+ * Zemer songs never use it (they have their own album order).
+ */
+fun nameTrackNo(t: MusicPlayer.Track): Int {
+    if (t.isZemer) return 0
+    if (t.isNetwork) {
+        val name = Uri.decode(t.remote.substringAfterLast('/'))
+        FILE_NO.find(name)?.let { m ->
+            val disc = m.groupValues[1].toIntOrNull()
+            val inDisc = m.groupValues[2].toIntOrNull()
+            if (disc != null && inDisc != null && disc > 0 && inDisc > 0) return disc * 1000 + inDisc
+            m.groupValues[3].toIntOrNull()?.let { if (it > 0) return it }
+        }
+    }
+    TITLE_NO.find(t.title)?.groupValues?.get(1)?.toIntOrNull()?.let { if (it > 0) return it }
+    return 0
+}
+
+/**
+ * A song's place on its album: the album's own number (Zemer albums, and tags where known), else the number in its file
+ * name or title, else none (ordered by title, in natural order).
+ */
+fun trackOrder(t: MusicPlayer.Track): Int = when {
+    t.trackNo > 0 -> t.trackNo
+    else -> nameTrackNo(t).let { if (it > 0) it else Int.MAX_VALUE }
+}
+
+/** Songs in album order, then by title in natural order. The order of each song is worked out once (not on every comparison). */
+fun albumSorted(tracks: List<MusicPlayer.Track>, byFolderFirst: Boolean = false): List<MusicPlayer.Track> {
+    val keyed = tracks.map { Triple(it, trackOrder(it), it.title) }
+    val cmp = compareBy<Triple<MusicPlayer.Track, Int, String>> { 0 }
+        .let { base -> if (byFolderFirst) base.thenComparator { a, b -> NaturalOrder.compare(a.first.folder, b.first.folder) } else base }
+        .thenBy { it.second }
+        .thenComparator { a, b -> NaturalOrder.compare(a.third, b.third) }
+    return keyed.sortedWith(cmp).map { it.first }
+}
 
 fun folderView(lib: List<MusicPlayer.Track>, path: String): FolderView {
     val segs = pathSegments(path)
@@ -59,14 +137,13 @@ fun folderView(lib: List<MusicPlayer.Track>, path: String): FolderView {
         }
     }
     val folders = sub.map { (n, c) -> MusicFolder(n, (segs + n).joinToString("/"), c) }
-        .sortedWith(compareBy<MusicFolder> { it.name.startsWith(NETWORK_MARKER) }.thenBy { it.name.lowercase() })
-    return FolderView(folders, here.sortedWith(compareBy<MusicPlayer.Track> { trackOrder(it) }.thenBy { it.title.lowercase() }))
+        .sortedWith(compareBy<MusicFolder> { it.name.startsWith(NETWORK_MARKER) }.thenComparator { a, b -> NaturalOrder.compare(a.name, b.name) })
+    return FolderView(folders, albumSorted(here))
 }
 
 fun tracksUnder(lib: List<MusicPlayer.Track>, path: String): List<MusicPlayer.Track> {
     val segs = pathSegments(path)
-    return lib.filter { startsWithPath(pathSegments(it.folder.ifBlank { MusicPlayer.TABLET_ROOT }), segs) }
-        .sortedWith(compareBy<MusicPlayer.Track> { it.folder.lowercase() }.thenBy { trackOrder(it) }.thenBy { it.title.lowercase() })
+    return albumSorted(lib.filter { startsWithPath(pathSegments(it.folder.ifBlank { MusicPlayer.TABLET_ROOT }), segs) }, byFolderFirst = true)
 }
 
 @Composable
