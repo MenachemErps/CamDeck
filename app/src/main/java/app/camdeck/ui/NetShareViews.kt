@@ -41,7 +41,7 @@ import app.camdeck.music.NetShare
 import app.camdeck.music.NetShares
 import kotlinx.coroutines.launch
 
-/** Settings \u2192 Music \u2192 Network music: saved SMB shares and the add / edit form. The CD ripper's and Zemer's settings follow right after. */
+/** Settings \u2192 Music \u2192 Network music: saved SMB shares and the add / edit form. Zemer's settings follow right after (the CD ripper has its own section). */
 @Composable
 fun NetShareSettings() {
     remember { NetShares.load(); true }
@@ -76,13 +76,12 @@ fun NetShareSettings() {
         Hint(
             "Security: uses smbj, the open-source SMB library behind Material Files and SambaLite. Never uses the old SMB1; " +
                 "every message is signed; with \"Require encryption\" only encrypted SMB 3 is allowed. The music player only reads files from " +
-                "these shares and never changes anything on them (the CD ripper below has its own, separate login for saving). " +
+                "these shares and never changes anything on them (the CD ripper, in Settings \u2192 Rip CDs, has its own, separate login for saving). " +
                 "Passwords are locked with the tablet's secure key store and are never " +
                 "shown, logged, exported or backed up. Tip: give CamDeck its own read-only account on the PC or NAS."
         )
     }
     editing?.let { s -> NetShareDialog(s, isNew = shares.none { it.id == s.id }) { editing = null } }
-    RipSettings()
     ZemerSettings()
 }
 

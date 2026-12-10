@@ -107,6 +107,7 @@ fun RipDialog(onDismiss: () -> Unit) {
     val busy by RipRunner.busy.collectAsState()
     val dest by RipPrefs.dest.collectAsState()
     var message by remember { mutableStateOf("") }
+    var usbNote by remember { mutableStateOf("") }
     var camera by remember { mutableStateOf(false) }
     var reading by remember { mutableStateOf(false) }
     var permTick by remember { mutableIntStateOf(0) }
@@ -238,11 +239,21 @@ fun RipDialog(onDismiss: () -> Unit) {
                                     !dv.permitted -> {
                                         Text("CamDeck needs your permission to use this drive.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                                         Button(onClick = {
-                                            RipUsb.requestPermission(context, dv.device) { ok ->
-                                                permTick++
-                                                if (!ok) message = "Access to the drive was refused."
-                                            }
+                                            usbNote = ""
+                                            RipUsb.requestPermission(
+                                                context, dv.device,
+                                                onResult = { ok ->
+                                                    permTick++
+                                                    usbNote = if (ok) "" else "Access to the drive was refused. Press the button to ask again."
+                                                },
+                                                onNoAnswer = {
+                                                    permTick++
+                                                    usbNote = "Android hasn't answered, so no permission box may have appeared. Unplug the drive, plug it back in, " +
+                                                        "and press the button again. If you tick \"Always open CamDeck for this USB device\" when Android asks, it remembers the drive."
+                                                }
+                                            )
                                         }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Allow access to the drive") }
+                                        if (usbNote.isNotBlank()) Text(usbNote, style = MaterialTheme.typography.bodySmall, color = Palette.Warn)
                                     }
                                     else -> Text("Ready.", style = MaterialTheme.typography.bodyMedium, color = Palette.Good)
                                 }
@@ -261,7 +272,7 @@ fun RipDialog(onDismiss: () -> Unit) {
                         ) { Text(if (busy) "Reading a disc\u2026" else "Start ripping") }
                         if (!dest.ready) {
                             Text(
-                                "No network destination is set yet (Settings \u2192 Music \u2192 Rip CDs). You can rip now; the files wait on the tablet until you set it.",
+                                "No network destination is set yet (Settings \u2192 Rip CDs). You can rip now; the files wait on the tablet until you set it.",
                                 style = MaterialTheme.typography.bodySmall, color = Palette.Warn, modifier = Modifier.padding(top = 6.dp)
                             )
                         }
@@ -391,12 +402,12 @@ private fun PhotoCameraDialog(onFile: (File) -> Unit, onFail: (String) -> Unit, 
     }
 }
 
-/** The camera (CameraX), back camera first, with a button to switch. The picture is never mirrored. */
+/** The camera (CameraX), front camera first (the tablet's own is the one that faces you), with a button to switch. The picture is never mirrored. */
 @Composable
 private fun RipCamera(modifier: Modifier, onCaptured: (File) -> Unit, onFail: (String) -> Unit) {
     val context = LocalContext.current
     val owner = remember(context) { context.ripActivity() as? LifecycleOwner }
-    var useFront by remember { mutableStateOf(false) }
+    var useFront by remember { mutableStateOf(true) }
     var hasFront by remember { mutableStateOf(true) }
     var hasBack by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }

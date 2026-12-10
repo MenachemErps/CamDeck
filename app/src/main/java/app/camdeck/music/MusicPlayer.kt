@@ -31,6 +31,10 @@ import app.camdeck.data.Prefs
 import app.camdeck.info.HebcalMonth
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetBudget
+import app.camdeck.zemer.ZemerArt
+import app.camdeck.zemer.ZemerIds
+import app.camdeck.zemer.ZemerLibrary
+import app.camdeck.zemer.ZemerRemote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -53,7 +57,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Music saved on the tablet or on a network share ([NetShares]), played with Media3 ExoPlayer.
+ * Music saved on the tablet or on a network share ([NetShares]), played with Media3 ExoPlayer, plus the songs of the artists
+ * approved in Zemer, which Zemer itself plays (see below).
  * One player for the whole app. Audio focus is handled, and playback pauses when a Bluetooth
  * speaker or headphones disconnect.
  *
@@ -74,6 +79,12 @@ import java.util.concurrent.Executors
  *  - sleep timer: stops after 15-90 minutes (fading out over the last 10 seconds) or at the end
  *    of the track.
  *
+ * Zemer ([ZemerLibrary], [ZemerRemote]): the approved artists' songs are ordinary [Track]s of the library (with [Track.zemer] set).
+ * Starting one hands the playing to the Zemer app (its sound, its queue), and from then on [state] and [position] follow what
+ * Zemer reports, so the tile, the strip, the big player and its buttons look and work the same. While Zemer is the source,
+ * shuffle, repeat, "up next" and the end-of-track sleep timer aren't available (they belong to the app's own player), and the
+ * queue isn't saved for a restart. Starting a track from the other source pauses the one that was playing.
+ *
  * Keeping it light (it runs next to the live cameras for hours):
  *  - [state] only changes when something the screen shows changes (track, play/pause, lock,
  *    shuffle, a message). The moving position is a separate [position] stream, updated once a
@@ -86,7 +97,7 @@ import java.util.concurrent.Executors
  *    delay the Shabbos lock.
  *
  * Crash safety: everything the player does in the background (the loop, player callbacks) is
- * wrapped, so an unexpected error is written to Settings → Diagnostics instead of closing the
+ * wrapped, so an unexpected error is written to Settings \u2192 Diagnostics instead of closing the
  * app. If the Shabbos check itself ever fails, it locks on Friday and Saturday.
  */
 object MusicPlayer {
@@ -97,15 +108,23 @@ object MusicPlayer {
         val album: String,
         val albumId: Long,
         val durationMs: Long,
-        /** smb://… address for a network-share track; empty for music saved on the tablet. */
+        /** smb://\u2026 address for a network-share track; empty for music saved on the tablet. */
         val remote: String = "",
         /** Folder for the browser, "/"-separated, e.g. "This tablet/Music/Nigunim". */
         val folder: String = "",
+        /** Zemer's id for this song ("artist/<artist>/<song>"), or empty. A Zemer song is played by the Zemer app, not by this player. */
+        val zemer: String = "",
+        /** Cover picture address of a Zemer song. */
+        val artUrl: String = "",
     ) {
         val isNetwork: Boolean get() = remote.isNotEmpty()
+        val isZemer: Boolean get() = zemer.isNotEmpty()
         val uri: Uri
-            get() = if (isNetwork) Uri.parse(remote)
-            else ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+            get() = when {
+                isZemer -> Uri.EMPTY
+                isNetwork -> Uri.parse(remote)
+                else -> ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+            }
     }
 
     enum class Repeat(val label: String) { OFF("Repeat: off"), ALL("Repeat: all"), ONE("Repeat: one") }
@@ -127,6 +146,9 @@ object MusicPlayer {
         val queueSize: Int = 0,
     )
 
+    /** Which player is making the sound. */
+    private enum class Source { LOCAL, ZEMER }
+
     const val TABLET_ROOT = "This tablet"
     private const val RESUME_KEY = "music_resume"
     private const val POS_KEY = "music_pos"
@@ -143,6 +165,14 @@ object MusicPlayer {
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading
 
+    /** The tablet's and the network shares' tracks (without Zemer's), once they have been loaded. */
+    private var baseLibrary: List<Track> = emptyList()
+    @Volatile private var baseLoaded = false
+
+    /** False until the tablet's and the shares' music has been read once; the library screen loads it then. */
+    val libraryLoaded: Boolean get() = baseLoaded
+
+    private var source = Source.LOCAL
     private var queue: List<Track> = emptyList()
     private var player: ExoPlayer? = null
     private var session: MediaSession? = null
@@ -177,10 +207,21 @@ object MusicPlayer {
         MusicCache.init(context)
         if (!loopStarted) {
             loopStarted = true
+            val app = context.applicationContext
             safely("start") { updateLock() }
             safely("restore") { restore() }
             scope.launch { guardLoop() }
             scope.launch { hebcalLoop() }
+            // Zemer: keep the connection to the Zemer app (when switched on), show its approved artists in the library, and follow it.
+            safely("zemer start") { ZemerLibrary.start() }
+            scope.launch {
+                while (true) {
+                    safely("zemer connect") { ZemerRemote.ensureConnected(app) }
+                    delay(15_000)
+                }
+            }
+            scope.launch { ZemerRemote.state.collect { safely("zemer state") { if (source == Source.ZEMER) publishZemer() } } }
+            scope.launch { ZemerLibrary.tracks.collect { safely("zemer library") { rebuildLibrary() } } }
         }
     }
 
@@ -224,7 +265,7 @@ object MusicPlayer {
     fun hasAudioPermission(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, audioPermission()) == PackageManager.PERMISSION_GRANTED
 
-    /** "Music/Nigunim/" or "/storage/emulated/0/Music/Nigunim/x.mp3" → "This tablet/Music/Nigunim". */
+    /** "Music/Nigunim/" or "/storage/emulated/0/Music/Nigunim/x.mp3" \u2192 "This tablet/Music/Nigunim". */
     private fun localFolder(raw: String?, isData: Boolean): String {
         var p = raw.orEmpty()
         if (isData) {
@@ -262,6 +303,15 @@ object MusicPlayer {
         }
     }
 
+    /** The library as shown: the tablet's and the shares' music plus the approved Zemer artists' songs. */
+    private suspend fun rebuildLibrary() {
+        if (!baseLoaded) return
+        val merged = withContext(Dispatchers.Default) {
+            (baseLibrary + ZemerLibrary.tracks.value).distinctBy { it.id }.sortedBy { it.title.lowercase() }
+        }
+        _library.value = merged
+    }
+
     /**
      * Music on the tablet (when allowed) plus music on every saved network share. The list of
      * network tracks is saved, so opening the player after a restart doesn't walk every folder on
@@ -285,7 +335,10 @@ object MusicPlayer {
             }
             // distinctBy: never two rows with the same id (the library list uses ids as keys).
             // Sorted off the main thread: a big library takes a moment to sort.
-            val list = withContext(Dispatchers.Default) { (local + network).distinctBy { it.id }.sortedBy { it.title.lowercase() } }
+            baseLibrary = withContext(Dispatchers.Default) { (local + network).distinctBy { it.id } }
+            baseLoaded = true
+            val zemer = ZemerLibrary.tracks.value
+            val list = withContext(Dispatchers.Default) { (baseLibrary + zemer).distinctBy { it.id }.sortedBy { it.title.lowercase() } }
             _library.value = list
             val problems = listOfNotNull(err?.let { "Couldn't read the tablet's music: $it" }, NetShares.status.value.ifBlank { null })
             _libraryStatus.value = when {
@@ -293,7 +346,7 @@ object MusicPlayer {
                 list.isEmpty() -> "No music found."
                 else -> ""
             }
-            EventLog.log("Music", "Library: ${local.size} on the tablet, ${network.size} on network shares")
+            EventLog.log("Music", "Library: ${local.size} on the tablet, ${network.size} on network shares, ${zemer.size} from Zemer")
         } finally {
             _loading.value = false
         }
@@ -316,9 +369,11 @@ object MusicPlayer {
     /**
      * Album art, or null (the note icon shows). Tablet tracks: from Android's media library.
      * Network tracks: art saved by [MusicCache] (from the file itself, or a cover.jpg / folder.jpg
-     * in its folder, looked up on the share once in the background). Cached; read off the main thread.
+     * in its folder, looked up on the share once in the background). Zemer songs: the picture Zemer gives for them.
+     * Cached; read off the main thread.
      */
     suspend fun art(ctx: Context, t: Track, px: Int): Bitmap? {
+        if (t.isZemer) return ZemerArt.load(ctx, t.artUrl, px)
         val key = t.id * 2 + (if (px > 200) 1 else 0)
         artCache.get(key)?.let { return it }
         if (synchronized(noArt) { key in noArt }) return null
@@ -329,7 +384,7 @@ object MusicPlayer {
                 } else if (Build.VERSION.SDK_INT >= 29) {
                     ctx.contentResolver.loadThumbnail(t.uri, Size(px, px), null)
                 } else {
-                    val u = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), t.albumId)
+                    val u = ContentUris.withAppendedId(Uri.parse("content" + "://media/external/audio/albumart"), t.albumId)
                     ctx.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) }
                 }
             } catch (_: Throwable) {
@@ -455,7 +510,7 @@ object MusicPlayer {
             }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) =
-                safely("seek") { _position.value = p.currentPosition.coerceAtLeast(0) }
+                safely("seek") { if (source == Source.LOCAL) _position.value = p.currentPosition.coerceAtLeast(0) }
 
             // The picture inside a network track, read by the player as it plays: saved as its album art.
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = safely("metadata") {
@@ -519,16 +574,31 @@ object MusicPlayer {
         return true
     }
 
+    /** Hands playback over to the app's own player: Zemer, if it was the one playing, is paused. */
+    private fun takeOverFromZemer() {
+        if (source == Source.ZEMER) {
+            ZemerRemote.pause()
+            source = Source.LOCAL
+        }
+    }
+
     fun playQueue(tracks: List<Track>, start: Int): Boolean {
         if (tracks.isEmpty()) return false
         if (refuseIfLocked()) return false
+        val first = tracks[start.coerceIn(0, tracks.size - 1)]
+        // A Zemer song is played by Zemer, with its own queue (the artist's songs).
+        if (first.isZemer) return playZemerMedia(first.zemer) == null
+        // Anything else: the app's own player, with the Zemer songs left out of its queue.
+        val local = tracks.filter { !it.isZemer }
+        val startIn = local.indexOf(first).coerceAtLeast(0)
         return try {
+            takeOverFromZemer()
             val p = ensurePlayer()
             // Network tracks keep Wi-Fi awake while the screen is off; tablet tracks only the CPU.
-            p.setWakeMode(if (tracks.any { it.isNetwork }) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
-            queue = tracks
+            p.setWakeMode(if (local.any { it.isNetwork }) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
+            queue = local
             errorRun = 0
-            p.setMediaItems(tracks.map(::itemOf), start.coerceIn(0, tracks.size - 1), 0L)
+            p.setMediaItems(local.map(::itemOf), startIn.coerceIn(0, local.size - 1), 0L)
             p.prepare()
             if (sleepAt == 0L) p.volume = 1f
             p.play()
@@ -544,7 +614,33 @@ object MusicPlayer {
         }
     }
 
+    /**
+     * Starts a Zemer song, album or playlist by its Zemer id, from the library or from the PIN-protected Zemer tab. Returns a message
+     * when it couldn't (Shabbos, not connected), else null. Whatever the app's own player was playing is paused.
+     */
+    fun playZemerMedia(mediaId: String): String? {
+        refuseIfLocked()
+        val msg = ZemerRemote.play(mediaId)
+        if (msg != null) {
+            if (source == Source.ZEMER) ZemerRemote.setNotice(msg) else note(msg)
+            return msg
+        }
+        player?.let { if (it.playWhenReady || it.isPlaying) it.pause() }
+        source = Source.ZEMER
+        publishZemer()
+        return null
+    }
+
+    private fun zemerAct(msg: String?) {
+        if (msg != null) ZemerRemote.setNotice(msg)
+        publishZemer()
+    }
+
     fun toggle() = safely("toggle") {
+        if (source == Source.ZEMER) {
+            zemerAct(ZemerRemote.toggle())
+            return@safely
+        }
         val p = player ?: return@safely
         if (p.playWhenReady) {
             p.pause()
@@ -560,6 +656,10 @@ object MusicPlayer {
     }
 
     fun next() = safely("next") {
+        if (source == Source.ZEMER) {
+            zemerAct(ZemerRemote.next())
+            return@safely
+        }
         if (refuseIfLocked()) return@safely
         val p = player ?: return@safely
         if (p.hasNextMediaItem()) p.seekToNextMediaItem()
@@ -567,12 +667,20 @@ object MusicPlayer {
     }
 
     fun previous() = safely("previous") {
+        if (source == Source.ZEMER) {
+            zemerAct(ZemerRemote.previous())
+            return@safely
+        }
         if (refuseIfLocked()) return@safely
         player?.seekToPrevious()
         publish()
     }
 
     fun seekTo(ms: Long) = safely("seek") {
+        if (source == Source.ZEMER) {
+            zemerAct(ZemerRemote.seekTo(ms))
+            return@safely
+        }
         if (refuseIfLocked()) return@safely
         player?.seekTo(ms.coerceAtLeast(0))
         publish()
@@ -580,6 +688,7 @@ object MusicPlayer {
 
     /** Plays the track at [index] in the queue (from the Up next list). */
     fun jumpTo(index: Int) = safely("jump") {
+        if (source == Source.ZEMER) return@safely
         if (refuseIfLocked()) return@safely
         val p = player ?: return@safely
         if (index !in queue.indices) return@safely
@@ -590,8 +699,9 @@ object MusicPlayer {
         publish()
     }
 
-    /** What plays after the current track, in play order (shuffle included), with each one's queue index. */
+    /** What plays after the current track, in play order (shuffle included), with each one's queue index. Empty while Zemer plays. */
     fun upNext(max: Int = 200): List<Pair<Int, Track>> {
+        if (source == Source.ZEMER) return emptyList()
         val p = player ?: return emptyList()
         val tl = p.currentTimeline
         if (tl.isEmpty) return emptyList()
@@ -607,6 +717,10 @@ object MusicPlayer {
     }
 
     fun setShuffle(on: Boolean) = safely("shuffle") {
+        if (source == Source.ZEMER) {
+            if (on) ZemerRemote.setNotice("Shuffle and repeat aren't available for Zemer songs.")
+            return@safely
+        }
         if (appContext == null) return@safely
         val p = ensurePlayer()
         if (p.shuffleModeEnabled == on) return@safely
@@ -617,6 +731,10 @@ object MusicPlayer {
     }
 
     fun cycleRepeat() = safely("repeat") {
+        if (source == Source.ZEMER) {
+            ZemerRemote.setNotice("Shuffle and repeat aren't available for Zemer songs.")
+            return@safely
+        }
         if (appContext == null) return@safely
         val p = ensurePlayer()
         p.repeatMode = when (p.repeatMode) {
@@ -630,15 +748,17 @@ object MusicPlayer {
 
     // ------------------------------------------------------------ sleep timer
 
-    /** Off → 15 → 30 → 60 → 90 min → end of this track → off. */
+    /** Off \u2192 15 \u2192 30 \u2192 60 \u2192 90 min \u2192 end of this track \u2192 off. ("End of this track" is skipped while Zemer plays.) */
     fun cycleSleep() = safely("sleep") {
-        val p = player ?: return@safely
-        sleepStage = (sleepStage + 1) % (SLEEP_STEPS.size + 1)
+        val p = player
+        var next = (sleepStage + 1) % (SLEEP_STEPS.size + 1)
+        if (source == Source.ZEMER && next == SLEEP_STEPS.size) next = 0
+        sleepStage = next
         val minutes = if (sleepStage == 0) 0 else SLEEP_STEPS[sleepStage - 1]
         sleepEndOfTrack = minutes < 0
         sleepAt = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else 0L
-        p.pauseAtEndOfMediaItems = sleepEndOfTrack
-        p.volume = 1f
+        p?.pauseAtEndOfMediaItems = sleepEndOfTrack
+        p?.volume = 1f
         EventLog.log("Music", "Sleep timer: " + sleepText().ifBlank { "off" })
         publish()
     }
@@ -671,6 +791,17 @@ object MusicPlayer {
         }
     }
 
+    /** The sleep timer while Zemer plays: Zemer has no volume to fade from here, so it just pauses when the time is up. */
+    private fun tickSleepZemer() {
+        if (sleepAt == 0L || SystemClock.elapsedRealtime() < sleepAt) return
+        ZemerRemote.pause()
+        sleepAt = 0L
+        sleepEndOfTrack = false
+        sleepStage = 0
+        EventLog.log("Music", "Sleep timer: stopped Zemer")
+        publishZemer()
+    }
+
     // ------------------------------------------------------------ carry on after a restart
 
     private fun trackJson(t: Track): JSONObject = JSONObject()
@@ -684,9 +815,10 @@ object MusicPlayer {
      *  - [POS_KEY]: the track, position, shuffle and repeat: a few bytes, written every 15 s while
      *    playing, on pause and on every track change.
      * Before, all 400 tracks were turned into text and written every 15 seconds. Both writes now
-     * happen on a background thread, in order.
+     * happen on a background thread, in order. Nothing is saved while Zemer is the source (Zemer keeps its own queue).
      */
     private fun saveResume() {
+        if (source == Source.ZEMER) return
         val p = player ?: return
         val q = queue
         if (q.isEmpty() || !Prefs.ready) return
@@ -803,6 +935,10 @@ object MusicPlayer {
     }
 
     private fun publish() {
+        if (source == Source.ZEMER) {
+            publishZemer()
+            return
+        }
         val p = player ?: return
         val t = queue.getOrNull(p.currentMediaItemIndex)
         val dur = durationOf(p, t)
@@ -821,6 +957,30 @@ object MusicPlayer {
             },
             sleepText = sleepText(),
             queueSize = queue.size,
+        )
+    }
+
+    /** The same state, from what the Zemer app reports: the song (the library's own track when it is one of them), play/pause, length. */
+    private fun publishZemer() {
+        val z = ZemerRemote.state.value
+        val cur: Track? = if (z.title.isBlank()) null else ZemerLibrary.match(z.title, z.artist) ?: Track(
+            id = ZemerIds.hash("now|" + z.title + "|" + z.artist), title = z.title, artist = z.artist, album = "", albumId = 0L,
+            durationMs = 0L, zemer = "now", artUrl = z.art,
+        )
+        val dur = ZemerRemote.durationMs()
+        val pos = ZemerRemote.positionMs().coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)
+        _position.value = pos
+        _state.value = _state.value.copy(
+            current = cur,
+            playing = z.playing,
+            positionMs = pos,
+            durationMs = dur,
+            shuffle = false,
+            repeat = Repeat.OFF,
+            message = z.notice,
+            lockUntil = blockedNow()?.end,
+            sleepText = sleepText(),
+            queueSize = 0,
         )
     }
 
@@ -844,26 +1004,36 @@ object MusicPlayer {
             var active = false
             safely("loop") {
                 val w = updateLock()
-                val p = player
-                if (p != null) {
-                    active = p.playWhenReady || p.isPlaying
-                    if (w != null && active) enforceLock(p)
-                    tickSleep(p)
-                    if (p.isPlaying) {
-                        tickPosition(p)
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastSave > 15_000) {
-                            lastSave = now
-                            saveResume()
+                if (source == Source.ZEMER) {
+                    // Zemer makes the sound; Zemer's own gate and the Shabbos stop are in ZemerRemote. Here: the progress bar and the timer.
+                    active = ZemerRemote.state.value.playing
+                    tickSleepZemer()
+                    val dur = ZemerRemote.durationMs()
+                    val pos = ZemerRemote.positionMs().coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)
+                    if (pos / 1000 != _position.value / 1000) _position.value = pos
+                    if (dur != _state.value.durationMs || sleepText() != _state.value.sleepText) publishZemer()
+                } else {
+                    val p = player
+                    if (p != null) {
+                        active = p.playWhenReady || p.isPlaying
+                        if (w != null && active) enforceLock(p)
+                        tickSleep(p)
+                        if (p.isPlaying) {
+                            tickPosition(p)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastSave > 15_000) {
+                                lastSave = now
+                                saveResume()
+                            }
+                            // A "skipped a file" note goes away once the next track has played a while.
+                            if (errorNoteAt > 0 && now - errorNoteAt > 15_000) {
+                                errorNoteAt = 0
+                                if (_state.value.message.startsWith("Can't play")) note("")
+                            }
                         }
-                        // A "skipped a file" note goes away once the next track has played a while.
-                        if (errorNoteAt > 0 && now - errorNoteAt > 15_000) {
-                            errorNoteAt = 0
-                            if (_state.value.message.startsWith("Can't play")) note("")
-                        }
+                        // "Stops in N min" only changes once a minute.
+                        if (sleepText() != _state.value.sleepText) publish()
                     }
-                    // "Stops in N min" only changes once a minute.
-                    if (sleepText() != _state.value.sleepText) publish()
                 }
             }
             delay(

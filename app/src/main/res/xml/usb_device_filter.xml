@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A USB mass-storage drive speaking SCSI over Bulk-Only (a CD drive or a USB-to-SATA adapter). With this, Android can offer to
+     always open CamDeck for the drive, and then remembers the permission instead of asking again. -->
+<resources>
+    <usb-device class="8" subclass="6" protocol="80" />
+</resources>
