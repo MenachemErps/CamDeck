@@ -17,11 +17,13 @@ What they share, and what CamDeck should copy:
 - Sort options per view (name, track, date added, duration) and a letter jump bar for long lists.
 - Tag editor and file operations (move, copy, rename) in Musicolet; CamDeck keeps the share read-only on purpose.
 
-## Code layout (after PR 102)
-- ui/MusicViews.kt (~40 KB): tile, big player, Bluetooth, settings, Up next.
+## Code layout (after PR 107)
+- ui/MusicViews.kt: tile, big player, Bluetooth, settings, tab routing. ui/MusicQueue.kt: Up next.
 - ui/MusicLibrary.kt: the Library tab (modes, sort, letter bar, Go to). ui/MusicRows.kt: rows and the letter bar.
+- ui/ArtistGroups.kt: how the Artists view groups songs (album artist per album), pure Kotlin with unit tests.
 - ui/MusicHome.kt: Home grid and pins. ui/MusicBrowser.kt: folders, natural order, track numbers from names.
-- music/MusicPlayer.kt (~45 KB): player and library loading. music/NetTags.kt, NetShares.kt, MusicCache.kt, MusicPins.kt.
+- music/MusicPlayer.kt: player, queue (moveInQueue, shuffle-aware enqueue) and library loading.
+  music/NetTags.kt, NetShares.kt, MusicCache.kt, MusicPins.kt.
 
 ## Work items
 1. DONE (PR 95): Natural sort for folders and songs; track order from file names when tags have none.
@@ -30,17 +32,20 @@ What they share, and what CamDeck should copy:
 3. DONE (PR 99): Network share tags (title, artist, album, album artist, track/disc, length) over SMB, cached. Year not read yet.
 3b. DONE (PR 99): Pin / unpin albums to the top of Home (long-press a tile).
 3c. DONE (PR 99): NAS covers: named cover, else largest picture in folder, else embedded picture read over SMB.
-4. TODO: Album artist for tablet albums (MediaStore album_artist, API 30+) for the Artists view. Needs MusicPlayer.kt.
+4. DONE (PR 106): Album artist in Track (MediaStore album_artist on API 30+, network tags, saved queue, Media3 metadata).
+4b. DONE (PR 107): Artists view grouped by album artist per album (ArtistGroups); Go to artist, Albums sort by artist and
+    the Home tiles use the album artist; search also matches the album artist. Songs sort by artist keeps the song's artist.
 5. TODO: One Home tile per album across sources (tablet, then NAS, then Zemer).
 6. DONE (PR 102): Sort menu (Songs: Title/Artist/Album/Length; Albums: Name/Artist) and A-Z letter bar (lists over 30).
    "Recently added" sort not done (no date-added in Track).
-7. DONE (PR 98, 104): Play next / Add to queue; Remove, Move to play next, Move to end in Up next.
-   TODO: drag or one-step move (needs MusicPlayer.moveInQueue).
+7. DONE (PR 98, 106): Play next / Add to queue; Remove, Move to play next, Move to end in Up next. PR 106 replaced the
+   remove-and-add workaround of PR 104 with MusicPlayer.moveInQueue, and places queued songs correctly when shuffle is on.
+   TODO: drag to reorder.
 8. DONE (PR 103): Go to album / artist / folder for the song playing, at the top of the Library tab.
 9. DONE (PR 101): Folder rows show a cover. TODO: flat "All folders" list.
 10. TODO: Continue listening also records Folders, Songs and Search.
 11. TODO: Z1 Zemer album order (waits for the Diagnostics track-number line from the tablet).
-12. TODO: Hebrew and English spellings of the same artist.
+12. TODO: Hebrew and English spellings of the same artist (ArtistGroups.key is the place to add it).
 13. TODO: StrictMode guard for Media3; remove ZemerTile stub; hide Rip CDs behind "Paused features".
 14. TODO: Read the unreviewed files (ZemerBrowse.kt, MusicStrip.kt).
 
@@ -50,7 +55,9 @@ What they share, and what CamDeck should copy:
 - PR 101: folder covers appear.
 - PR 102: Sort menu; letter bar jumps correctly (also Hebrew); lists start at top when switching.
 - PR 103: Go to album / artist / folder opens the right place.
-- PR 104: Move to play next / Move to end (with shuffle the play order may differ).
+- PR 106: Play next, Add to queue, Move to play next, Move to end, with shuffle on and off: Up next shows the new order
+  and the songs really play in it.
+- PR 107: a "Various Artists" album is one artist; Go to artist on a compilation song opens Various Artists.
 
 ## GitHub connector rules (researched, GitHub REST docs)
 - Requests one at a time, never in parallel.

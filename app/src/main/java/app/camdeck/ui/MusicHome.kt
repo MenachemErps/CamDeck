@@ -151,7 +151,8 @@ private fun MpAlbumTile(
 ) {
     val cs = MaterialTheme.colorScheme
     val first = tracks.first()
-    val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
+    // The album artist ("Various Artists" for a compilation), like the Albums list; else up to two of its songs' artists.
+    val artist = remember(tracks) { albumArtistLine(tracks) }
     val source = albumTileSource(first)
     var menu by remember { mutableStateOf(false) }
     Box(modifier) {
