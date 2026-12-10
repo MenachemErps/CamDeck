@@ -1,7 +1,9 @@
 package app.camdeck.ui
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,10 +20,18 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,14 +39,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.camdeck.music.MusicPins
 import app.camdeck.music.MusicPlayer
 import app.camdeck.zemer.ZemerNames
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * The first page of the music library: every album from every source (this tablet, the network shares and Zemer) as one scrolling grid
  * of cover tiles. [albums] is one list of songs per album, already in album order and sorted by album name. [recent] are the albums
  * opened or played most recently (newest first); they are shown as a row on top. Tap a tile to open the album and pick a song; the
  * Play button on a tile plays the album from its first song.
+ *
+ * Pinned albums ([MusicPins]), like pinning in Spotify or Apple Music: long-press a tile and choose Pin to top. Pinned albums come
+ * first (the newest pin first) and stay after a restart; long-press again and choose Unpin. A pinned album isn't repeated in
+ * All albums. A pin whose album is missing right now (a network share that is off) is kept and shows again when the album is back.
  */
 @Composable
 internal fun MpAlbumHome(
@@ -47,6 +64,16 @@ internal fun MpAlbumHome(
     onOpen: (Long) -> Unit,
     onPlay: (List<MusicPlayer.Track>) -> Unit,
 ) {
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { MusicPins.load() } }
+    val pinIds by MusicPins.pins.collectAsState()
+    val pinned = remember(pinIds, albums) { MusicPins.pick(pinIds, albums) { it.first().albumId } }
+    val rest = remember(pinned, albums) {
+        if (pinned.isEmpty()) albums else {
+            val ids = pinned.map { it.first().albumId }.toHashSet()
+            albums.filter { it.first().albumId !in ids }
+        }
+    }
+    val onPin: (Long) -> Unit = { MusicPins.toggle(it) }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(150.dp),
         modifier = modifier,
@@ -54,21 +81,34 @@ internal fun MpAlbumHome(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (pinned.isNotEmpty()) {
+            item(key = "pinned_label", span = { GridItemSpan(maxLineSpan) }) { MpHomeLabel("\uD83D\uDCCC Pinned \u00B7 ${pinned.size}") }
+            items(pinned, key = { "pin_" + it.first().albumId }) { group ->
+                MpAlbumTile(group, canPlay, true, { onOpen(group.first().albumId) }, { onPlay(group) }, { onPin(group.first().albumId) })
+            }
+        }
         if (recent.isNotEmpty()) {
             item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
                     MpHomeLabel("Continue listening")
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(recent, key = { it.first().albumId }) { group ->
-                            MpAlbumTile(group, canPlay, { onOpen(group.first().albumId) }, { onPlay(group) }, Modifier.width(140.dp))
+                            val id = group.first().albumId
+                            MpAlbumTile(
+                                group, canPlay, id in pinIds, { onOpen(id) }, { onPlay(group) }, { onPin(id) }, Modifier.width(140.dp),
+                            )
                         }
                     }
-                    MpHomeLabel("All albums \u00B7 ${albums.size}")
                 }
             }
         }
-        items(albums, key = { it.first().albumId }) { group ->
-            MpAlbumTile(group, canPlay, { onOpen(group.first().albumId) }, { onPlay(group) })
+        if (pinned.isNotEmpty() || recent.isNotEmpty()) {
+            item(key = "all_label", span = { GridItemSpan(maxLineSpan) }) {
+                MpHomeLabel("All albums \u00B7 ${rest.size}" + if (pinned.isEmpty()) "  (long-press an album to pin it)" else "")
+            }
+        }
+        items(rest, key = { it.first().albumId }) { group ->
+            MpAlbumTile(group, canPlay, false, { onOpen(group.first().albumId) }, { onPlay(group) }, { onPin(group.first().albumId) })
         }
     }
 }
@@ -98,33 +138,66 @@ internal fun albumTileSource(first: MusicPlayer.Track): String = when {
     else -> "Tablet"
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MpAlbumTile(
-    tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpen: () -> Unit, onPlay: () -> Unit, modifier: Modifier = Modifier,
+    tracks: List<MusicPlayer.Track>,
+    canPlay: Boolean,
+    pinned: Boolean,
+    onOpen: () -> Unit,
+    onPlay: () -> Unit,
+    onPin: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val first = tracks.first()
     val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
     val source = albumTileSource(first)
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen() }) {
-        // The cover is as wide as the tile and square.
-        BoxWithConstraints(Modifier.fillMaxWidth()) { MpArt(first, maxWidth) }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            Bidi.ltrLine(albumTileName(first.album)), color = cs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            Bidi.ltrLine(artist.ifBlank { source }), color = cs.onSurfaceVariant, fontSize = 12.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                source + " \u00B7 " + tracks.size + if (tracks.size == 1) " track" else " tracks",
-                color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+    var menu by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).combinedClickable(
+                onClick = onOpen,
+                onLongClick = { menu = true },
+                onLongClickLabel = if (pinned) "Unpin" else "Pin to top",
             )
-            TextButton(onClick = onPlay, enabled = canPlay) { Text("Play") }
+        ) {
+            // The cover is as wide as the tile and square.
+            BoxWithConstraints(Modifier.fillMaxWidth()) { MpArt(first, maxWidth) }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                Bidi.ltrLine(albumTileName(first.album)), color = cs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                Bidi.ltrLine(artist.ifBlank { source }), color = cs.onSurfaceVariant, fontSize = 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    (if (pinned) "\uD83D\uDCCC " else "") + source + " \u00B7 " + tracks.size + if (tracks.size == 1) " track" else " tracks",
+                    color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onPlay, enabled = canPlay) { Text("Play") }
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(if (pinned) "Unpin" else "Pin to top") },
+                onClick = {
+                    menu = false
+                    onPin()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Play") },
+                enabled = canPlay,
+                onClick = {
+                    menu = false
+                    onPlay()
+                },
+            )
         }
     }
 }
