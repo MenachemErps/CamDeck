@@ -7,10 +7,13 @@ import org.junit.Test
 class ArtistGroupsTest {
     private data class S(val id: Int, val album: Long, val albumArtist: String, val artist: String)
 
-    private fun albumArtists(list: List<S>) = ArtistGroups.albumArtists(list, { it.album }, { it.albumArtist })
+    private val byId: Comparator<S> = compareBy<S> { it.id }
 
-    private fun group(list: List<S>) =
-        ArtistGroups.group(list, albumArtists(list), { it.album }, { it.artist }, compareBy { it.id })
+    private fun albumArtists(list: List<S>): Map<Long, String> =
+        ArtistGroups.albumArtists(list, albumId = { it.album }, albumArtist = { it.albumArtist })
+
+    private fun group(list: List<S>): List<ArtistGroups.Group<S>> =
+        ArtistGroups.group(list, albumArtists(list), albumId = { it.album }, artist = { it.artist }, inGroup = byId)
 
     @Test fun aCompilationIsOneArtist() {
         val list = listOf(S(1, 7, "Various Artists", "Shwekey"), S(2, 7, "Various Artists", "Fried"), S(3, 8, "", "Fried"))

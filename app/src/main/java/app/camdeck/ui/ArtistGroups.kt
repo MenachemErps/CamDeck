@@ -15,7 +15,7 @@ import java.util.Locale
  *    the first song seen is shown.
  *  - Songs without an album ([NO_ALBUM], e.g. Zemer queue songs) always use their own artist.
  *
- * Generic and free of Android, so it is unit-tested on its own ([ArtistGroupsTest]); the Library passes [MusicPlayer.Track] in.
+ * Generic and free of Android, so it is unit-tested on its own (ArtistGroupsTest); the Library passes MusicPlayer.Track in.
  */
 internal object ArtistGroups {
     const val UNKNOWN = "Unknown artist"
@@ -66,10 +66,10 @@ internal object ArtistGroups {
         for (x in items) {
             val name = nameOf(albumArtists, albumId(x), artist(x))
             val k = key(name)
-            names.putIfAbsent(k, name)
+            if (!names.containsKey(k)) names[k] = name
             byKey.getOrPut(k) { ArrayList() }.add(x)
         }
-        return byKey.map { (k, list) -> Group(k, names.getValue(k), list.sortedWith(inGroup)) }
+        return byKey.map { (k, list) -> Group(k, names[k] ?: k, list.sortedWith(inGroup)) }
             .sortedWith { a, b -> NaturalOrder.compare(a.name, b.name) }
     }
 }
