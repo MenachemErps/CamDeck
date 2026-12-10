@@ -54,6 +54,9 @@ import kotlinx.coroutines.withContext
  * Pinned albums ([MusicPins]), like pinning in Spotify or Apple Music: long-press a tile and choose Pin to top. Pinned albums come
  * first (the newest pin first) and stay after a restart; long-press again and choose Unpin. A pinned album isn't repeated in
  * All albums. A pin whose album is missing right now (a network share that is off) is kept and shows again when the album is back.
+ *
+ * Continue listening: long-press a tile there and choose Remove from Continue listening ([onForget]), or tap Clear ([onClearRecent])
+ * to empty the row.
  */
 @Composable
 internal fun MpAlbumHome(
@@ -63,6 +66,8 @@ internal fun MpAlbumHome(
     modifier: Modifier,
     onOpen: (Long) -> Unit,
     onPlay: (List<MusicPlayer.Track>) -> Unit,
+    onForget: (Long) -> Unit,
+    onClearRecent: () -> Unit,
 ) {
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { MusicPins.load() } }
     val pinIds by MusicPins.pins.collectAsState()
@@ -90,12 +95,18 @@ internal fun MpAlbumHome(
         if (recent.isNotEmpty()) {
             item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
-                    MpHomeLabel("Continue listening")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MpHomeLabel("Continue listening")
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = onClearRecent) { Text("Clear") }
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(recent, key = { it.first().albumId }) { group ->
                             val id = group.first().albumId
                             MpAlbumTile(
-                                group, canPlay, id in pinIds, { onOpen(id) }, { onPlay(group) }, { onPin(id) }, Modifier.width(140.dp),
+                                group, canPlay, id in pinIds,
+                                onOpen = { onOpen(id) }, onPlay = { onPlay(group) }, onPin = { onPin(id) },
+                                onForget = { onForget(id) }, modifier = Modifier.width(140.dp),
                             )
                         }
                     }
@@ -138,6 +149,7 @@ internal fun albumTileSource(first: MusicPlayer.Track): String = when {
     else -> "Tablet"
 }
 
+/** One album tile. Long-press: Pin to top / Unpin, Play, and (in Continue listening, when [onForget] is given) Remove from it. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MpAlbumTile(
@@ -147,6 +159,7 @@ private fun MpAlbumTile(
     onOpen: () -> Unit,
     onPlay: () -> Unit,
     onPin: () -> Unit,
+    onForget: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -160,7 +173,7 @@ private fun MpAlbumTile(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).combinedClickable(
                 onClick = onOpen,
                 onLongClick = { menu = true },
-                onLongClickLabel = if (pinned) "Unpin" else "Pin to top",
+                onLongClickLabel = "More",
             )
         ) {
             // The cover is as wide as the tile and square.
@@ -199,6 +212,15 @@ private fun MpAlbumTile(
                     onPlay()
                 },
             )
+            if (onForget != null) {
+                DropdownMenuItem(
+                    text = { Text("Remove from Continue listening") },
+                    onClick = {
+                        menu = false
+                        onForget()
+                    },
+                )
+            }
         }
     }
 }
