@@ -95,6 +95,10 @@ object ZemerLock {
  *  - during Shabbos and Yom Tov (the same lock as CamDeck's own music player) it stops playing and refuses to start.
  * The gate covers playback started from CamDeck. Playback started inside the Zemer app is only guarded when "guard everything" is on.
  *
+ * Play all across albums is run by CamDeck (the "chain"): Zemer plays one album, and the next starts when it ends, when Next is
+ * pressed on its last song, or when its remaining songs can't play. Repeat All during a Play all loops the whole list of albums;
+ * Zemer's own repeat would loop only the album it is playing, so it is kept off then and CamDeck does the looping.
+ *
  * Everything here runs on the main thread: Media3 controllers may only be used from the thread they were built on, and throw
  * IllegalStateException anywhere else. Code that runs on another thread (the library sync) must go through the suspend functions below,
  * which switch to the main thread themselves.
@@ -129,12 +133,27 @@ object ZemerRemote {
     /** Containers still to play after the current one ends (Play all across albums). */
     private var chain: List<String> = emptyList()
 
+    /** Every container of the current Play all, in order: what Repeat All starts again from. */
+    private var chainAll: List<String> = emptyList()
+
+    /** Repeat All during a Play all: CamDeck loops the list of albums (Zemer's own repeat stays off). */
+    private var chainRepeat = false
+
+    /** Albums moved past in a row because nothing left in them could play. Stops an endless loop when nothing is approved. */
+    private var chainHops = 0
+
     /** For each container of a Play all: the songs that may stay in its queue (see [ZemerPlan.allowedIn]). */
     private var chainAllowed: Map<String, Set<String>> = emptyMap()
 
     /** The songs to keep once the queue of the song just started has been built by Zemer, and how many times it was looked at. */
     private var trimAllowed: Set<String>? = null
     private var trimTries = 0
+
+    /**
+     * After the first trim: the songs that may be in the queue until something else is started. Zemer can add songs to the queue
+     * after CamDeck first looked at it; every change of the queue is checked against this, so other albums can't slip back in.
+     */
+    private var keepAllowed: Set<String>? = null
 
     /** True while CamDeck borrows Zemer's idle queue to read album titles; anything the user starts ends it. */
     @Volatile private var probing = false
@@ -216,11 +235,22 @@ object ZemerRemote {
         }
     }
 
-    private fun release() {
+    private fun clearChain() {
         chain = emptyList()
+        chainAll = emptyList()
+        chainRepeat = false
+        chainHops = 0
         chainAllowed = emptyMap()
+    }
+
+    /** True while another album of a Play all is still to come (or Repeat All will start the list again). */
+    private fun chainPending(): Boolean = chain.isNotEmpty() || (chainRepeat && chainAll.size > 1)
+
+    private fun release() {
+        clearChain()
         main.removeCallbacks(trimStep)
         trimAllowed = null
+        keepAllowed = null
         probing = false
         browser?.let { b -> try { b.removeListener(playerListener) } catch (_: Exception) {} }
         browser = null
@@ -256,7 +286,10 @@ object ZemerRemote {
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
-            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) harvest()
+            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
+                harvest()
+                retrim()
+            }
             publish()
         }
     }
@@ -296,10 +329,12 @@ object ZemerRemote {
         val songId = item?.mediaId?.let { ZemerPlan.songId(it) }.orEmpty()
         val playing = b != null && isActive(b)
         val now = SystemClock.elapsedRealtime()
+        // During a Play all with Repeat All, Zemer's own repeat is off on purpose (CamDeck loops the albums), so show Repeat All.
+        val repeat = if (chainRepeat) Player.REPEAT_MODE_ALL else (b?.repeatMode ?: Player.REPEAT_MODE_OFF)
         _state.update {
             it.copy(
                 title = title, artist = artist, album = album, art = art, songId = songId, playing = playing,
-                shuffle = b?.shuffleModeEnabled ?: false, repeatMode = b?.repeatMode ?: Player.REPEAT_MODE_OFF,
+                shuffle = b?.shuffleModeEnabled ?: false, repeatMode = repeat,
                 notice = if (playing && it.notice.isNotEmpty() && now - noticeAt > 8_000L) "" else it.notice,
             )
         }
@@ -342,7 +377,8 @@ object ZemerRemote {
     /**
      * Stops what must not play now: anything during Shabbos or Yom Tov, and (when the gate applies) a song whose artists aren't all
      * approved while the PIN isn't in. A song CamDeck started is skipped (up to 25 in a row, so an album with one guest artist just
-     * plays on); anything else is paused. Runs on every change of song or state and every five seconds.
+     * plays on); at the end of an album of a Play all it moves on to the next album; anything else is paused. Runs on every change of
+     * song or state and every five seconds.
      */
     fun enforce() {
         val b = browser ?: return
@@ -350,15 +386,17 @@ object ZemerRemote {
         if (!isActive(b)) {
             // Playback is over: what was started here and what the PIN allowed end with it. Not while albums are still queued to follow
             // (Play all): the end of one album is not the end of the playback, and forgetting here would let the next album play unchecked.
-            if ((st == Player.STATE_IDLE || st == Player.STATE_ENDED) && chain.isEmpty()) {
+            if ((st == Player.STATE_IDLE || st == Player.STATE_ENDED) && !chainPending()) {
                 authorized = false
                 startedHere = false
+                keepAllowed = null
             }
             return
         }
         val lock = ShabbosGuard.blockedNow()
         if (lock != null) {
-            chain = emptyList()
+            clearChain()
+            keepAllowed = null
             b.pause()
             b.stop()
             note("Music is locked for Shabbos / Yom Tov until " + whenText(lock.end) + ".")
@@ -372,6 +410,7 @@ object ZemerRemote {
         val guard = cfg.guardAll || startedHere
         if (ZemerRules.mayPlay(s.artist, cfg.approvedNames, ZemerLock.isUnlocked(), authorized, guard)) {
             skips = 0
+            chainHops = 0
             return
         }
         val who = s.artist.ifBlank { "this artist" }
@@ -380,6 +419,11 @@ object ZemerRemote {
             note("Skipped " + s.title + ": " + who + " isn't approved.")
             EventLog.log("Zemer", "Skipped a song by an artist that isn't approved")
             b.seekToNextMediaItem()
+        } else if (startedHere && chainPending() && chainHops < chainAll.size.coerceAtLeast(1)) {
+            // The last song of this album can't play: go on to the next album of the Play all instead of stopping everything.
+            note("Skipped " + s.title + ": " + who + " isn't approved. Moving on to the next album.")
+            EventLog.log("Zemer", "Skipped to the next album: the rest of this one isn't approved")
+            advanceChain(hop = true)
         } else {
             b.pause()
             note("Paused: " + who + " isn't approved. Unlock with the Zemer PIN (Zemer tab) to play it, or press next.")
@@ -409,6 +453,7 @@ object ZemerRemote {
      * at that song. [shuffle] and [repeat] are set first so they apply to this queue. [keepAuth] carries on what the PIN allowed (the
      * next album of a Play all that the PIN holder started); otherwise the start is allowed only while the PIN is in. [allowed], when
      * given, are the songs that may stay in the queue: once Zemer has built it, the others are removed (see [trim]).
+     * Any Play all that was running ends here; [advanceChain] puts it back for the next album of the same Play all.
      */
     fun play(
         mediaId: String, shuffle: Boolean = false, repeat: Int = Player.REPEAT_MODE_OFF, keepAuth: Boolean = false,
@@ -420,7 +465,7 @@ object ZemerRemote {
         authorized = if (keepAuth) authorized else ZemerLock.isUnlocked()
         startedHere = true
         skips = 0
-        chain = emptyList()
+        clearChain()
         _state.update { it.copy(notice = "") }
         b.shuffleModeEnabled = shuffle
         b.repeatMode = repeat
@@ -431,28 +476,68 @@ object ZemerRemote {
         return null
     }
 
-    /** Plays [ids] one after the other: Zemer plays the first, and the next starts when it ends (Play all across albums). */
+    /**
+     * Plays [ids] one after the other: Zemer plays the first, and the next starts when it ends (Play all across albums). With
+     * [repeat] = Repeat All and more than one album, the whole list loops; Zemer's own repeat is kept off so it doesn't loop only
+     * the first album.
+     */
     fun playChain(ids: List<String>, shuffle: Boolean, repeat: Int, allowed: Map<String, Set<String>> = emptyMap()): String? {
         if (ids.isEmpty()) return "There is nothing to play."
-        val msg = play(ids.first(), shuffle, repeat, allowed = allowed[ZemerPlan.container(ids.first())])
+        val loop = repeat == Player.REPEAT_MODE_ALL && ids.size > 1
+        val msg = play(
+            ids.first(), shuffle, if (loop) Player.REPEAT_MODE_OFF else repeat,
+            allowed = allowed[ZemerPlan.container(ids.first())],
+        )
         if (msg == null) {
             chain = ids.drop(1)
+            chainAll = ids
+            chainRepeat = loop
+            chainHops = 0
             chainAllowed = allowed
+            publish()
         }
         return msg
     }
 
+    /** The album that was playing ended by itself. */
     private fun nextInChain() {
-        val next = chain.firstOrNull() ?: return
+        if (!chainPending()) return
+        advanceChain(hop = false)
+    }
+
+    /**
+     * Starts the next album of the Play all (back to the first one with Repeat All). [hop] is true when it is started because nothing
+     * left in the current album could play. Returns true when one was started.
+     */
+    private fun advanceChain(hop: Boolean): Boolean {
         if (!startedHere) {
-            chain = emptyList()
-            return
+            clearChain()
+            return false
         }
-        val b = browser ?: return
-        val rest = chain.drop(1)
-        val msg = play(next, b.shuffleModeEnabled, b.repeatMode, keepAuth = true, allowed = chainAllowed[ZemerPlan.container(next)])
-        chain = if (msg == null) rest else emptyList()
-        if (chain.isEmpty()) chainAllowed = emptyMap()
+        val b = browser ?: return false
+        val list = if (chain.isEmpty() && chainRepeat && chainAll.size > 1) chainAll else chain
+        val next = list.firstOrNull() ?: run {
+            clearChain()
+            return false
+        }
+        val rest = list.drop(1)
+        val all = chainAll
+        val loop = chainRepeat
+        val allowedMap = chainAllowed
+        val hops = if (hop) chainHops + 1 else 0
+        val msg = play(
+            next, b.shuffleModeEnabled, if (loop) Player.REPEAT_MODE_OFF else b.repeatMode, keepAuth = true,
+            allowed = allowedMap[ZemerPlan.container(next)],
+        )
+        if (msg == null) {
+            chain = rest
+            chainAll = all
+            chainRepeat = loop
+            chainHops = hops
+            chainAllowed = allowedMap
+            if (!chainPending()) chainAllowed = emptyMap()
+        }
+        return msg == null
     }
 
     fun toggle(): String? {
@@ -481,10 +566,15 @@ object ZemerRemote {
         try { browser?.pause() } catch (_: Exception) {}
     }
 
+    /** Next song; on the last song of an album during a Play all, the next album. */
     fun next(): String? {
         shabbosMessage()?.let { return it }
         val b = browser ?: return notConnected()
         navigated()
+        if (!b.hasNextMediaItem() && chainPending()) {
+            advanceChain(hop = false)
+            return null
+        }
         b.seekToNextMediaItem()
         return null
     }
@@ -508,8 +598,18 @@ object ZemerRemote {
         try { browser?.shuffleModeEnabled = on } catch (_: Exception) {}
     }
 
+    /** During a Play all of several albums, Repeat All loops the albums (CamDeck), and Zemer's own repeat stays off. */
     fun setRepeat(mode: Int) {
-        try { browser?.repeatMode = mode } catch (_: Exception) {}
+        try {
+            if (chainAll.size > 1 && chainPending() || chainRepeat) {
+                chainRepeat = mode == Player.REPEAT_MODE_ALL
+                browser?.repeatMode = if (mode == Player.REPEAT_MODE_ALL) Player.REPEAT_MODE_OFF else mode
+                publish()
+            } else {
+                browser?.repeatMode = mode
+            }
+        } catch (_: Exception) {
+        }
     }
 
     // ------------------------------------------------------------ the queue
@@ -589,8 +689,24 @@ object ZemerRemote {
     private fun scheduleTrim(allowed: Set<String>?) {
         main.removeCallbacks(trimStep)
         trimAllowed = allowed?.takeIf { it.isNotEmpty() }
+        keepAllowed = null
         trimTries = 0
         if (trimAllowed != null) main.postDelayed(trimStep, 600L)
+    }
+
+    /** Removes every song of the queue that isn't in [allowed], except the one playing. Returns how many were removed. */
+    private fun removeOutside(b: MediaBrowser, allowed: Set<String>): Int {
+        val n = b.mediaItemCount
+        val keep = b.currentMediaItemIndex
+        var removed = 0
+        for (i in n - 1 downTo 0) {
+            if (i == keep) continue
+            if (ZemerPlan.songId(b.getMediaItemAt(i).mediaId) !in allowed) {
+                b.removeMediaItem(i)
+                removed++
+            }
+        }
+        return removed
     }
 
     private fun trim() {
@@ -604,32 +720,52 @@ object ZemerRemote {
         val md = b.currentMediaItem?.mediaMetadata
         val resolved = ((md?.title ?: md?.displayTitle)?.toString().orEmpty()).isNotBlank()
         val n = b.mediaItemCount
-        // Until Zemer has answered, the queue is the one bare item that was sent. A single song needs no trimming.
+        // Until Zemer has answered, the queue is the one bare item that was sent. A single song needs no trimming yet, but songs
+        // Zemer adds later are still checked (see [retrim]).
         if (!resolved || n <= 1) {
-            if (trimTries < 24) main.postDelayed(trimStep, 500L) else trimAllowed = null
+            if (trimTries < 24) main.postDelayed(trimStep, 500L) else {
+                trimAllowed = null
+                keepAllowed = allowed
+            }
             return
         }
         trimAllowed = null
+        keepAllowed = allowed
         try {
-            val keep = b.currentMediaItemIndex
-            var removed = 0
-            for (i in n - 1 downTo 0) {
-                if (i == keep) continue
-                if (ZemerPlan.songId(b.getMediaItemAt(i).mediaId) !in allowed) {
-                    b.removeMediaItem(i)
-                    removed++
-                }
-            }
+            val removed = removeOutside(b, allowed)
             if (removed > 0) EventLog.log("Zemer", "Kept " + (n - removed) + " of " + n + " songs of the queue")
         } catch (e: Exception) {
             EventLog.log("Zemer", "Couldn't trim the queue: " + e.javaClass.simpleName)
         }
     }
 
+    /**
+     * The queue changed after the first trim (Zemer added songs, or loaded more of the container): remove what doesn't belong to the
+     * album that was picked. If the playing song itself isn't part of it, somebody started something else (in the Zemer app, for
+     * example), and that queue is left alone.
+     */
+    private fun retrim() {
+        val allowed = keepAllowed ?: return
+        if (probing || trimAllowed != null || !startedHere) return
+        val b = browser ?: return
+        try {
+            val current = b.currentMediaItem?.mediaId?.let { ZemerPlan.songId(it) }
+            if (current == null || current !in allowed) {
+                keepAllowed = null
+                return
+            }
+            if (b.mediaItemCount <= 1) return
+            val removed = removeOutside(b, allowed)
+            if (removed > 0) EventLog.log("Zemer", "Removed " + removed + " song(s) Zemer added from other albums")
+        } catch (e: Exception) {
+            EventLog.log("Zemer", "Couldn't check the queue: " + e.javaClass.simpleName)
+        }
+    }
+
     /** True when nothing is playing and nothing is queued that somebody might want back, so the queue can be borrowed to read albums. Main thread only. */
     private fun canProbeHere(): Boolean = try {
         val b = browser
-        if (b == null || !b.isConnected || probing || chain.isNotEmpty()) false
+        if (b == null || !b.isConnected || probing || chainPending()) false
         else if (isActive(b)) false
         else b.mediaItemCount == 0 || b.playbackState == Player.STATE_IDLE || b.playbackState == Player.STATE_ENDED
     } catch (_: IllegalStateException) {
@@ -644,12 +780,14 @@ object ZemerRemote {
 
     /**
      * Has Zemer build the queue for [mediaId] without playing it, and learns the albums of its songs. Only when [canProbe]; the queue is
-     * put away afterwards. If somebody starts something meanwhile, their playback is left alone. Returns true when albums were read.
+     * put away afterwards (also when the sync is cancelled part-way). If somebody starts something meanwhile, their playback is left
+     * alone. Returns true when albums were read.
      */
     suspend fun learnFrom(mediaId: String): Boolean = withContext(Dispatchers.Main.immediate) {
         val b = browser
         if (b == null || !canProbeHere()) return@withContext false
         probing = true
+        keepAllowed = null
         try {
             b.playWhenReady = false
             b.setMediaItem(MediaItem.Builder().setMediaId(mediaId).build())
