@@ -3,39 +3,48 @@ package app.camdeck.zemer
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.MediaMetadata
-import android.media.browse.MediaBrowser
-import android.media.session.MediaController
-import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaBrowser
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import app.camdeck.data.Prefs
 import app.camdeck.music.ShabbosGuard
 import app.camdeck.util.EventLog
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** One entry of Zemer's media library: a folder (artist, album, playlist) or a track. */
+/** One entry of Zemer's media library: a folder (artist, album, playlist) or a song. */
 data class ZemerItem(
     val id: String,
     val title: String,
-    /** For a track the artists ("A, B"); for a folder a short count. */
+    /** For a song the artists ("A, B"); for a folder a short count or the artists of an album. */
     val subtitle: String,
     val iconUri: String,
     val browsable: Boolean,
     val playable: Boolean,
+    val album: String = "",
 )
 
 data class ZemerState(
@@ -43,10 +52,16 @@ data class ZemerState(
     val message: String = "",
     val title: String = "",
     val artist: String = "",
+    val album: String = "",
     /** The picture Zemer reports for the playing song (an https address or one of Zemer's own resources). */
     val art: String = "",
+    /** Zemer's id of the playing song (the last part of its media id). */
+    val songId: String = "",
     val playing: Boolean = false,
-    /** Why something was paused or can't play right now. Cleared when playback starts again. */
+    val shuffle: Boolean = false,
+    /** [Player.REPEAT_MODE_OFF], [Player.REPEAT_MODE_ONE] or [Player.REPEAT_MODE_ALL]. */
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    /** Why something was skipped, paused or can't play right now. Goes away by itself a few seconds after music plays again. */
     val notice: String = "",
 )
 
@@ -64,18 +79,19 @@ object ZemerLock {
 /**
  * CamDeck as a remote control for the Zemer app installed on the same tablet.
  *
- * It uses Android's own media-browser interface (the one Android Auto uses): Zemer's player service offers its library (artists,
- * albums, playlists) and takes play commands. Nothing from Zemer's code is in CamDeck, and Zemer keeps doing all the playing,
- * its own sign-in and its own approved-artist list from its servers.
+ * Zemer's player service is a Media3 library service (it is what Android Auto talks to). CamDeck connects to it with Media3's own
+ * [MediaBrowser], which is a full remote player: browse the library, play any folder, shuffle, repeat, the queue, seeking, the
+ * position. So a Zemer song plays like any other album. Nothing from Zemer's code is in CamDeck, and Zemer keeps doing all the
+ * playing, its own sign-in and its own approved-artist list from its servers.
  *
  * What CamDeck adds is a gate in front of it:
  *  - tracks of approved artists play without the PIN; everything else needs the Zemer PIN;
- *  - the gate is enforced on what actually plays (the current track's artist), so an album with a guest artist, or Zemer carrying
- *    on into similar songs, is paused at that track and not just hidden from the list;
+ *  - the gate is enforced on what actually plays (the current track's artists): in an album with a guest artist who isn't approved,
+ *    that song is skipped, and Zemer carrying on into other songs is paused;
  *  - during Shabbos and Yom Tov (the same lock as CamDeck's own music player) it stops playing and refuses to start.
  * The gate covers playback started from CamDeck. Playback started inside the Zemer app is only guarded when "guard everything" is on.
  *
- * The platform MediaBrowser has no search, so CamDeck doesn't offer one: it lists artists, albums and playlists.
+ * Everything here runs on the main thread: Media3 controllers may only be used from the thread they were built on.
  */
 object ZemerRemote {
     const val PACKAGE = "com.jtech.zemer"
@@ -87,6 +103,9 @@ object ZemerRemote {
     const val ALBUMS = "album"
     const val PLAYLISTS = "playlist"
 
+    /** The result code of a library call that worked (Media3's RESULT_SUCCESS). */
+    private const val OK = 0
+
     enum class Link { OFF, NOT_INSTALLED, CONNECTING, CONNECTED, FAILED }
 
     private val _state = MutableStateFlow(ZemerState())
@@ -94,10 +113,15 @@ object ZemerRemote {
 
     private val main = Handler(Looper.getMainLooper())
     private var app: Context? = null
+    private var pending: ListenableFuture<MediaBrowser>? = null
     private var browser: MediaBrowser? = null
-    private var controller: MediaController? = null
     private var connectStartedAt = 0L
     private var polling = false
+    private var noticeAt = 0L
+    private var skips = 0
+
+    /** Containers still to play after the current one ends (Play all across several albums). */
+    private var chain: List<String> = emptyList()
 
     /** True while what plays was started by the PIN holder (or approved by them), until playback stops. */
     @Volatile private var authorized = false
@@ -128,7 +152,7 @@ object ZemerRemote {
             _state.update { it.copy(link = Link.NOT_INSTALLED, message = "The Zemer app isn't installed on this tablet.") }
             return
         }
-        if (browser?.isConnected == true && controller != null) return
+        if (browser?.isConnected == true) return
         if (_state.value.link == Link.CONNECTING && SystemClock.elapsedRealtime() - connectStartedAt < 20_000L) return
         start(c)
     }
@@ -153,26 +177,42 @@ object ZemerRemote {
         _state.update { it.copy(link = Link.CONNECTING, message = "Connecting to Zemer\u2026") }
         connectStartedAt = SystemClock.elapsedRealtime()
         try {
-            val b = MediaBrowser(c, ComponentName(PACKAGE, SERVICE), connection, null)
-            browser = b
-            b.connect()
+            val token = SessionToken(c, ComponentName(PACKAGE, SERVICE))
+            val future = MediaBrowser.Builder(c, token).setListener(listener).buildAsync()
+            pending = future
+            future.addListener({
+                if (pending !== future) return@addListener
+                try {
+                    val b = future.get()
+                    browser = b
+                    b.addListener(playerListener)
+                    _state.update { it.copy(link = Link.CONNECTED, message = "") }
+                    EventLog.log("Zemer", "Connected to the Zemer app")
+                    publish()
+                    startPolling()
+                } catch (e: Exception) {
+                    val why = (e.cause?.message ?: e.message ?: e.javaClass.simpleName)
+                    fail("Zemer didn't accept the connection (" + why + "). Open the Zemer app once, then press Retry.")
+                }
+            }, ContextCompat.getMainExecutor(c))
         } catch (e: Exception) {
             fail("Zemer couldn't be reached: " + (e.message ?: e.javaClass.simpleName))
         }
     }
 
     private fun release() {
-        try { controller?.unregisterCallback(controllerCallback) } catch (_: Exception) {}
-        controller = null
-        try { browser?.disconnect() } catch (_: Exception) {}
+        chain = emptyList()
+        browser?.let { b -> try { b.removeListener(playerListener) } catch (_: Exception) {} }
         browser = null
+        pending?.let { f -> try { MediaController.releaseFuture(f) } catch (_: Exception) {} }
+        pending = null
         authorized = false
         startedHere = false
     }
 
     fun disconnect() {
         release()
-        _state.value = ZemerState(Link.OFF, "Zemer is switched off in Settings.")
+        _state.value = ZemerState(link = Link.OFF, message = "Zemer is switched off in Settings.")
     }
 
     private fun fail(message: String) {
@@ -180,46 +220,25 @@ object ZemerRemote {
         _state.update { it.copy(link = Link.FAILED, message = message, playing = false) }
     }
 
-    private val connection = object : MediaBrowser.ConnectionCallback() {
-        override fun onConnected() {
-            val b = browser ?: return
-            val c = app ?: return
-            try {
-                val mc = MediaController(c, b.sessionToken)
-                mc.registerCallback(controllerCallback, main)
-                controller = mc
-                _state.update { it.copy(link = Link.CONNECTED, message = "") }
-                EventLog.log("Zemer", "Connected to the Zemer app")
-                publish()
-                startPolling()
-            } catch (e: Exception) {
-                fail("Zemer connected but its player couldn't be reached: " + (e.message ?: e.javaClass.simpleName))
+    private val listener = object : MediaBrowser.Listener {
+        override fun onDisconnected(controller: MediaController) {
+            main.post {
+                if (browser === controller) browser = null
+                fail("Zemer closed the connection. Open the Zemer app once, then press Retry.")
             }
-        }
-
-        override fun onConnectionSuspended() {
-            controller = null
-            fail("Zemer closed the connection. Open the Zemer app once, then press Retry.")
-        }
-
-        override fun onConnectionFailed() {
-            controller = null
-            fail("Zemer didn't accept the connection. Open the Zemer app once (so its player is running), then press Retry.")
         }
     }
 
-    private val controllerCallback = object : MediaController.Callback() {
-        override fun onPlaybackStateChanged(state: PlaybackState?) = publish()
-        override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
-        override fun onSessionDestroyed() {
-            controller = null
-            fail("Zemer's player stopped. Open the Zemer app once, then press Retry.")
+    private val playerListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
+            publish()
         }
     }
 
     private val poll = object : Runnable {
         override fun run() {
-            if (controller == null) {
+            if (browser == null) {
                 polling = false
                 return
             }
@@ -236,37 +255,45 @@ object ZemerRemote {
 
     // ------------------------------------------------------------ what is playing, and the gate
 
-    private fun isPlaying(s: Int?): Boolean =
-        s == PlaybackState.STATE_PLAYING || s == PlaybackState.STATE_BUFFERING || s == PlaybackState.STATE_CONNECTING
+    private fun isActive(b: MediaBrowser): Boolean {
+        val st = b.playbackState
+        return b.playWhenReady && (st == Player.STATE_READY || st == Player.STATE_BUFFERING)
+    }
 
     private fun publish() {
-        val c = controller
-        val md = c?.metadata
-        val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-        val artist = (md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty().trim()
-        val art = (md?.getString(MediaMetadata.METADATA_KEY_ART_URI) ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
-            ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)).orEmpty()
-        val playing = isPlaying(c?.playbackState?.state)
-        _state.update { it.copy(title = title, artist = artist, art = art, playing = playing, notice = if (playing && it.title != title) "" else it.notice) }
+        val b = browser
+        val item = b?.currentMediaItem
+        val md = item?.mediaMetadata
+        val title = (md?.title ?: md?.displayTitle)?.toString().orEmpty()
+        val artist = (md?.artist ?: md?.albumArtist)?.toString().orEmpty().trim()
+        val album = md?.albumTitle?.toString().orEmpty()
+        val art = md?.artworkUri?.toString().orEmpty()
+        val songId = item?.mediaId?.let { ZemerPlan.songId(it) }.orEmpty()
+        val playing = b != null && isActive(b)
+        val now = SystemClock.elapsedRealtime()
+        _state.update {
+            it.copy(
+                title = title, artist = artist, album = album, art = art, songId = songId, playing = playing,
+                shuffle = b?.shuffleModeEnabled ?: false, repeatMode = b?.repeatMode ?: Player.REPEAT_MODE_OFF,
+                notice = if (playing && it.notice.isNotEmpty() && now - noticeAt > 8_000L) "" else it.notice,
+            )
+        }
         enforce()
     }
 
     /** The length of the playing song in ms, or 0 when Zemer doesn't say. */
     fun durationMs(): Long = try {
-        controller?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+        val d = browser?.duration ?: C.TIME_UNSET
+        if (d == C.TIME_UNSET || d < 0L) 0L else d
     } catch (_: Exception) {
         0L
     }
 
-    /** Where the playing song is, in ms, moved on by the time since Zemer last said. */
-    fun positionMs(): Long {
-        val ps = controller?.playbackState ?: return 0L
-        var p = ps.position
-        if (ps.state == PlaybackState.STATE_PLAYING) {
-            val dt = SystemClock.elapsedRealtime() - ps.lastPositionUpdateTime
-            p += (dt * ps.playbackSpeed).toLong()
-        }
-        return p.coerceAtLeast(0L)
+    /** Where the playing song is, in ms. */
+    fun positionMs(): Long = try {
+        (browser?.currentPosition ?: 0L).coerceAtLeast(0L)
+    } catch (_: Exception) {
+        0L
     }
 
     fun whenText(t: LocalDateTime): String {
@@ -279,27 +306,34 @@ object ZemerRemote {
         }
     }
 
-    private fun note(text: String) = _state.update { it.copy(notice = text) }
+    private fun note(text: String) {
+        noticeAt = SystemClock.elapsedRealtime()
+        _state.update { it.copy(notice = text) }
+    }
 
     /** Shows [text] where Zemer's own notices show (the music player does this for messages from its controls). */
     fun setNotice(text: String) = note(text)
 
     /**
-     * Stops what must not play now: anything during Shabbos or Yom Tov, and (when the gate applies) a track whose artist isn't
-     * approved while the PIN isn't in. Runs on every change of track or state and every five seconds.
+     * Stops what must not play now: anything during Shabbos or Yom Tov, and (when the gate applies) a song whose artists aren't all
+     * approved while the PIN isn't in. A song CamDeck started is skipped (up to 25 in a row, so an album with one guest artist just
+     * plays on); anything else is paused. Runs on every change of song or state and every five seconds.
      */
     fun enforce() {
-        val c = controller ?: return
-        val st = c.playbackState?.state
-        if (st == null || st == PlaybackState.STATE_NONE || st == PlaybackState.STATE_STOPPED || st == PlaybackState.STATE_ERROR) {
-            authorized = false
-            startedHere = false
+        val b = browser ?: return
+        val st = b.playbackState
+        if (!isActive(b)) {
+            if (st == Player.STATE_IDLE || st == Player.STATE_ENDED) {
+                authorized = false
+                startedHere = false
+            }
             return
         }
-        if (!isPlaying(st)) return
         val lock = ShabbosGuard.blockedNow()
         if (lock != null) {
-            c.transportControls.stop()
+            chain = emptyList()
+            b.pause()
+            b.stop()
             note("Music is locked for Shabbos / Yom Tov until " + whenText(lock.end) + ".")
             EventLog.log("Zemer", "Stopped: Shabbos / Yom Tov lock")
             return
@@ -309,10 +343,20 @@ object ZemerRemote {
         val s = _state.value
         if (s.title.isBlank()) return
         val guard = cfg.guardAll || startedHere
-        if (!ZemerRules.mayPlay(s.artist, cfg.approvedNames, ZemerLock.isUnlocked(), authorized, guard)) {
-            c.transportControls.pause()
-            note("Paused: " + s.artist.ifBlank { "this artist" } + " isn't approved. Unlock with the Zemer PIN (Zemer tab) to play it, or press next.")
-            EventLog.log("Zemer", "Paused a track by an artist that isn't approved")
+        if (ZemerRules.mayPlay(s.artist, cfg.approvedNames, ZemerLock.isUnlocked(), authorized, guard)) {
+            skips = 0
+            return
+        }
+        val who = s.artist.ifBlank { "this artist" }
+        if (startedHere && skips < 25 && b.hasNextMediaItem()) {
+            skips++
+            note("Skipped " + s.title + ": " + who + " isn't approved.")
+            EventLog.log("Zemer", "Skipped a song by an artist that isn't approved")
+            b.seekToNextMediaItem()
+        } else {
+            b.pause()
+            note("Paused: " + who + " isn't approved. Unlock with the Zemer PIN (Zemer tab) to play it, or press next.")
+            EventLog.log("Zemer", "Paused a song by an artist that isn't approved")
         }
     }
 
@@ -321,107 +365,211 @@ object ZemerRemote {
     private fun shabbosMessage(): String? =
         ShabbosGuard.blockedNow()?.let { "Music is locked for Shabbos / Yom Tov until " + whenText(it.end) + "." }
 
-    /** Starts the track or folder [mediaId]. Zemer queues what belongs with it (the artist's songs, the album, the playlist). */
-    fun play(mediaId: String): String? {
+    private fun notConnected(): String {
+        app?.let { ensureConnected(it) }
+        return "Not connected to Zemer yet. Connecting now: try again in a moment."
+    }
+
+    /**
+     * Starts the song or folder [mediaId]. Zemer queues what belongs with it (the album, the artist's songs, the playlist) and starts
+     * at that song. [shuffle] and [repeat] are set first so they apply to this queue.
+     */
+    fun play(mediaId: String, shuffle: Boolean = false, repeat: Int = Player.REPEAT_MODE_OFF): String? {
         shabbosMessage()?.let { return it }
-        val c = controller ?: return "Not connected to Zemer yet."
+        val b = browser ?: return notConnected()
         authorized = ZemerLock.isUnlocked()
         startedHere = true
+        skips = 0
+        chain = emptyList()
         _state.update { it.copy(notice = "") }
-        c.transportControls.playFromMediaId(mediaId, null)
+        b.shuffleModeEnabled = shuffle
+        b.repeatMode = repeat
+        b.setMediaItem(MediaItem.Builder().setMediaId(mediaId).build())
+        b.prepare()
+        b.play()
         return null
     }
 
+    /** Plays [ids] one after the other: Zemer plays the first, and the next starts when it ends (Play all across albums). */
+    fun playChain(ids: List<String>, shuffle: Boolean, repeat: Int): String? {
+        if (ids.isEmpty()) return "There is nothing to play."
+        val msg = play(ids.first(), shuffle, repeat)
+        if (msg == null) chain = ids.drop(1)
+        return msg
+    }
+
+    private fun nextInChain() {
+        val next = chain.firstOrNull() ?: return
+        if (!startedHere) {
+            chain = emptyList()
+            return
+        }
+        val b = browser ?: return
+        val rest = chain.drop(1)
+        val msg = play(next, b.shuffleModeEnabled, b.repeatMode)
+        chain = if (msg == null) rest else emptyList()
+    }
+
     fun toggle(): String? {
-        val c = controller ?: return "Not connected to Zemer yet."
-        if (isPlaying(c.playbackState?.state)) {
-            c.transportControls.pause()
+        val b = browser ?: return notConnected()
+        if (isActive(b)) {
+            b.pause()
             return null
         }
         shabbosMessage()?.let { return it }
         val s = _state.value
         val cfg = ZemerPrefs.current()
         if (s.title.isNotBlank() && !ZemerRules.mayPlay(s.artist, cfg.approvedNames, ZemerLock.isUnlocked(), authorized, true)) {
-            return "The current track is by an artist that isn't approved. Unlock with the Zemer PIN, or pick something else."
+            return "The current song is by an artist that isn't approved. Unlock with the Zemer PIN, or pick something else."
         }
         startedHere = true
         _state.update { it.copy(notice = "") }
-        c.transportControls.play()
+        if (b.playbackState == Player.STATE_ENDED) b.seekToDefaultPosition(0)
+        if (b.playbackState == Player.STATE_IDLE) b.prepare()
+        b.play()
         return null
     }
 
     /** Pauses without any checks (used when CamDeck's own player takes over). */
     fun pause() {
-        try { controller?.transportControls?.pause() } catch (_: Exception) {}
+        try { browser?.pause() } catch (_: Exception) {}
     }
 
     fun next(): String? {
         shabbosMessage()?.let { return it }
-        val c = controller ?: return "Not connected to Zemer yet."
+        val b = browser ?: return notConnected()
         startedHere = true
-        c.transportControls.skipToNext()
+        skips = 0
+        b.seekToNextMediaItem()
         return null
     }
 
     fun previous(): String? {
         shabbosMessage()?.let { return it }
-        val c = controller ?: return "Not connected to Zemer yet."
+        val b = browser ?: return notConnected()
         startedHere = true
-        c.transportControls.skipToPrevious()
+        skips = 0
+        b.seekToPrevious()
         return null
     }
 
     fun seekTo(ms: Long): String? {
         shabbosMessage()?.let { return it }
-        val c = controller ?: return "Not connected to Zemer yet."
-        c.transportControls.seekTo(ms.coerceAtLeast(0L))
+        val b = browser ?: return notConnected()
+        b.seekTo(ms.coerceAtLeast(0L))
+        return null
+    }
+
+    fun setShuffle(on: Boolean) {
+        try { browser?.shuffleModeEnabled = on } catch (_: Exception) {}
+    }
+
+    fun setRepeat(mode: Int) {
+        try { browser?.repeatMode = mode } catch (_: Exception) {}
+    }
+
+    // ------------------------------------------------------------ the queue
+
+    private fun itemOf(i: MediaItem): ZemerItem {
+        val m = i.mediaMetadata
+        return ZemerItem(
+            id = i.mediaId,
+            title = (m.title ?: m.displayTitle)?.toString().orEmpty(),
+            subtitle = (m.artist ?: m.subtitle)?.toString().orEmpty(),
+            iconUri = m.artworkUri?.toString().orEmpty(),
+            browsable = m.isBrowsable == true,
+            playable = m.isPlayable == true,
+            album = m.albumTitle?.toString().orEmpty(),
+        )
+    }
+
+    /** How many songs are in the queue Zemer is playing. */
+    fun queueSize(): Int = try { browser?.mediaItemCount ?: 0 } catch (_: Exception) { 0 }
+
+    /** What plays after the current song, in play order (shuffle included), each with its place in the queue. */
+    fun queueAhead(max: Int): List<Pair<Int, ZemerItem>> {
+        val b = browser ?: return emptyList()
+        return try {
+            val tl = b.currentTimeline
+            if (tl.isEmpty) return emptyList()
+            val out = ArrayList<Pair<Int, ZemerItem>>()
+            val seen = HashSet<Int>()
+            var i = b.currentMediaItemIndex
+            while (out.size < max) {
+                i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, b.shuffleModeEnabled)
+                if (i == C.INDEX_UNSET || !seen.add(i)) break
+                out += i to itemOf(b.getMediaItemAt(i))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Plays the song at [index] of the queue (from the Up next list). */
+    fun jumpTo(index: Int): String? {
+        shabbosMessage()?.let { return it }
+        val b = browser ?: return notConnected()
+        if (index < 0 || index >= b.mediaItemCount) return null
+        startedHere = true
+        skips = 0
+        b.seekToDefaultPosition(index)
+        b.play()
         return null
     }
 
     // ------------------------------------------------------------ browsing
 
-    private fun toItem(m: MediaBrowser.MediaItem): ZemerItem {
-        val d = m.description
-        return ZemerItem(d.mediaId.orEmpty(), d.title?.toString().orEmpty(), d.subtitle?.toString().orEmpty(), d.iconUri?.toString().orEmpty(), m.isBrowsable, m.isPlayable)
+    private suspend fun <T> awaitFuture(f: ListenableFuture<T>): T = suspendCancellableCoroutine { cont ->
+        f.addListener({
+            try {
+                cont.resume(f.get())
+            } catch (e: ExecutionException) {
+                cont.resumeWithException(e.cause ?: e)
+            } catch (e: Exception) {
+                cont.resumeWithException(e)
+            }
+        }, Executor { it.run() })
+        cont.invokeOnCancellation { f.cancel(false) }
     }
 
     /** What is inside the folder [parentId] (use [ROOT], [ARTISTS], [ALBUMS], [PLAYLISTS] or an id from an earlier answer). */
-    suspend fun children(parentId: String): Result<List<ZemerItem>> {
+    suspend fun children(parentId: String): Result<List<ZemerItem>> = withContext(Dispatchers.Main.immediate) {
         val b = browser
-        if (b == null || !b.isConnected) return Result.failure(IOException("Not connected to Zemer."))
-        var cb: MediaBrowser.SubscriptionCallback? = null
-        return try {
-            Result.success(
-                withTimeout(25_000L) {
-                    suspendCancellableCoroutine<List<ZemerItem>> { cont ->
-                        val callback = object : MediaBrowser.SubscriptionCallback() {
-                            override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
-                                if (cont.isActive) cont.resume(children.map { toItem(it) })
-                            }
-
-                            override fun onError(parentId: String) {
-                                if (cont.isActive) cont.resumeWithException(IOException("Zemer couldn't list this."))
-                            }
-                        }
-                        cb = callback
-                        main.post {
-                            try {
-                                b.subscribe(parentId, callback)
-                            } catch (e: Exception) {
-                                if (cont.isActive) cont.resumeWithException(e)
-                            }
-                        }
-                    }
-                }
-            )
+        if (b == null || !b.isConnected) {
+            Result.failure<List<ZemerItem>>(IOException("Not connected to Zemer."))
+        } else try {
+            // Zemer answers with everything at once whatever the page size, so ask for one page that can hold it all.
+            val r = withTimeout(30_000L) { awaitFuture(b.getChildren(parentId, 0, Int.MAX_VALUE, null)) }
+            if (r.resultCode == OK) Result.success(r.value?.map { itemOf(it) } ?: emptyList())
+            else Result.failure<List<ZemerItem>>(IOException("Zemer couldn't list this (code " + r.resultCode + ")."))
         } catch (e: TimeoutCancellationException) {
-            Result.failure(IOException("Zemer took too long to answer. Open the Zemer app once so it can sync, then try again."))
+            Result.failure<List<ZemerItem>>(IOException("Zemer took too long to answer. Open the Zemer app once so it can sync, then try again."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            cb?.let { callback -> main.post { try { b.unsubscribe(parentId, callback) } catch (_: Exception) {} } }
+            Result.failure<List<ZemerItem>>(e)
+        }
+    }
+
+    /** Zemer's own search (its library and its filtered online results). */
+    suspend fun search(query: String): Result<List<ZemerItem>> = withContext(Dispatchers.Main.immediate) {
+        val b = browser
+        if (b == null || !b.isConnected) {
+            Result.failure<List<ZemerItem>>(IOException("Not connected to Zemer."))
+        } else try {
+            val r = withTimeout(60_000L) {
+                awaitFuture(b.search(query, null))
+                awaitFuture(b.getSearchResult(query, 0, Int.MAX_VALUE, null))
+            }
+            if (r.resultCode == OK) Result.success(r.value?.map { itemOf(it) } ?: emptyList())
+            else Result.failure<List<ZemerItem>>(IOException("Zemer couldn't search (code " + r.resultCode + ")."))
+        } catch (e: TimeoutCancellationException) {
+            Result.failure<List<ZemerItem>>(IOException("Zemer took too long to answer."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure<List<ZemerItem>>(e)
         }
     }
 }

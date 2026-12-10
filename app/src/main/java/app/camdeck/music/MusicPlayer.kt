@@ -33,7 +33,9 @@ import app.camdeck.util.EventLog
 import app.camdeck.util.NetBudget
 import app.camdeck.zemer.ZemerArt
 import app.camdeck.zemer.ZemerIds
+import app.camdeck.zemer.ZemerItem
 import app.camdeck.zemer.ZemerLibrary
+import app.camdeck.zemer.ZemerPlan
 import app.camdeck.zemer.ZemerRemote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -43,8 +45,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
@@ -79,11 +83,13 @@ import java.util.concurrent.Executors
  *  - sleep timer: stops after 15-90 minutes (fading out over the last 10 seconds) or at the end
  *    of the track.
  *
- * Zemer ([ZemerLibrary], [ZemerRemote]): the approved artists' songs are ordinary [Track]s of the library (with [Track.zemer] set).
- * Starting one hands the playing to the Zemer app (its sound, its queue), and from then on [state] and [position] follow what
- * Zemer reports, so the tile, the strip, the big player and its buttons look and work the same. While Zemer is the source,
- * shuffle, repeat, "up next" and the end-of-track sleep timer aren't available (they belong to the app's own player), and the
- * queue isn't saved for a restart. Starting a track from the other source pauses the one that was playing.
+ * Zemer ([ZemerLibrary], [ZemerRemote], [ZemerPlan]): the approved artists' songs are ordinary [Track]s of the library, grouped into
+ * real albums (with [Track.trackNo]). Starting one hands the playing to the Zemer app (its sound, its queue) through a Media3
+ * remote, and from then on [state], [position], the queue (Up next), shuffle and repeat follow what Zemer reports, so the tile,
+ * the strip, the big player and its buttons look and work the same as for any other album. A tapped song starts its own album
+ * at that song; Play all / Shuffle / an artist start every album in turn (Zemer plays one album at a time, so the next one is
+ * started when the last ends). While Zemer is the source the end-of-track sleep timer isn't available, and the queue isn't saved
+ * for a restart. Starting a track from the other source pauses the one that was playing.
  *
  * Keeping it light (it runs next to the live cameras for hours):
  *  - [state] only changes when something the screen shows changes (track, play/pause, lock,
@@ -112,10 +118,12 @@ object MusicPlayer {
         val remote: String = "",
         /** Folder for the browser, "/"-separated, e.g. "This tablet/Music/Nigunim". */
         val folder: String = "",
-        /** Zemer's id for this song ("artist/<artist>/<song>"), or empty. A Zemer song is played by the Zemer app, not by this player. */
+        /** Zemer's id for this song ("album/<album>/<song>"), or empty. A Zemer song is played by the Zemer app, not by this player. */
         val zemer: String = "",
         /** Cover picture address of a Zemer song. */
         val artUrl: String = "",
+        /** The song's place on its album (Zemer songs; 0 = unknown), so an album lists and plays in its own order. */
+        val trackNo: Int = 0,
     ) {
         val isNetwork: Boolean get() = remote.isNotEmpty()
         val isZemer: Boolean get() = zemer.isNotEmpty()
@@ -182,6 +190,10 @@ object MusicPlayer {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + errors)
     private var loopStarted = false
+
+    /** What the user chose for shuffle and repeat. It applies to whichever player starts next, and is changed on whichever plays now. */
+    private var shufflePref = false
+    private var repeatPref = Player.REPEAT_MODE_OFF
 
     /** Writes the saved queue and position in order, off the main thread. */
     private val saver: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "music-save").apply { isDaemon = true } }
@@ -582,13 +594,16 @@ object MusicPlayer {
         }
     }
 
-    fun playQueue(tracks: List<Track>, start: Int): Boolean {
+    /**
+     * Plays [tracks] starting at [start]. [whole] is true for Play all, Shuffle, an album or an artist (the whole list, from its
+     * beginning) and false for a song picked in a list (that song, then on through the list). Songs of the Zemer app are played by
+     * Zemer, the rest by the app's own player; the first song decides which one plays and the other kind is left out.
+     */
+    fun playQueue(tracks: List<Track>, start: Int, whole: Boolean = false): Boolean {
         if (tracks.isEmpty()) return false
         if (refuseIfLocked()) return false
         val first = tracks[start.coerceIn(0, tracks.size - 1)]
-        // A Zemer song is played by Zemer, with its own queue (the artist's songs).
-        if (first.isZemer) return playZemerMedia(first.zemer) == null
-        // Anything else: the app's own player, with the Zemer songs left out of its queue.
+        if (first.isZemer) return playZemerTracks(tracks.filter { it.isZemer }, first, whole)
         val local = tracks.filter { !it.isZemer }
         val startIn = local.indexOf(first).coerceAtLeast(0)
         return try {
@@ -598,6 +613,8 @@ object MusicPlayer {
             p.setWakeMode(if (local.any { it.isNetwork }) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
             queue = local
             errorRun = 0
+            p.shuffleModeEnabled = shufflePref
+            p.repeatMode = repeatPref
             p.setMediaItems(local.map(::itemOf), startIn.coerceIn(0, local.size - 1), 0L)
             p.prepare()
             if (sleepAt == 0L) p.volume = 1f
@@ -614,21 +631,61 @@ object MusicPlayer {
         }
     }
 
+    /** Songs of the Zemer app, as a list of library tracks: a tapped song starts its own album, Play all starts every album in turn. */
+    private fun playZemerTracks(list: List<Track>, first: Track, whole: Boolean): Boolean {
+        val items = list.map { ZemerPlan.Item(it.zemer, it.folder, it.trackNo) }
+        val tapped = ZemerPlan.Item(first.zemer, first.folder, first.trackNo)
+        val ids = ZemerPlan.starts(items, tapped, whole, shufflePref)
+        val shuffle = shufflePref
+        val repeat = repeatPref
+        return startZemer { ZemerRemote.playChain(ids, shuffle, repeat) }
+    }
+
     /**
-     * Starts a Zemer song, album or playlist by its Zemer id, from the library or from the PIN-protected Zemer tab. Returns a message
-     * when it couldn't (Shabbos, not connected), else null. Whatever the app's own player was playing is paused.
+     * Starts something on Zemer. When Zemer isn't connected yet (just after the tablet started, or Zemer was closed), it is connected
+     * first and the start is carried out as soon as it answers, so the first tap isn't lost.
      */
-    fun playZemerMedia(mediaId: String): String? {
-        refuseIfLocked()
-        val msg = ZemerRemote.play(mediaId)
+    private fun startZemer(start: () -> String?): Boolean {
+        if (ZemerRemote.state.value.link == ZemerRemote.Link.CONNECTED) return afterZemerStart(start())
+        appContext?.let { ZemerRemote.ensureConnected(it) }
+        note("Connecting to Zemer\u2026")
+        scope.launch {
+            val s = withTimeoutOrNull(20_000L) {
+                ZemerRemote.state.first {
+                    it.link == ZemerRemote.Link.CONNECTED || it.link == ZemerRemote.Link.FAILED ||
+                        it.link == ZemerRemote.Link.NOT_INSTALLED || it.link == ZemerRemote.Link.OFF
+                }
+            }
+            if (s != null && s.link == ZemerRemote.Link.CONNECTED) afterZemerStart(start())
+            else note(s?.message?.ifBlank { null } ?: "Zemer didn't connect. Open the Zemer app once, then try again.")
+        }
+        return true
+    }
+
+    /** After Zemer was told to play: whatever the app's own player was playing is paused, and Zemer becomes the source. */
+    private fun afterZemerStart(msg: String?): Boolean {
         if (msg != null) {
             if (source == Source.ZEMER) ZemerRemote.setNotice(msg) else note(msg)
-            return msg
+            return false
         }
         player?.let { if (it.playWhenReady || it.isPlaying) it.pause() }
         source = Source.ZEMER
+        note("")
         publishZemer()
-        return null
+        return true
+    }
+
+    /**
+     * Starts a Zemer song, album or playlist by its Zemer id, from the PIN-protected Zemer tab. Returns a message when it couldn't
+     * (Shabbos, not connected), else null.
+     */
+    fun playZemerMedia(mediaId: String): String? {
+        refuseIfLocked()
+        var result: String? = null
+        val shuffle = shufflePref
+        val repeat = repeatPref
+        startZemer { ZemerRemote.play(mediaId, shuffle, repeat).also { result = it } }
+        return result
     }
 
     private fun zemerAct(msg: String?) {
@@ -688,7 +745,10 @@ object MusicPlayer {
 
     /** Plays the track at [index] in the queue (from the Up next list). */
     fun jumpTo(index: Int) = safely("jump") {
-        if (source == Source.ZEMER) return@safely
+        if (source == Source.ZEMER) {
+            zemerAct(ZemerRemote.jumpTo(index))
+            return@safely
+        }
         if (refuseIfLocked()) return@safely
         val p = player ?: return@safely
         if (index !in queue.indices) return@safely
@@ -699,9 +759,16 @@ object MusicPlayer {
         publish()
     }
 
-    /** What plays after the current track, in play order (shuffle included), with each one's queue index. Empty while Zemer plays. */
+    /** A song of Zemer's own queue as a track: the library's own track when it is one of the approved songs. */
+    private fun zemerTrack(z: ZemerItem): Track =
+        ZemerLibrary.byId(ZemerPlan.songId(z.id)) ?: Track(
+            id = ZemerIds.hash("queue|" + ZemerPlan.songId(z.id)), title = z.title.ifBlank { "Untitled" }, artist = z.subtitle,
+            album = z.album, albumId = 0L, durationMs = 0L, zemer = z.id.ifBlank { "queue" }, artUrl = z.iconUri,
+        )
+
+    /** What plays after the current track, in play order (shuffle included), with each one's queue index. */
     fun upNext(max: Int = 200): List<Pair<Int, Track>> {
-        if (source == Source.ZEMER) return emptyList()
+        if (source == Source.ZEMER) return ZemerRemote.queueAhead(max).map { (i, z) -> i to zemerTrack(z) }
         val p = player ?: return emptyList()
         val tl = p.currentTimeline
         if (tl.isEmpty) return emptyList()
@@ -717,8 +784,10 @@ object MusicPlayer {
     }
 
     fun setShuffle(on: Boolean) = safely("shuffle") {
+        shufflePref = on
         if (source == Source.ZEMER) {
-            if (on) ZemerRemote.setNotice("Shuffle and repeat aren't available for Zemer songs.")
+            ZemerRemote.setShuffle(on)
+            publishZemer()
             return@safely
         }
         if (appContext == null) return@safely
@@ -732,7 +801,14 @@ object MusicPlayer {
 
     fun cycleRepeat() = safely("repeat") {
         if (source == Source.ZEMER) {
-            ZemerRemote.setNotice("Shuffle and repeat aren't available for Zemer songs.")
+            val next = when (ZemerRemote.state.value.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
+            repeatPref = next
+            ZemerRemote.setRepeat(next)
+            publishZemer()
             return@safely
         }
         if (appContext == null) return@safely
@@ -742,6 +818,7 @@ object MusicPlayer {
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
+        repeatPref = p.repeatMode
         publish()
         saveResume()
     }
@@ -889,6 +966,8 @@ object MusicPlayer {
         p.setMediaItems(list.map(::itemOf), idx, pos)
         p.shuffleModeEnabled = sh
         p.repeatMode = rp.coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
+        shufflePref = p.shuffleModeEnabled
+        repeatPref = p.repeatMode
         publish()
         EventLog.log("Music", "Restored the last queue (${list.size} tracks), paused at \u201C${list[idx].title}\u201D")
     }
@@ -960,12 +1039,12 @@ object MusicPlayer {
         )
     }
 
-    /** The same state, from what the Zemer app reports: the song (the library's own track when it is one of them), play/pause, length. */
+    /** The same state, from what the Zemer app reports: the song (the library's own track when it is one of them), play/pause, length, shuffle, repeat. */
     private fun publishZemer() {
         val z = ZemerRemote.state.value
-        val cur: Track? = if (z.title.isBlank()) null else ZemerLibrary.match(z.title, z.artist) ?: Track(
-            id = ZemerIds.hash("now|" + z.title + "|" + z.artist), title = z.title, artist = z.artist, album = "", albumId = 0L,
-            durationMs = 0L, zemer = "now", artUrl = z.art,
+        val cur: Track? = if (z.title.isBlank()) null else ZemerLibrary.match(z.songId, z.title, z.artist) ?: Track(
+            id = ZemerIds.hash("now|" + z.songId + "|" + z.title), title = z.title, artist = z.artist, album = z.album, albumId = 0L,
+            durationMs = 0L, zemer = z.songId.ifBlank { "now" }, artUrl = z.art,
         )
         val dur = ZemerRemote.durationMs()
         val pos = ZemerRemote.positionMs().coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)
@@ -975,12 +1054,16 @@ object MusicPlayer {
             playing = z.playing,
             positionMs = pos,
             durationMs = dur,
-            shuffle = false,
-            repeat = Repeat.OFF,
+            shuffle = z.shuffle,
+            repeat = when (z.repeatMode) {
+                Player.REPEAT_MODE_ALL -> Repeat.ALL
+                Player.REPEAT_MODE_ONE -> Repeat.ONE
+                else -> Repeat.OFF
+            },
             message = z.notice,
             lockUntil = blockedNow()?.end,
             sleepText = sleepText(),
-            queueSize = 0,
+            queueSize = ZemerRemote.queueSize(),
         )
     }
 

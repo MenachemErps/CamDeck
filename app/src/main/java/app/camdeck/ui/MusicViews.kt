@@ -475,7 +475,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 onClick = {
                     if (cur == null) {
                         val lib = MusicPlayer.library.value
-                        if (lib.isNotEmpty()) MusicPlayer.playQueue(lib, 0)
+                        if (lib.isNotEmpty()) MusicPlayer.playQueue(lib, 0, whole = true)
                     } else MusicPlayer.toggle()
                 },
                 enabled = !locked,
@@ -487,11 +487,10 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 MpIcon(MpGlyph.NEXT, LocalContentColor.current, Modifier.size(32.dp))
             }
         }
-        // Shuffle and repeat belong to the app's own player; they are off while a Zemer song is the current one.
-        val ownPlayer = cur?.isZemer != true
+        // Shuffle and repeat work for every source: for a Zemer song they are set on Zemer's own queue.
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = st.shuffle, onClick = { MusicPlayer.setShuffle(!st.shuffle) }, label = { Text("Shuffle") }, enabled = !locked && ownPlayer)
-            FilterChip(selected = st.repeat != MusicPlayer.Repeat.OFF, onClick = { MusicPlayer.cycleRepeat() }, label = { Text(st.repeat.label) }, enabled = !locked && ownPlayer)
+            FilterChip(selected = st.shuffle, onClick = { MusicPlayer.setShuffle(!st.shuffle) }, label = { Text("Shuffle") }, enabled = !locked)
+            FilterChip(selected = st.repeat != MusicPlayer.Repeat.OFF, onClick = { MusicPlayer.cycleRepeat() }, label = { Text(st.repeat.label) }, enabled = !locked)
             FilterChip(
                 selected = st.sleepText.isNotBlank(), onClick = { MusicPlayer.cycleSleep() },
                 label = { Text(if (st.sleepText.isBlank()) "\uD83C\uDF19 Sleep timer" else "\uD83C\uDF19 " + st.sleepText) },
@@ -570,7 +569,8 @@ private enum class LibMode(val label: String) { FOLDERS("Folders"), ARTISTS("Art
  * Music saved on the tablet, on the network shares set up in the Settings tab, and the songs of the artists approved in Zemer.
  * Opens in the folder browser: "This tablet", "Zemer" and each network share at the top, then their
  * folders, the way they're organised on disk. Artists, Songs and Albums are flat lists. Typing in Search
- * always shows matching songs from everywhere.
+ * always shows matching songs from everywhere. A tapped song plays on through its list; Play all, Shuffle, an album and an
+ * artist play the whole list from its beginning.
  */
 @Composable
 private fun MpLibrary(modifier: Modifier) {
@@ -606,7 +606,9 @@ private fun MpLibrary(modifier: Modifier) {
     val view = remember(lib, path) { folderView(lib, path) }
     LaunchedEffect(view, path) { if (path.isNotEmpty() && view.folders.isEmpty() && view.tracks.isEmpty() && lib.isNotEmpty()) path = "" }
     val albums = remember(filtered) {
-        filtered.groupBy { it.albumId }.values.map { g -> g.sortedBy { it.title.lowercase() } }.sortedBy { it.first().album.lowercase() }
+        filtered.groupBy { it.albumId }.values
+            .map { g -> g.sortedWith(compareBy<MusicPlayer.Track> { trackOrder(it) }.thenBy { it.title.lowercase() }) }
+            .sortedBy { it.first().album.lowercase() }
     }
     val artists = remember(filtered) {
         filtered.groupBy { it.artist.trim().ifBlank { "Unknown artist" } }.values
@@ -642,11 +644,11 @@ private fun MpLibrary(modifier: Modifier) {
         Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             val folderMode = mode == LibMode.FOLDERS && !searching
             Button(
-                onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(playable, 0) },
+                onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(playable, 0, whole = true) },
                 enabled = !locked && playable.isNotEmpty()
             ) { Text(if (folderMode && path.isNotEmpty()) "Play folder" else "Play all") }
             OutlinedButton(
-                onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(playable, playable.indices.random()) },
+                onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(playable, playable.indices.random(), whole = true) },
                 enabled = !locked && playable.isNotEmpty()
             ) { Text("Shuffle") }
             TextButton(onClick = { reload++ }, enabled = !loading) { Text(if (loading) "Loading\u2026" else "Refresh") }
@@ -674,12 +676,12 @@ private fun MpLibrary(modifier: Modifier) {
                 }
                 mode == LibMode.ARTISTS -> {
                     itemsIndexed(artists, key = { i, g -> "r${g.first().artist}_$i" }) { _, g ->
-                        MpArtistRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0) }
+                        MpArtistRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
                     }
                 }
                 mode == LibMode.ALBUMS -> {
                     itemsIndexed(albums, key = { i, g -> "a${g.first().albumId}_$i" }) { _, g ->
-                        MpAlbumRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0) }
+                        MpAlbumRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
                     }
                 }
                 else -> {
@@ -938,7 +940,7 @@ fun MusicSettings() {
 
 // ------------------------------------------------------------------ up next, now-playing touches
 
-/** The Up next tab: the track playing, then what follows in play order (shuffle included). Tap one to jump to it. */
+/** The Up next tab: the track playing, then what follows in play order (shuffle included). Tap one to jump to it. Zemer songs too: it is Zemer's own queue. */
 @Composable
 private fun MpQueue(modifier: Modifier) {
     val st by MusicPlayer.state.collectAsState()
@@ -953,13 +955,6 @@ private fun MpQueue(modifier: Modifier) {
         }
         Text("Now playing", color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
         MpTrackRow(cur, true, enabled = true, playing = st.playing) {}
-        if (cur.isZemer) {
-            Text(
-                "This song is playing from Zemer. Zemer decides what comes next, so there is no list here.",
-                color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp)
-            )
-            return@Column
-        }
         Text(
             when {
                 next.isNotEmpty() -> "Up next \u00B7 ${next.size}${if (next.size >= 200) "+" else ""} " + if (next.size == 1) "track" else "tracks"
