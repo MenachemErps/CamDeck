@@ -34,7 +34,10 @@ import app.camdeck.rip.RipPrefs
 import app.camdeck.rip.RipRunner
 import kotlinx.coroutines.launch
 
-/** Settings \u2192 Music \u2192 Rip CDs: where ripped music is saved, how discs are read, and the button that opens the Rip CDs screen. */
+/**
+ * Settings \u2192 Rip CDs: where ripped music is saved (a login that is allowed to write) and how discs are read. The ripping itself is in the
+ * music player, on its Rip CDs tab.
+ */
 @Composable
 fun RipSettings() {
     val context = LocalContext.current
@@ -42,7 +45,6 @@ fun RipSettings() {
     remember { RipPrefs.load(); RipRunner.resume(context); true }
     val dest by RipPrefs.dest.collectAsState()
     val cfg by RipPrefs.config.collectAsState()
-    val jobs by RipRunner.jobs.collectAsState()
     var host by remember(dest) { mutableStateOf(dest.host) }
     var share by remember(dest) { mutableStateOf(dest.share) }
     var folder by remember(dest) { mutableStateOf(dest.folder) }
@@ -52,32 +54,16 @@ fun RipSettings() {
     var pw by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var open by remember { mutableStateOf(false) }
     val hasPw = remember(dest, result) { RipPrefs.hasPassword() }
     val cs = MaterialTheme.colorScheme
     fun draft() = RipDest(host.trim(), share.trim(), folder.trim(), user.trim(), domain.trim(), encrypt)
     fun touched() { result = ""; AppState.touch() }
 
-    SectionHeader("Rip CDs", "Rip audio CDs from a USB CD drive to your network storage, in the background, with the names and the cover filled in.")
-    SettingsCard {
-        val working = jobs.count { it.stage.active }
-        val waiting = jobs.count { it.needsAttention }
-        Text(
-            when {
-                working > 0 -> "$working disc(s) in progress"
-                waiting > 0 -> "$waiting disc(s) waiting for you to check the names"
-                else -> "Nothing in progress"
-            },
-            color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)
-        )
-        Button(onClick = { open = true }, modifier = Modifier.padding(vertical = 8.dp)) { Text("Rip a CD") }
-        Hint(
-            "Take a photo of the case, put the disc in the drive and press Start. CamDeck rips it, finds the album (MusicBrainz first, " +
-                "then your photo and the AI key from Settings \u2192 AI & API keys), and saves FLAC files to the network, even while the " +
-                "camera display is showing or the screen is off."
-        )
-    }
-    SectionHeader("Where ripped music is saved", "A separate login from the network music above, because this one has to be allowed to write.")
+    SectionHeader(
+        "Rip CDs",
+        "Ripping itself is in the music player, on its Rip CDs tab. These are the settings it uses: where the ripped music is saved, and how discs are read."
+    )
+    SectionHeader("Where ripped music is saved", "A separate login from the network music, because this one has to be allowed to write.")
     SettingsCard {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
             OutlinedTextField(
@@ -141,9 +127,10 @@ fun RipSettings() {
             RipPrefs.saveConfig(cfg.copy(useC2 = v))
         }
         SwitchRow("Open the tray when the disc is read", "So the next disc can go straight in.", cfg.ejectWhenDone) { v -> RipPrefs.saveConfig(cfg.copy(ejectWhenDone = v)) }
-        SwitchRow("Use my photo as the cover if there is no official one", null, cfg.photoAsCover) { v -> RipPrefs.saveConfig(cfg.copy(photoAsCover = v)) }
+        SwitchRow("Use my photo as the cover if there is no official one", null, cfg.photoAsCover) { v ->
+            RipPrefs.saveConfig(cfg.copy(photoAsCover = v))
+        }
         SliderRow("File size", cfg.flacLevel, 0..8, 1, { if (it <= 2) "Fast ($it)" else if (it >= 6) "Smallest ($it)" else "Balanced ($it)" }) { v -> RipPrefs.saveConfig(cfg.copy(flacLevel = v)) }
         Hint("Higher makes slightly smaller files but takes the tablet longer. The sound is identical at every level (FLAC is lossless).")
     }
-    if (open) RipDialog { open = false }
 }
