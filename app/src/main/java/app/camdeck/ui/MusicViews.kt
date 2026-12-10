@@ -37,7 +37,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -47,8 +46,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -57,8 +54,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -73,7 +68,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,12 +102,10 @@ import app.camdeck.music.BluetoothAudio
 import app.camdeck.music.MusicPlayer
 import app.camdeck.music.ShabbosGuard
 import app.camdeck.zemer.ZemerLock
-import app.camdeck.zemer.ZemerNames
 import app.camdeck.zemer.ZemerPrefs
 import app.camdeck.zemer.ZemerRemote
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -121,6 +113,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.compose.ui.geometry.Size as GSize
+
+// The music tile, the big player, Bluetooth, settings and Up next. The library is in MusicLibrary.kt, its rows in MusicRows.kt,
+// the Home grid in MusicHome.kt and the folder browser in MusicBrowser.kt.
 
 // ------------------------------------------------------------------ small helpers
 
@@ -223,7 +218,7 @@ private fun rememberMusicReady() {
     remember { MusicPlayer.init(context); true }
 }
 
-private fun mpTime(ms: Long): String {
+internal fun mpTime(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
     else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
@@ -261,7 +256,7 @@ private fun LockBanner(until: LocalDateTime, modifier: Modifier = Modifier) {
 }
 
 /** "Artist \u00B7 Album", with a globe in front for tracks on a network share. */
-private fun trackSub(t: MusicPlayer.Track): String =
+internal fun trackSub(t: MusicPlayer.Track): String =
     (if (t.isNetwork) "\uD83C\uDF10 " else "") + listOf(t.artist, t.album).filter { it.isNotBlank() }.distinct().joinToString(" \u00B7 ")
 
 // ------------------------------------------------------------------ the tile
@@ -581,440 +576,6 @@ private fun MpVolume() {
     }
 }
 
-// ------------------------------------------------------------------ library
-
-private enum class LibMode(val label: String) { HOME("Home"), FOLDERS("Folders"), ARTISTS("Artists"), SONGS("Songs"), ALBUMS("Albums") }
-
-/** The name an artist is listed under in the Artists view (and the key of the artist that is opened). */
-private fun artistKey(t: MusicPlayer.Track): String = t.artist.trim().ifBlank { "Unknown artist" }
-
-/** Songs inside one album: the album's own order, then title in natural order (2 before 10). */
-private val inAlbumOrder: Comparator<MusicPlayer.Track> =
-    compareBy<MusicPlayer.Track> { trackOrder(it) }.thenComparator { a, b -> NaturalOrder.compare(a.title, b.title) }
-
-/**
- * An artist's songs the way music players play an artist: album by album (albums in natural order), each album in its own track order.
- * Before, an artist's songs were in title order, so Play artist jumped between albums.
- */
-private val artistOrder: Comparator<MusicPlayer.Track> =
-    Comparator<MusicPlayer.Track> { a, b -> NaturalOrder.compare(a.album, b.album) }
-        .thenBy { it.albumId }
-        .then(inAlbumOrder)
-
-/** An artist's songs split into real albums and singles (see [MusicDrill]). */
-private fun drillSplit(tracks: List<MusicPlayer.Track>): MusicDrill.Split<MusicPlayer.Track> =
-    MusicDrill.split(
-        tracks, albumId = { it.albumId }, albumName = { it.album }, title = { it.title }, otherName = ZemerNames.OTHER,
-        inAlbum = inAlbumOrder,
-    )
-
-/**
- * Music saved on the tablet, on the network shares set up in Settings \u2192 Music, and the songs of the artists approved in Zemer.
- * Opens on Home: every album from every source as one scrolling grid of cover tiles, with the albums opened or played most recently as a
- * row on top (tap one to open the album and pick a song). Folders is the folder browser: "This tablet", "Zemer" and each network share at
- * the top, then their folders, the way they're organised on disk. Artists, Songs and Albums are flat lists, except that tapping an artist
- * opens its albums and singles, and tapping an album opens its songs; a tapped song plays on through the list it was tapped in. The Play
- * button on a row or tile, and Play all / Shuffle (which become Play artist / Play album inside one), play the whole list from its
- * beginning. Typing in Search always shows matching songs from everywhere. The menu on a song row (tablet and network songs) has
- * Play next and Add to queue.
- */
-@Composable
-private fun MpLibrary(modifier: Modifier) {
-    val context = LocalContext.current
-    var permTick by remember { mutableIntStateOf(0) }
-    var reload by remember { mutableIntStateOf(0) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permTick++; reload++ }
-    val granted = remember(permTick) { MusicPlayer.hasAudioPermission(context) }
-    val lib by MusicPlayer.library.collectAsState()
-    val libStatus by MusicPlayer.libraryStatus.collectAsState()
-    val loading by MusicPlayer.loading.collectAsState()
-    val st by MusicPlayer.state.collectAsState()
-    val locked = st.lockUntil != null
-    val currentId = st.current?.id
-    val playingNow = st.playing
-    LaunchedEffect(reload) {
-        if (!MusicPlayer.libraryLoaded || reload > 0) MusicPlayer.loadLibrary(context, force = reload > 0)
-    }
-    var query by rememberSaveable { mutableStateOf("") }
-    var modeName by rememberSaveable { mutableStateOf(LibMode.HOME.name) }
-    val mode = LibMode.entries.firstOrNull { it.name == modeName } ?: LibMode.HOME
-    var path by rememberSaveable { mutableStateOf("") }
-    // Drill-down: tap an artist to see its albums and singles, tap an album to see its songs, tap a song to play it.
-    var openArtist by rememberSaveable { mutableStateOf<String?>(null) }
-    var openAlbum by rememberSaveable { mutableStateOf<Long?>(null) }
-    // The albums opened or played most recently (newest first), kept on the tablet. Written off the main thread.
-    var recentIds by remember { mutableStateOf(RecentAlbums.fromCsv(Prefs.getCache("music_recent").orEmpty())) }
-    val saveScope = rememberCoroutineScope()
-    val noteAlbum: (Long) -> Unit = { id ->
-        val updated = RecentAlbums.touch(recentIds, id)
-        recentIds = updated
-        saveScope.launch(Dispatchers.IO) {
-            try { Prefs.putCache("music_recent", RecentAlbums.toCsv(updated)) } catch (_: Exception) {}
-        }
-    }
-    val cs = MaterialTheme.colorScheme
-
-    val searching = query.isNotBlank()
-    // Lower-cased once per library, not once per track on every key press.
-    val searchText = remember(lib) { lib.map { "${it.title}\n${it.artist}\n${it.album}\n${it.folder}".lowercase() } }
-    val filtered = remember(lib, searchText, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) lib else lib.filterIndexed { i, _ -> q in searchText[i] }
-    }
-    // A folder that no longer exists (after Refresh or removing a share): back to the top.
-    val view = remember(lib, path) { folderView(lib, path) }
-    LaunchedEffect(view, path) { if (path.isNotEmpty() && view.folders.isEmpty() && view.tracks.isEmpty() && lib.isNotEmpty()) path = "" }
-    // Albums in natural name order ("Vol. 2" before "Vol. 10"), each album in its own track order.
-    val albums = remember(filtered) {
-        filtered.groupBy { it.albumId }.values
-            .map { g -> albumSorted(g) }
-            .sortedWith { a, b -> NaturalOrder.compare(a.first().album, b.first().album) }
-    }
-    // The recent albums that still exist, newest first.
-    val recentAlbums = remember(albums, recentIds) {
-        val byId = albums.associateBy { it.first().albumId }
-        recentIds.mapNotNull { byId[it] }
-    }
-    val artists = remember(filtered) {
-        filtered.groupBy { artistKey(it) }.values
-            .map { g -> g.sortedWith(artistOrder) }
-            .sortedWith { a, b -> NaturalOrder.compare(artistKey(a.first()), artistKey(b.first())) }
-    }
-    // The open artist (its songs), its albums and singles, and the open album (its songs). Null when nothing is open.
-    val openArtistName = openArtist
-    val openAlbumId = openAlbum
-    val artistTracks: List<MusicPlayer.Track>? = remember(artists, openArtistName, mode) {
-        if (mode != LibMode.ARTISTS || openArtistName == null) null
-        else artists.firstOrNull { artistKey(it.first()) == openArtistName }
-    }
-    val artistSplit = remember(artistTracks) { artistTracks?.let { drillSplit(it) } }
-    val openAlbumTracks: List<MusicPlayer.Track>? = remember(albums, artistSplit, openAlbumId, mode) {
-        when {
-            openAlbumId == null -> null
-            mode == LibMode.ARTISTS -> artistSplit?.albums?.firstOrNull { it.first().albumId == openAlbumId }
-            mode == LibMode.ALBUMS || mode == LibMode.HOME -> albums.firstOrNull { it.first().albumId == openAlbumId }
-            else -> null
-        }
-    }
-    // A choice that no longer exists (after Refresh): back to the list.
-    LaunchedEffect(artistTracks, openAlbumTracks, openArtistName, openAlbumId, lib.size) {
-        if (lib.isNotEmpty()) {
-            if (openAlbumId != null && openAlbumTracks == null) openAlbum = null
-            if (openArtistName != null && artistTracks == null && mode == LibMode.ARTISTS) openArtist = null
-        }
-    }
-    // What "Play all" / "Shuffle" play: the open album or artist, the open folder (and everything below it), or the list shown.
-    val playable = remember(lib, filtered, mode, path, searching, openAlbumTracks, artistTracks) {
-        when {
-            searching -> filtered
-            openAlbumTracks != null -> openAlbumTracks
-            artistTracks != null -> artistTracks
-            mode == LibMode.FOLDERS -> tracksUnder(lib, path)
-            else -> filtered
-        }
-    }
-
-    Column(modifier) {
-        if (!granted) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Allow CamDeck to see music saved on this tablet.", color = cs.onSecondaryContainer, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { launcher.launch(MusicPlayer.audioPermission()) }) { Text("Allow") }
-            }
-        }
-        // The search box has the whole row; the five modes are one row of chips under it that scrolls sideways when they don't fit.
-        OutlinedTextField(
-            query, { query = it; AppState.touch() }, label = { Text("Search everything") }, singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically
-        ) {
-            LibMode.entries.forEach { m ->
-                FilterChip(
-                    selected = mode == m && !searching,
-                    onClick = { modeName = m.name; query = ""; openArtist = null; openAlbum = null },
-                    label = { Text(m.label) }
-                )
-            }
-        }
-        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            val folderMode = mode == LibMode.FOLDERS && !searching
-            val playLabel = when {
-                !searching && openAlbumTracks != null -> "Play album"
-                !searching && artistTracks != null -> "Play artist"
-                folderMode && path.isNotEmpty() -> "Play folder"
-                else -> "Play all"
-            }
-            Button(
-                onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(playable, 0, whole = true) },
-                enabled = !locked && playable.isNotEmpty()
-            ) { Text(playLabel) }
-            OutlinedButton(
-                onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(playable, playable.indices.random(), whole = true) },
-                enabled = !locked && playable.isNotEmpty()
-            ) { Text("Shuffle") }
-            TextButton(onClick = { reload++ }, enabled = !loading) { Text(if (loading) "Loading\u2026" else "Refresh") }
-            Text("${playable.size} tracks", color = cs.onSurfaceVariant, fontSize = 12.sp)
-        }
-        if (locked) Hint("Locked for Shabbos / Yom Tov: you can look through the library, but nothing can be played until it ends.")
-        if (libStatus.isNotBlank() && libStatus != "Loading\u2026") Text(libStatus, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
-        if (lib.isEmpty() && !loading) {
-            Text(
-                "No music yet. Copy audio files into the tablet's Music folder (USB cable, Google Drive or My Files), " +
-                    "or add a network share in Settings \u2192 Music, then tap Refresh.",
-                color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp)
-            )
-        }
-        if (mode == LibMode.FOLDERS && !searching && lib.isNotEmpty()) {
-            MusicBreadcrumb(path) { path = it; AppState.touch() }
-        }
-        if (mode == LibMode.HOME && !searching && openAlbumTracks == null && lib.isNotEmpty()) {
-            // The first page: every album from every source as a grid of covers. Tap a tile to open it.
-            MpAlbumHome(
-                albums, recent = recentAlbums, canPlay = !locked, modifier = Modifier.weight(1f).fillMaxWidth(),
-                onOpen = { id -> noteAlbum(id); openAlbum = id; AppState.touch() },
-                onPlay = { g -> noteAlbum(g.first().albumId); MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) },
-            )
-        } else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                searching || mode == LibMode.SONGS -> {
-                    itemsIndexed(filtered, key = { i, t -> "s${t.id}_$i" }) { i, t ->
-                        val cur = currentId == t.id
-                        MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(filtered, i) }
-                    }
-                }
-                mode == LibMode.ARTISTS -> {
-                    val split = artistSplit
-                    val openAl = openAlbumTracks
-                    if (artistTracks == null || split == null) {
-                        // The artists. Tap one to open it; the Play button plays all its songs, album by album.
-                        itemsIndexed(artists, key = { i, g -> "r${g.first().artist}_$i" }) { _, g ->
-                            MpArtistRow(
-                                g, canPlay = !locked,
-                                onOpen = { openArtist = artistKey(g.first()); openAlbum = null; AppState.touch() },
-                                onPlay = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
-                            )
-                        }
-                    } else if (openAl == null) {
-                        // One artist: its albums, then its singles and other songs, song by song.
-                        item(key = "back") {
-                            MpBackRow("Artists", artistKey(artistTracks.first())) { openArtist = null; openAlbum = null; AppState.touch() }
-                        }
-                        itemsIndexed(split.albums, key = { i, g -> "da${g.first().albumId}_$i" }) { _, g ->
-                            MpAlbumRow(
-                                g, canPlay = !locked,
-                                onOpen = { noteAlbum(g.first().albumId); openAlbum = g.first().albumId; AppState.touch() },
-                                onPlay = { noteAlbum(g.first().albumId); MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
-                            )
-                        }
-                        if (split.singles.isNotEmpty()) {
-                            item(key = "singles") { MpSectionLabel("Singles and other songs \u00B7 ${split.singles.size}") }
-                            itemsIndexed(split.singles, key = { i, t -> "ds${t.id}_$i" }) { i, t ->
-                                val cur = currentId == t.id
-                                MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(split.singles, i) }
-                            }
-                        }
-                    } else {
-                        // One album of the artist: its songs. Tap one to play it (and the rest of the album after it).
-                        item(key = "back") {
-                            MpBackRow(artistKey(artistTracks.first()), openAl.first().album.ifBlank { "Album" }) { openAlbum = null; AppState.touch() }
-                        }
-                        itemsIndexed(openAl, key = { i, t -> "dt${t.id}_$i" }) { i, t ->
-                            val cur = currentId == t.id
-                            MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(openAl, i) }
-                        }
-                    }
-                }
-                mode == LibMode.ALBUMS -> {
-                    val openAl = openAlbumTracks
-                    if (openAl == null) {
-                        itemsIndexed(albums, key = { i, g -> "a${g.first().albumId}_$i" }) { _, g ->
-                            MpAlbumRow(
-                                g, canPlay = !locked,
-                                onOpen = { noteAlbum(g.first().albumId); openAlbum = g.first().albumId; AppState.touch() },
-                                onPlay = { noteAlbum(g.first().albumId); MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
-                            )
-                        }
-                    } else {
-                        item(key = "back") {
-                            MpBackRow("Albums", openAl.first().album.ifBlank { "Album" }) { openAlbum = null; AppState.touch() }
-                        }
-                        itemsIndexed(openAl, key = { i, t -> "dt${t.id}_$i" }) { i, t ->
-                            val cur = currentId == t.id
-                            MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(openAl, i) }
-                        }
-                    }
-                }
-                mode == LibMode.HOME -> {
-                    // An album opened from the Home grid (the grid itself is drawn above, outside this list): its songs.
-                    val openAl = openAlbumTracks
-                    if (openAl != null) {
-                        item(key = "back") {
-                            MpBackRow("Home", albumTileName(openAl.first().album)) { openAlbum = null; AppState.touch() }
-                        }
-                        itemsIndexed(openAl, key = { i, t -> "ht${t.id}_$i" }) { i, t ->
-                            val cur = currentId == t.id
-                            MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(openAl, i) }
-                        }
-                    }
-                }
-                else -> {
-                    if (path.isNotEmpty()) {
-                        item(key = "up") {
-                            MusicUpRow { path = pathSegments(path).dropLast(1).joinToString("/"); AppState.touch() }
-                        }
-                    }
-                    items(view.folders, key = { "f" + it.path }) { f ->
-                        MusicFolderRow(f) { path = f.path; AppState.touch() }
-                    }
-                    itemsIndexed(view.tracks, key = { i, t -> "t${t.id}_$i" }) { i, t ->
-                        val cur = currentId == t.id
-                        MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(view.tracks, i) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * One track in a list. Everything it shows comes in as parameters, so a row only redraws when
- * its own track becomes (or stops being) the one playing. Before, every row also listened to
- * the player and redrew twice a second while music played.
- * The menu button (tablet and network songs) has Play next and Add to queue, like other music players; in Up next it can also
- * remove the song ([onRemove]). [menu] = false hides Play next / Add to queue.
- */
-@Composable
-private fun MpTrackRow(
-    t: MusicPlayer.Track, current: Boolean, enabled: Boolean, playing: Boolean,
-    menu: Boolean = true, onRemove: (() -> Unit)? = null, onClick: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (current) cs.secondaryContainer else Color.Transparent)
-            .clickable(enabled = enabled) { onClick() }
-            .alpha(if (enabled) 1f else 0.5f)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        MpArt(t, 44.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                Bidi.ltrLine(t.title), color = if (current) cs.onSecondaryContainer else cs.onSurface, fontSize = 15.sp,
-                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                Bidi.ltrLine(trackSub(t)),
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        if (current && playing) EqBars(cs.primary)
-        else if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
-        val canAdd = menu && enabled && MusicPlayer.canEnqueue(t)
-        val canRemove = onRemove != null && enabled
-        if (canAdd || canRemove) {
-            Box {
-                var menuOpen by remember { mutableStateOf(false) }
-                IconButton(onClick = { menuOpen = true; AppState.touch() }) {
-                    Text("\u22EE", color = cs.onSurfaceVariant, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    if (canAdd) {
-                        DropdownMenuItem(text = { Text("Play next") }, onClick = { menuOpen = false; MusicPlayer.enqueue(t, next = true) })
-                        DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menuOpen = false; MusicPlayer.enqueue(t, next = false) })
-                    }
-                    if (canRemove) {
-                        DropdownMenuItem(text = { Text("Remove from Up next") }, onClick = { menuOpen = false; onRemove?.invoke() })
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** An album with its tracks. Tap the row to open it and choose a song; the Play button plays it from the start. Opening works during the lock too. */
-@Composable
-private fun MpAlbumRow(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpen: () -> Unit, onPlay: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    val first = tracks.first()
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOpen() }.padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        MpArt(first, 56.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(Bidi.ltrLine(first.album.ifBlank { "Unknown album" }), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
-            Text(
-                Bidi.ltrLine((if (first.isNetwork) "\uD83C\uDF10 " else "") + "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-        }
-        TextButton(onClick = onPlay, enabled = canPlay) { Text("Play") }
-        Text("\u203A", color = cs.onSurfaceVariant, fontSize = 22.sp, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
-    }
-}
-
-/** An artist with all of their tracks (from the tablet, the shares and Zemer together). Tap to open their albums and singles; Play plays everything. */
-@Composable
-private fun MpArtistRow(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpen: () -> Unit, onPlay: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    val first = tracks.first()
-    val albumCount = tracks.map { it.albumId }.distinct().size
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOpen() }.padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        MpArt(first, 56.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(Bidi.ltrLine(artistKey(first)), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                "$albumCount ${if (albumCount == 1) "album" else "albums"} \u00B7 ${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}",
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-        }
-        TextButton(onClick = onPlay, enabled = canPlay) { Text("Play") }
-        Text("\u203A", color = cs.onSurfaceVariant, fontSize = 22.sp, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
-    }
-}
-
-/** The row at the top of an opened artist or album: tap it to go back one level. */
-@Composable
-private fun MpBackRow(backLabel: String, title: String, onBack: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onBack() }.padding(horizontal = 8.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text("\u2039 " + backLabel, color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.width(12.dp))
-        Text(
-            Bidi.ltrLine(title), color = cs.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun MpSectionLabel(text: String) {
-    Text(
-        text, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp)
-    )
-}
-
 // ------------------------------------------------------------------ Bluetooth
 
 @Composable
@@ -1210,7 +771,7 @@ private fun MpQueue(modifier: Modifier) {
 
 /** Three bouncing bars, like other players show on the track that is playing. Drawn by the app, so it looks the same on every Android version. */
 @Composable
-private fun EqBars(color: Color) {
+internal fun EqBars(color: Color) {
     val tr = rememberInfiniteTransition(label = "eq")
     val a by tr.animateFloat(0.3f, 1f, infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse), label = "a")
     val b by tr.animateFloat(1f, 0.35f, infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse), label = "b")
