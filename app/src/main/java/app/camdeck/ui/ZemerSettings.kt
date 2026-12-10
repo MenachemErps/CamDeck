@@ -35,7 +35,10 @@ import app.camdeck.zemer.ZemerLock
 import app.camdeck.zemer.ZemerPrefs
 import app.camdeck.zemer.ZemerRemote
 
-/** Settings \u2192 Music \u2192 Zemer: switch it on, the Zemer PIN, the approved artists, and the options. */
+/**
+ * Settings \u2192 Music \u2192 Zemer: switch it on, the Zemer PIN, the approved artists, and the options. These are in Settings (behind the Settings
+ * PIN) and not in the music player on purpose: the player only holds what you use while listening.
+ */
 @Composable
 fun ZemerSettings() {
     val context = LocalContext.current
@@ -44,6 +47,7 @@ fun ZemerSettings() {
     val st by ZemerRemote.state.collectAsState()
     val libStatus by ZemerLibrary.status.collectAsState()
     val songs by ZemerLibrary.tracks.collectAsState()
+    val sync by ZemerLibrary.sync.collectAsState()
     val cs = MaterialTheme.colorScheme
     var newPin by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
@@ -66,19 +70,24 @@ fun ZemerSettings() {
         if (cfg.enabled) {
             Text(
                 when (st.link) {
-                    ZemerRemote.Link.CONNECTED -> "\u2705 Connected to Zemer. " + songs.size + " songs by approved artists in the Library."
+                    ZemerRemote.Link.CONNECTED -> "\u2705 Connected to Zemer. " + songs.size + " songs by approved artists in the Library" + if (sync.syncing) " (syncing\u2026)" else "."
                     ZemerRemote.Link.CONNECTING -> "Connecting\u2026"
                     else -> "\u274C " + st.message.ifBlank { "Not connected." }
                 },
                 color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)
             )
             if (libStatus.isNotBlank()) Text(libStatus, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
-            OutlinedButton(onClick = { ZemerRemote.retry(context) }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Test the connection") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                OutlinedButton(onClick = { ZemerRemote.retry(context) }) { Text("Test the connection") }
+                OutlinedButton(onClick = { ZemerLibrary.refreshNow() }, enabled = !sync.syncing && st.link == ZemerRemote.Link.CONNECTED) {
+                    Text(if (sync.syncing) "Syncing\u2026" else "Sync now")
+                }
+            }
         }
         Hint(
             "The Zemer app itself stays on the tablet, and CamDeck can't lock it: anyone can still open it directly. This PIN guards Zemer from CamDeck, " +
-                "and stops playback started here at tracks of artists you haven't approved. Turn on \"guard everything\" below to also pause those when playback " +
-                "was started in the Zemer app, while CamDeck is running. Only songs that are already in the Zemer app's own library can be listed."
+                "and stops playback started here at songs of artists you haven't approved. Turn on \"guard everything\" below to also pause those when playback " +
+                "was started in the Zemer app, while CamDeck is running."
         )
     }
 
@@ -122,11 +131,11 @@ fun ZemerSettings() {
         }
         if (pinMsg.isNotBlank()) Text(pinMsg, color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
         if (Prefs.current.pin.isBlank()) {
-            Hint("There is no Settings PIN, so anyone can open Settings and change this one. Set a Settings PIN too.")
+            Hint("There is no Settings PIN, so anyone can open Settings and change this one. Set a Settings PIN too (Settings \u2192 Always on).")
         }
     }
 
-    SectionHeader("Artists that play without the PIN", "Add artists by opening the player's Zemer tab, unlocking it, opening Artists and pressing Approve. Remove them here.")
+    SectionHeader("Artists that play without the PIN", "Add artists in the music player: Zemer tab, enter the Zemer PIN, then Search (or Artists) and press Approve. Remove them here or there.")
     SettingsCard {
         if (cfg.approved.isEmpty()) Hint("No artists approved yet.")
         cfg.approved.forEach { a ->
@@ -138,7 +147,8 @@ fun ZemerSettings() {
         }
         Hint(
             "A song plays without the PIN only when every artist on it is approved. A song with a guest artist you haven't approved is left out of " +
-                "the Library and is paused if it comes up in a queue."
+                "the Library and is skipped if it comes up in a queue. The Library lists the songs found in the Zemer app's library and in Zemer's search " +
+                "for each approved artist (the first page of results), so a very large catalogue may be listed only in part."
         )
     }
 
@@ -148,7 +158,7 @@ fun ZemerSettings() {
         Hint("Minutes without a touch after which the PIN-unlocked Zemer tab locks again. It also locks when the music player is closed.")
         SwitchRow(
             "Guard everything in Zemer",
-            "Also pause tracks of unapproved artists when playback was started in the Zemer app, while CamDeck is running and Zemer is not unlocked here.",
+            "Also pause songs of unapproved artists when playback was started in the Zemer app, while CamDeck is running and Zemer is not unlocked here.",
             cfg.guardAll
         ) { v -> ZemerPrefs.update { it.copy(guardAll = v) } }
         Hint("Shabbos and Yom Tov: Zemer stops and can't be started during the same lock as CamDeck's own music player (above).")
