@@ -63,6 +63,7 @@ private enum class Section(val title: String, val icon: ImageVector) {
     AI("AI & API keys", Icons.Filled.Build),
     WEATHER("Weather", Icons.Filled.LocationOn),
     MUSIC("Music", Icons.Filled.PlayArrow),
+    RIP("Rip CDs", Icons.Filled.Share),
     PHOTOS("Photos", Icons.Filled.FavoriteBorder),
     WIDGETS("Widgets", Icons.Filled.List),
     KIOSK("Always on", Icons.Filled.Lock),
@@ -75,7 +76,7 @@ private enum class Section(val title: String, val icon: ImageVector) {
 private val sectionGroups = listOf(
     "Display" to listOf(Section.LAYOUT, Section.CAMERAS, Section.CLOCK, Section.COLORS, Section.WIDGETS),
     "Daily information" to listOf(Section.CALENDAR, Section.ZMANIM, Section.WEATHER),
-    "Media & AI" to listOf(Section.MUSIC, Section.PHOTOS, Section.AI),
+    "Media & AI" to listOf(Section.MUSIC, Section.RIP, Section.PHOTOS, Section.AI),
     "Device & maintenance" to listOf(Section.KIOSK, Section.UPDATES, Section.BACKUP, Section.DIAGNOSTICS, Section.ABOUT),
 )
 private val placementOptions = Placement.entries.map { it to it.label }
@@ -134,6 +135,7 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                         Section.AI -> AiSettingsSection(settings)
                         Section.WEATHER -> WeatherSection(activity, settings)
                         Section.MUSIC -> MusicSettings()
+                        Section.RIP -> RipSettings()
                         Section.PHOTOS -> ImmichSettings()
                         Section.WIDGETS -> WidgetsSection(activity, settings)
                         Section.KIOSK -> KioskSection(activity, settings)
