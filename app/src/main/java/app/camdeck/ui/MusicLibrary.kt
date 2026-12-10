@@ -61,8 +61,11 @@ private enum class LibSort(val songLabel: String, val albumLabel: String) {
     TITLE("Title", "Album name"), ARTIST("Artist", "Artist"), ALBUM("Album", "Album name"), LENGTH("Length (longest first)", "Album name")
 }
 
-/** The name an artist is listed under in the Artists view (and the key of the artist that is opened). */
-private fun artistKey(t: MusicPlayer.Track): String = t.artist.trim().ifBlank { "Unknown artist" }
+/**
+ * The artist a song is sorted under in the Songs list: its own artist, which is what its row shows. The Artists view groups by
+ * album artist instead (see [ArtistGroups]).
+ */
+private fun songArtist(t: MusicPlayer.Track): String = t.artist.trim().ifBlank { ArtistGroups.UNKNOWN }
 
 /** Songs inside one album: the album's own order, then title in natural order (2 before 10). */
 private val inAlbumOrder: Comparator<MusicPlayer.Track> =
@@ -87,7 +90,7 @@ private fun drillSplit(tracks: List<MusicPlayer.Track>): MusicDrill.Split<MusicP
 /** The songs list in the chosen order. */
 private fun sortSongs(list: List<MusicPlayer.Track>, sort: LibSort): List<MusicPlayer.Track> = when (sort) {
     LibSort.TITLE -> list.sortedWith { a, b -> NaturalOrder.compare(a.title, b.title) }
-    LibSort.ARTIST -> list.sortedWith(Comparator<MusicPlayer.Track> { a, b -> NaturalOrder.compare(artistKey(a), artistKey(b)) }.then(artistOrder))
+    LibSort.ARTIST -> list.sortedWith(Comparator<MusicPlayer.Track> { a, b -> NaturalOrder.compare(songArtist(a), songArtist(b)) }.then(artistOrder))
     LibSort.ALBUM -> list.sortedWith(artistOrder)
     LibSort.LENGTH -> list.sortedByDescending { it.durationMs }
 }
@@ -95,10 +98,16 @@ private fun sortSongs(list: List<MusicPlayer.Track>, sort: LibSort): List<MusicP
 /** What the letter bar uses for a song in the chosen order (none when sorted by length). */
 private fun songLetterKey(sort: LibSort): ((MusicPlayer.Track) -> String)? = when (sort) {
     LibSort.TITLE -> { t -> t.title }
-    LibSort.ARTIST -> { t -> artistKey(t) }
+    LibSort.ARTIST -> { t -> songArtist(t) }
     LibSort.ALBUM -> { t -> t.album }
     LibSort.LENGTH -> null
 }
+
+/** Albums by artist (the artist each album row shows, [albumArtistLine]); albums of one artist stay in name order. */
+private fun albumsByArtist(albums: List<List<MusicPlayer.Track>>): List<List<MusicPlayer.Track>> =
+    albums.map { it to albumArtistLine(it) }
+        .sortedWith { a, b -> NaturalOrder.compare(a.second, b.second) }
+        .map { it.first }
 
 /**
  * Music saved on the tablet, on the network shares set up in Settings \u2192 Music, and the songs of the artists approved in Zemer.
@@ -109,6 +118,9 @@ private fun songLetterKey(sort: LibSort): ((MusicPlayer.Track) -> String)? = whe
  * tapped in. The Play button on a row or tile, and Play all / Shuffle (which become Play artist / Play album inside one), play the whole
  * list from its beginning. Typing in Search always shows matching songs from everywhere. The menu on a song row (tablet and network
  * songs) has Play next and Add to queue.
+ *
+ * Artists are grouped by album artist, decided per album ([ArtistGroups]): a "Various Artists" compilation is one artist, and an
+ * album with a guest singer stays whole under its artist.
  *
  * Like other music players: Songs (and search results) and Albums have a Sort menu, and the long lists (Songs, Albums, Artists) have
  * an A-Z letter bar on the side; tap a letter to jump there. While something plays, Go to album / artist / folder opens where it is.
@@ -137,6 +149,7 @@ internal fun MpLibrary(modifier: Modifier) {
     val sort = LibSort.entries.firstOrNull { it.name == sortName } ?: LibSort.TITLE
     var path by rememberSaveable { mutableStateOf("") }
     // Drill-down: tap an artist to see its albums and singles, tap an album to see its songs, tap a song to play it.
+    // openArtist is the artist's ArtistGroups key.
     var openArtist by rememberSaveable { mutableStateOf<String?>(null) }
     var openAlbum by rememberSaveable { mutableStateOf<Long?>(null) }
     // The albums opened or played most recently (newest first), kept on the tablet. Written off the main thread.
@@ -154,7 +167,7 @@ internal fun MpLibrary(modifier: Modifier) {
 
     val searching = query.isNotBlank()
     // Lower-cased once per library, not once per track on every key press.
-    val searchText = remember(lib) { lib.map { "${it.title}\n${it.artist}\n${it.album}\n${it.folder}".lowercase() } }
+    val searchText = remember(lib) { lib.map { "${it.title}\n${it.artist}\n${it.albumArtist}\n${it.album}\n${it.folder}".lowercase() } }
     val filtered = remember(lib, searchText, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) lib else lib.filterIndexed { i, _ -> q in searchText[i] }
@@ -170,26 +183,24 @@ internal fun MpLibrary(modifier: Modifier) {
             .sortedWith { a, b -> NaturalOrder.compare(a.first().album, b.first().album) }
     }
     // The Albums list in the chosen order (by artist, or by name).
-    val albumList = remember(albums, sort) {
-        if (sort == LibSort.ARTIST) albums.sortedWith { a, b -> NaturalOrder.compare(artistKey(a.first()), artistKey(b.first())) } else albums
-    }
+    val albumList = remember(albums, sort) { if (sort == LibSort.ARTIST) albumsByArtist(albums) else albums }
     // The recent albums that still exist, newest first.
     val recentAlbums = remember(albums, recentIds) {
         val byId = albums.associateBy { it.first().albumId }
         recentIds.mapNotNull { byId[it] }
     }
-    val artists = remember(filtered) {
-        filtered.groupBy { artistKey(it) }.values
-            .map { g -> g.sortedWith(artistOrder) }
-            .sortedWith { a, b -> NaturalOrder.compare(artistKey(a.first()), artistKey(b.first())) }
+    // Each album's album artist, from the whole library so that a search never moves a song to another artist.
+    val albumArtistOf = remember(lib) { ArtistGroups.albumArtists(lib, albumId = { it.albumId }, albumArtist = { it.albumArtist }) }
+    val artists = remember(filtered, albumArtistOf) {
+        ArtistGroups.group(filtered, albumArtistOf, albumId = { it.albumId }, artist = { it.artist }, inGroup = artistOrder)
     }
     // The open artist (its songs), its albums and singles, and the open album (its songs). Null when nothing is open.
-    val openArtistName = openArtist
+    val openArtistKey = openArtist
     val openAlbumId = openAlbum
-    val artistTracks: List<MusicPlayer.Track>? = remember(artists, openArtistName, mode) {
-        if (mode != LibMode.ARTISTS || openArtistName == null) null
-        else artists.firstOrNull { artistKey(it.first()) == openArtistName }
+    val openArtistGroup: ArtistGroups.Group<MusicPlayer.Track>? = remember(artists, openArtistKey, mode) {
+        if (mode != LibMode.ARTISTS || openArtistKey == null) null else artists.firstOrNull { it.key == openArtistKey }
     }
+    val artistTracks: List<MusicPlayer.Track>? = openArtistGroup?.tracks
     val artistSplit = remember(artistTracks) { artistTracks?.let { drillSplit(it) } }
     val openAlbumTracks: List<MusicPlayer.Track>? = remember(albums, artistSplit, openAlbumId, mode) {
         when {
@@ -200,14 +211,14 @@ internal fun MpLibrary(modifier: Modifier) {
         }
     }
     // A choice that no longer exists (after Refresh): back to the list.
-    LaunchedEffect(artistTracks, openAlbumTracks, openArtistName, openAlbumId, lib.size) {
+    LaunchedEffect(artistTracks, openAlbumTracks, openArtistKey, openAlbumId, lib.size) {
         if (lib.isNotEmpty()) {
             if (openAlbumId != null && openAlbumTracks == null) openAlbum = null
-            if (openArtistName != null && artistTracks == null && mode == LibMode.ARTISTS) openArtist = null
+            if (openArtistKey != null && artistTracks == null && mode == LibMode.ARTISTS) openArtist = null
         }
     }
     // A new list starts at its top.
-    LaunchedEffect(modeName, openArtistName, openAlbumId, path, sortName) { listState.scrollToItem(0) }
+    LaunchedEffect(modeName, openArtistKey, openAlbumId, path, sortName) { listState.scrollToItem(0) }
     // What "Play all" / "Shuffle" play: the open album or artist, the open folder (and everything below it), or the list shown.
     val playable = remember(lib, filtered, songs, mode, path, searching, openAlbumTracks, artistTracks) {
         when {
@@ -225,8 +236,8 @@ internal fun MpLibrary(modifier: Modifier) {
     val jump = remember(songList, albumTop, artistTop, songs, albumList, artists, sort) {
         when {
             songList -> letterIndex(songs, songLetterKey(sort))
-            albumTop -> letterIndex(albumList) { g -> if (sort == LibSort.ARTIST) artistKey(g.first()) else g.first().album }
-            artistTop -> letterIndex(artists) { g -> artistKey(g.first()) }
+            albumTop -> letterIndex(albumList) { g -> if (sort == LibSort.ARTIST) albumArtistLine(g) else g.first().album }
+            artistTop -> letterIndex(artists) { g -> g.name }
             else -> emptyList()
         }
     }
@@ -275,7 +286,10 @@ internal fun MpLibrary(modifier: Modifier) {
                     query = ""; modeName = LibMode.ALBUMS.name; openArtist = null; openAlbum = playingTrack.albumId
                     noteAlbum(playingTrack.albumId); AppState.touch()
                 },
-                onArtist = { query = ""; modeName = LibMode.ARTISTS.name; openArtist = artistKey(playingTrack); openAlbum = null; AppState.touch() },
+                onArtist = {
+                    query = ""; modeName = LibMode.ARTISTS.name; openAlbum = null
+                    openArtist = ArtistGroups.keyOf(albumArtistOf, playingTrack.albumId, playingTrack.artist); AppState.touch()
+                },
                 onFolder = {
                     query = ""; modeName = LibMode.FOLDERS.name; openArtist = null; openAlbum = null
                     path = playingTrack.folder.ifBlank { MusicPlayer.TABLET_ROOT }; AppState.touch()
@@ -351,19 +365,20 @@ internal fun MpLibrary(modifier: Modifier) {
                     mode == LibMode.ARTISTS -> {
                         val split = artistSplit
                         val openAl = openAlbumTracks
-                        if (artistTracks == null || split == null) {
+                        val group = openArtistGroup
+                        if (group == null || split == null) {
                             // The artists. Tap one to open it; the Play button plays all its songs, album by album.
-                            itemsIndexed(artists, key = { i, g -> "r${g.first().artist}_$i" }) { _, g ->
+                            itemsIndexed(artists, key = { i, g -> "r${g.key}_$i" }) { _, g ->
                                 MpArtistRow(
-                                    artistKey(g.first()), g, canPlay = !locked,
-                                    onOpen = { openArtist = artistKey(g.first()); openAlbum = null; AppState.touch() },
-                                    onPlay = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
+                                    g.name, g.tracks, canPlay = !locked,
+                                    onOpen = { openArtist = g.key; openAlbum = null; AppState.touch() },
+                                    onPlay = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g.tracks, 0, whole = true) }
                                 )
                             }
                         } else if (openAl == null) {
                             // One artist: its albums, then its singles and other songs, song by song.
                             item(key = "back") {
-                                MpBackRow("Artists", artistKey(artistTracks.first())) { openArtist = null; openAlbum = null; AppState.touch() }
+                                MpBackRow("Artists", group.name) { openArtist = null; openAlbum = null; AppState.touch() }
                             }
                             itemsIndexed(split.albums, key = { i, g -> "da${g.first().albumId}_$i" }) { _, g ->
                                 MpAlbumRow(
@@ -382,7 +397,7 @@ internal fun MpLibrary(modifier: Modifier) {
                         } else {
                             // One album of the artist: its songs. Tap one to play it (and the rest of the album after it).
                             item(key = "back") {
-                                MpBackRow(artistKey(artistTracks.first()), openAl.first().album.ifBlank { "Album" }) { openAlbum = null; AppState.touch() }
+                                MpBackRow(group.name, openAl.first().album.ifBlank { "Album" }) { openAlbum = null; AppState.touch() }
                             }
                             itemsIndexed(openAl, key = { i, t -> "dt${t.id}_$i" }) { i, t ->
                                 val cur = currentId == t.id
