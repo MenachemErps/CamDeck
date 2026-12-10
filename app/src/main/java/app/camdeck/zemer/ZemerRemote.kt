@@ -20,6 +20,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -126,6 +127,16 @@ object ZemerRemote {
     /** Containers still to play after the current one ends (Play all across albums). */
     private var chain: List<String> = emptyList()
 
+    /** For each container of a Play all: the songs that may stay in its queue (see [ZemerPlan.allowedIn]). */
+    private var chainAllowed: Map<String, Set<String>> = emptyMap()
+
+    /** The songs to keep once the queue of the song just started has been built by Zemer, and how many times it was looked at. */
+    private var trimAllowed: Set<String>? = null
+    private var trimTries = 0
+
+    /** True while CamDeck borrows Zemer's idle queue to read album titles; anything the user starts ends it. */
+    @Volatile private var probing = false
+
     /** True while what plays was started by the PIN holder (or approved by them), until playback stops or somebody navigates without the PIN. */
     @Volatile private var authorized = false
 
@@ -205,6 +216,10 @@ object ZemerRemote {
 
     private fun release() {
         chain = emptyList()
+        chainAllowed = emptyMap()
+        main.removeCallbacks(trimStep)
+        trimAllowed = null
+        probing = false
         browser?.let { b -> try { b.removeListener(playerListener) } catch (_: Exception) {} }
         browser = null
         pending?.let { f -> try { MediaController.releaseFuture(f) } catch (_: Exception) {} }
@@ -239,6 +254,7 @@ object ZemerRemote {
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
+            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) harvest()
             publish()
         }
     }
@@ -389,11 +405,16 @@ object ZemerRemote {
     /**
      * Starts the song or folder [mediaId]. Zemer queues what belongs with it (the album, the artist's songs, the playlist) and starts
      * at that song. [shuffle] and [repeat] are set first so they apply to this queue. [keepAuth] carries on what the PIN allowed (the
-     * next album of a Play all that the PIN holder started); otherwise the start is allowed only while the PIN is in.
+     * next album of a Play all that the PIN holder started); otherwise the start is allowed only while the PIN is in. [allowed], when
+     * given, are the songs that may stay in the queue: once Zemer has built it, the others are removed (see [trim]).
      */
-    fun play(mediaId: String, shuffle: Boolean = false, repeat: Int = Player.REPEAT_MODE_OFF, keepAuth: Boolean = false): String? {
+    fun play(
+        mediaId: String, shuffle: Boolean = false, repeat: Int = Player.REPEAT_MODE_OFF, keepAuth: Boolean = false,
+        allowed: Set<String>? = null,
+    ): String? {
         shabbosMessage()?.let { return it }
         val b = browser ?: return notConnected()
+        probing = false
         authorized = if (keepAuth) authorized else ZemerLock.isUnlocked()
         startedHere = true
         skips = 0
@@ -404,14 +425,18 @@ object ZemerRemote {
         b.setMediaItem(MediaItem.Builder().setMediaId(mediaId).build())
         b.prepare()
         b.play()
+        scheduleTrim(allowed)
         return null
     }
 
     /** Plays [ids] one after the other: Zemer plays the first, and the next starts when it ends (Play all across albums). */
-    fun playChain(ids: List<String>, shuffle: Boolean, repeat: Int): String? {
+    fun playChain(ids: List<String>, shuffle: Boolean, repeat: Int, allowed: Map<String, Set<String>> = emptyMap()): String? {
         if (ids.isEmpty()) return "There is nothing to play."
-        val msg = play(ids.first(), shuffle, repeat)
-        if (msg == null) chain = ids.drop(1)
+        val msg = play(ids.first(), shuffle, repeat, allowed = allowed[ZemerPlan.container(ids.first())])
+        if (msg == null) {
+            chain = ids.drop(1)
+            chainAllowed = allowed
+        }
         return msg
     }
 
@@ -423,8 +448,9 @@ object ZemerRemote {
         }
         val b = browser ?: return
         val rest = chain.drop(1)
-        val msg = play(next, b.shuffleModeEnabled, b.repeatMode, keepAuth = true)
+        val msg = play(next, b.shuffleModeEnabled, b.repeatMode, keepAuth = true, allowed = chainAllowed[ZemerPlan.container(next)])
         chain = if (msg == null) rest else emptyList()
+        if (chain.isEmpty()) chainAllowed = emptyMap()
     }
 
     fun toggle(): String? {
@@ -439,6 +465,7 @@ object ZemerRemote {
         if (s.title.isNotBlank() && !ZemerRules.mayPlay(s.artist, cfg.approvedNames, ZemerLock.isUnlocked(), authorized, true)) {
             return "The current song is by an artist that isn't approved. Unlock with the Zemer PIN, or pick something else."
         }
+        probing = false
         startedHere = true
         _state.update { it.copy(notice = "") }
         if (b.playbackState == Player.STATE_ENDED) b.seekToDefaultPosition(0)
@@ -530,6 +557,122 @@ object ZemerRemote {
         b.seekToDefaultPosition(index)
         b.play()
         return null
+    }
+
+    // ------------------------------------------------------------ albums, and playing only the album that was picked
+
+    /**
+     * Remembers the album of every song in Zemer's current queue. Zemer's browse lists and its search give no album for a song, but the
+     * queue it builds for a song to play does, so this is how the Library learns which songs belong together.
+     */
+    private fun harvest() {
+        val b = browser ?: return
+        try {
+            val n = b.mediaItemCount.coerceAtMost(800)
+            if (n == 0) return
+            val found = ArrayList<Pair<String, String>>(n)
+            for (i in 0 until n) {
+                val item = b.getMediaItemAt(i)
+                val album = item.mediaMetadata.albumTitle?.toString().orEmpty()
+                if (album.isNotBlank() && item.mediaId.isNotBlank()) found += ZemerPlan.songId(item.mediaId) to album
+            }
+            if (found.isNotEmpty()) ZemerAlbums.learnAll(found)
+        } catch (_: Exception) {
+        }
+    }
+
+    private val trimStep = Runnable { trim() }
+
+    /** After a start: once Zemer has built the queue, keep only [allowed] in it, so an album plays as that album. */
+    private fun scheduleTrim(allowed: Set<String>?) {
+        main.removeCallbacks(trimStep)
+        trimAllowed = allowed?.takeIf { it.isNotEmpty() }
+        trimTries = 0
+        if (trimAllowed != null) main.postDelayed(trimStep, 600L)
+    }
+
+    private fun trim() {
+        val allowed = trimAllowed ?: return
+        val b = browser
+        if (b == null) {
+            trimAllowed = null
+            return
+        }
+        trimTries++
+        val md = b.currentMediaItem?.mediaMetadata
+        val resolved = ((md?.title ?: md?.displayTitle)?.toString().orEmpty()).isNotBlank()
+        val n = b.mediaItemCount
+        // Until Zemer has answered, the queue is the one bare item that was sent. A single song needs no trimming.
+        if (!resolved || n <= 1) {
+            if (trimTries < 24) main.postDelayed(trimStep, 500L) else trimAllowed = null
+            return
+        }
+        trimAllowed = null
+        try {
+            val keep = b.currentMediaItemIndex
+            var removed = 0
+            for (i in n - 1 downTo 0) {
+                if (i == keep) continue
+                if (ZemerPlan.songId(b.getMediaItemAt(i).mediaId) !in allowed) {
+                    b.removeMediaItem(i)
+                    removed++
+                }
+            }
+            if (removed > 0) EventLog.log("Zemer", "Kept " + (n - removed) + " of " + n + " songs of the queue")
+        } catch (e: Exception) {
+            EventLog.log("Zemer", "Couldn't trim the queue: " + e.javaClass.simpleName)
+        }
+    }
+
+    /** True when nothing is playing and nothing is queued that somebody might want back, so the queue can be borrowed to read albums. */
+    fun canProbe(): Boolean {
+        val b = browser ?: return false
+        if (!b.isConnected || probing || chain.isNotEmpty()) return false
+        if (isActive(b)) return false
+        val st = b.playbackState
+        return b.mediaItemCount == 0 || st == Player.STATE_IDLE || st == Player.STATE_ENDED
+    }
+
+    /**
+     * Has Zemer build the queue for [mediaId] without playing it, and learns the albums of its songs. Only when [canProbe]; the queue is
+     * put away afterwards. If somebody starts something meanwhile, their playback is left alone. Returns true when albums were read.
+     */
+    suspend fun learnFrom(mediaId: String): Boolean = withContext(Dispatchers.Main.immediate) {
+        val b = browser
+        if (b == null || !canProbe()) return@withContext false
+        probing = true
+        try {
+            b.playWhenReady = false
+            b.setMediaItem(MediaItem.Builder().setMediaId(mediaId).build())
+            b.prepare()
+            var waited = 0
+            while (probing && waited < 12_000) {
+                val md = b.currentMediaItem?.mediaMetadata
+                if (((md?.title ?: md?.displayTitle)?.toString().orEmpty()).isNotBlank()) break
+                delay(300)
+                waited += 300
+            }
+            if (!probing) return@withContext false
+            delay(400)
+            harvest()
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Zemer", "Couldn't read albums: " + e.javaClass.simpleName)
+            false
+        } finally {
+            if (probing) {
+                try {
+                    if (!isActive(b)) {
+                        b.stop()
+                        b.clearMediaItems()
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            probing = false
+        }
     }
 
     // ------------------------------------------------------------ browsing
