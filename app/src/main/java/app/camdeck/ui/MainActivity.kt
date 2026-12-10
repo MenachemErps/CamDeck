@@ -20,6 +20,7 @@ import app.camdeck.data.Prefs
 import app.camdeck.kiosk.CrashGuard
 import app.camdeck.kiosk.KioskHelper
 import app.camdeck.kiosk.Watchdog
+import app.camdeck.music.MusicPlayer
 import app.camdeck.rip.RipRunner
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.delay
@@ -65,6 +66,14 @@ class MainActivity : ComponentActivity() {
         Watchdog.ensureService(this, "activity")
         // Ripped CDs that were still waiting to be saved to the network when CamDeck last stopped carry on now.
         RipRunner.resume(applicationContext)
+        // The music player's watcher (the Shabbos / Yom Tov lock, and the connection to the Zemer app that the lock and the approved-artist
+        // gate rely on) starts with the app, not only when the music tile or the player is first drawn: without it, music started in the Zemer
+        // app would not be stopped for Shabbos on a screen that has no music tile.
+        try {
+            MusicPlayer.init(applicationContext)
+        } catch (e: Exception) {
+            EventLog.log("Music", "Couldn't start the music watcher: " + e.javaClass.simpleName)
+        }
         applySettings(Prefs.current)
         lifecycleScope.launch { Prefs.settings.collect { applySettings(it) } }
         lifecycleScope.launch {

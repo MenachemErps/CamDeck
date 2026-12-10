@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
 import android.util.LruCache
 import app.camdeck.rip.RipHttp
 import app.camdeck.util.NetBudget
@@ -14,19 +15,35 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Cover and artist pictures for the Zemer screens. Encrypted addresses only (the same pictures the Zemer app shows), fetched
- * one at a time behind the camera video like the other background transfers, kept in memory only, and never retried after a failure.
+ * one at a time behind the camera video like the other background transfers, and kept in memory only. A picture that couldn't be
+ * loaded is left alone for ten minutes and then tried again, so one bad moment of Wi-Fi doesn't leave an empty square until the app restarts.
  */
 object ZemerArt {
     private val SECURE = "https" + ":" + "//"
     private val OWN_RESOURCE = "android.resource" + ":" + "//" + ZemerRemote.PACKAGE + "/"
+    private const val RETRY_AFTER_MS = 10 * 60_000L
 
     private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
-    private val failed = ConcurrentHashMap.newKeySet<String>()
+
+    /** Address -> when it last failed (elapsed realtime). */
+    private val failed = ConcurrentHashMap<String, Long>()
+
+    private fun recentlyFailed(uri: String): Boolean {
+        val at = failed[uri] ?: return false
+        if (SystemClock.elapsedRealtime() - at < RETRY_AFTER_MS) return true
+        failed.remove(uri)
+        return false
+    }
+
+    private fun fail(uri: String) {
+        if (failed.size > 2000) failed.clear()
+        failed[uri] = SystemClock.elapsedRealtime()
+    }
 
     suspend fun load(context: Context, uri: String, maxPx: Int): Bitmap? {
-        if (uri.isBlank() || uri in failed) return null
+        if (uri.isBlank() || recentlyFailed(uri)) return null
         val key = "$uri|$maxPx"
         cache.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
@@ -42,7 +59,7 @@ object ZemerArt {
                 }
                 val bmp = decode(bytes, maxPx)
                 if (bmp == null) {
-                    failed.add(uri)
+                    fail(uri)
                 } else {
                     cache.put(key, bmp)
                 }
@@ -50,7 +67,7 @@ object ZemerArt {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                failed.add(uri)
+                fail(uri)
                 null
             }
         }
