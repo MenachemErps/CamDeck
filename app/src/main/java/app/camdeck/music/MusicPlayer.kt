@@ -25,6 +25,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Prefs
@@ -82,15 +83,22 @@ import java.util.concurrent.Executors
  *    and speakers with a display show the title;
  *  - sleep timer: stops after 15-90 minutes (fading out over the last 10 seconds) or at the end
  *    of the track;
- *  - Play next / Add to queue / Remove from Up next, like other music players (tablet and network songs).
+ *  - Play next / Add to queue / Remove from Up next / Move to play next / Move to end, like other music players (tablet and
+ *    network songs). See "Queue order" below for how they work with shuffle.
+ *
+ * Queue order and shuffle: the queue ([queue], the player's media items) keeps the order the songs were added in; with shuffle on,
+ * the player plays them in its shuffle order, and Up next ([upNext]) shows that play order. Media3's default shuffle order puts a song
+ * added to the queue at a random place, so before, Play next with shuffle on did not play the song next. Now [enqueue] and
+ * [moveInQueue] set the shuffle order themselves ([placeInPlayOrder]) so the song really plays next (or last). With shuffle off they
+ * move the song in the queue itself.
  *
  * Zemer ([ZemerLibrary], [ZemerRemote], [ZemerPlan]): the approved artists' songs are ordinary [Track]s of the library, grouped into
  * real albums (with [Track.trackNo]). Starting one hands the playing to the Zemer app (its sound, its queue) through a Media3
  * remote, and from then on [state], [position], the queue (Up next), shuffle and repeat follow what Zemer reports, so the tile,
  * the strip, the big player and its buttons look and work the same as for any other album. A tapped song starts its own album
  * at that song; Play all / Shuffle / an artist start every album in turn (Zemer plays one album at a time, so the next one is
- * started when the last ends). While Zemer is the source the end-of-track sleep timer isn't available, and the queue isn't saved
- * for a restart. Starting a track from the other source pauses the one that was playing.
+ * started when the last ends). While Zemer is the source the end-of-track sleep timer isn't available, the queue can't be edited,
+ * and the queue isn't saved for a restart. Starting a track from the other source pauses the one that was playing.
  *
  * Keeping it light (it runs next to the live cameras for hours):
  *  - [state] only changes when something the screen shows changes (track, play/pause, lock,
@@ -129,9 +137,18 @@ object MusicPlayer {
          * is 2003), so a two-disc album stays in disc order.
          */
         val trackNo: Int = 0,
+        /**
+         * The album's artist (the ALBUMARTIST tag), or empty when the file has none. Music players list an album, and group the
+         * Artists view, under it, so a compilation ("Various Artists") or a song with a guest singer stays with its album instead of
+         * making a new artist for every singer. Tablet songs: Android's media library (Android 11 and newer); network songs: the
+         * file's tags ([NetTags]). Use [listArtist] to read it.
+         */
+        val albumArtist: String = "",
     ) {
         val isNetwork: Boolean get() = remote.isNotEmpty()
         val isZemer: Boolean get() = zemer.isNotEmpty()
+        /** The artist the song is listed under: the album artist when known, else the song's own artist. */
+        val listArtist: String get() = albumArtist.trim().ifBlank { artist.trim() }
         val uri: Uri
             get() = when {
                 isZemer -> Uri.EMPTY
@@ -157,7 +174,7 @@ object MusicPlayer {
         val sleepText: String = "",
         /** Tracks in the queue; changes when a new queue starts or a track is added or removed (the Up next list follows it). */
         val queueSize: Int = 0,
-        /** Goes up on every change to the queue's contents, so Up next redraws even when the size stays the same. */
+        /** Goes up on every change to the queue's contents or order, so Up next redraws even when the size stays the same. */
         val queueVersion: Int = 0,
     )
 
@@ -296,26 +313,32 @@ object MusicPlayer {
         return if (p.isEmpty()) TABLET_ROOT else "$TABLET_ROOT/$p"
     }
 
+    /** Android's media library writes "<unknown>" for a missing artist. */
+    private fun tagOrEmpty(s: String?): String = (s ?: "").let { if (it == "<unknown>") "" else it }
+
     private suspend fun loadLocal(ctx: Context): Pair<List<Track>, String?> = withContext(Dispatchers.IO) {
         val out = ArrayList<Track>()
         // Everything 20 seconds or longer that isn't a ringtone, alarm or notification (so shiurim show too).
         val folderCol = if (Build.VERSION.SDK_INT >= 29) "relative_path" else "_data"
+        // "album_artist" is a column of the media library from Android 11 (API 30).
+        val hasAlbumArtist = Build.VERSION.SDK_INT >= 30
         // "track" is the track tag (disc times 1000 plus track), so albums play in their real order, as in other music players.
-        val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration", folderCol, "track")
+        val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration", folderCol, "track") +
+            (if (hasAlbumArtist) arrayOf("album_artist") else emptyArray())
         val sel = "duration >= 20000 AND is_ringtone = 0 AND is_notification = 0 AND is_alarm = 0"
         try {
             ctx.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null, "title COLLATE NOCASE ASC")?.use { c ->
                 while (c.moveToNext()) {
-                    val artist = (c.getString(2) ?: "").let { if (it == "<unknown>") "" else it }
                     out += Track(
                         id = c.getLong(0),
                         title = (c.getString(1) ?: "").ifBlank { "Untitled" },
-                        artist = artist,
+                        artist = tagOrEmpty(c.getString(2)),
                         album = c.getString(3) ?: "",
                         albumId = c.getLong(4),
                         durationMs = c.getLong(5),
                         folder = localFolder(c.getString(6), folderCol == "_data"),
                         trackNo = (if (c.isNull(7)) 0 else c.getInt(7)).coerceAtLeast(0),
+                        albumArtist = if (hasAlbumArtist) tagOrEmpty(c.getString(8)) else "",
                     )
                 }
             }
@@ -368,7 +391,11 @@ object MusicPlayer {
                 list.isEmpty() -> "No music found."
                 else -> ""
             }
-            EventLog.log("Music", "Library: ${local.size} on the tablet (${local.count { it.trackNo > 0 }} with a track number), ${network.size} on network shares, ${zemer.size} from Zemer")
+            EventLog.log(
+                "Music",
+                "Library: ${local.size} on the tablet (${local.count { it.trackNo > 0 }} with a track number, " +
+                    "${local.count { it.albumArtist.isNotBlank() }} with an album artist), ${network.size} on network shares, ${zemer.size} from Zemer"
+            )
         } finally {
             _loading.value = false
         }
@@ -390,8 +417,8 @@ object MusicPlayer {
 
     /**
      * Album art, or null (the note icon shows). Tablet tracks: from Android's media library.
-     * Network tracks: art saved by [MusicCache] (from the file itself, or a cover.jpg / folder.jpg
-     * in its folder, looked up on the share once in the background). Zemer songs: the picture Zemer gives for them.
+     * Network tracks: art saved by [MusicCache] (a picture in the album's folder, or the one inside the file, looked up on the
+     * share once in the background). Zemer songs: the picture Zemer gives for them.
      * Cached; read off the main thread.
      */
     suspend fun art(ctx: Context, t: Track, px: Int): Bitmap? {
@@ -435,6 +462,7 @@ object MusicPlayer {
         id = j.optLong("id"), title = j.optString("t").ifBlank { "Untitled" }, artist = j.optString("a"),
         album = j.optString("al"), albumId = j.optLong("ai"), durationMs = j.optLong("d"),
         remote = j.optString("r"), folder = j.optString("f"), trackNo = j.optInt("n").coerceAtLeast(0),
+        albumArtist = j.optString("aa"),
     )
 
     /** The saved network list, or null when there is none, the shares changed, or it is a day old. */
@@ -486,6 +514,7 @@ object MusicPlayer {
                 .setTitle(t.title)
                 .setArtist(t.artist.ifBlank { null })
                 .setAlbumTitle(t.album.ifBlank { null })
+                .setAlbumArtist(t.albumArtist.ifBlank { null })
                 .build()
         )
         .build()
@@ -645,9 +674,13 @@ object MusicPlayer {
     /** True when [t] can be put in the queue with [enqueue]: a tablet or network song (Zemer keeps its own queue). */
     fun canEnqueue(t: Track): Boolean = !t.isZemer
 
+    /** True when the queue shown in Up next can be edited (remove, move): the app's own player is the one playing. */
+    val queueEditable: Boolean get() = source == Source.LOCAL && player != null && queue.isNotEmpty()
+
     /**
      * Play next ([next] = true: right after the song playing) or Add to queue (at the end), the way other music players do it.
      * Tablet and network songs only. When nothing of the app's own is playing (or Zemer is), the song simply starts.
+     * With shuffle on, the song is also placed in the play order (next, or last), see [placeInPlayOrder].
      * Returns false when it couldn't (a Zemer song, or the Shabbos / Yom Tov lock).
      */
     fun enqueue(t: Track, next: Boolean): Boolean {
@@ -659,6 +692,7 @@ object MusicPlayer {
             val at = if (next) (p.currentMediaItemIndex + 1).coerceIn(0, queue.size) else queue.size
             p.addMediaItem(at, itemOf(t))
             queue = ArrayList(queue).apply { add(at, t) }
+            if (p.shuffleModeEnabled) placeInPlayOrder(p, at, next)
             queueVersion++
             if (t.isNetwork) p.setWakeMode(C.WAKE_MODE_NETWORK)
             EventLog.log("Music", (if (next) "Play next: " else "Added to the queue: ") + "\u201C${t.title}\u201D")
@@ -683,6 +717,62 @@ object MusicPlayer {
         publish()
         saveResume()
         prefetchNext()
+    }
+
+    /**
+     * Moves the track at queue [index] (from the Up next list) to play right after the song playing ([toNext]) or last. The song
+     * playing can't be moved; not while Zemer plays. Shuffle off: the song moves in the queue itself. Shuffle on: the queue stays as
+     * it is and only the play order changes ([placeInPlayOrder]), which is what Up next shows.
+     */
+    fun moveInQueue(index: Int, toNext: Boolean) = safely("move") {
+        if (source == Source.ZEMER) return@safely
+        val p = player ?: return@safely
+        val cur = p.currentMediaItemIndex
+        if (index !in queue.indices || index == cur || index >= p.mediaItemCount) return@safely
+        if (p.shuffleModeEnabled) {
+            placeInPlayOrder(p, index, toNext)
+        } else {
+            // moveMediaItem's target is the place after the move: right after the song playing, or the end.
+            val target = if (toNext) (if (index < cur) cur else cur + 1) else queue.size - 1
+            if (target == index) return@safely
+            p.moveMediaItem(index, target)
+            queue = ArrayList(queue).apply { add(target, removeAt(index)) }
+        }
+        queueVersion++
+        publish()
+        saveResume()
+        prefetchNext()
+    }
+
+    /** The queue indexes in the order the player plays them with shuffle on (its shuffle order). */
+    private fun shuffledOrder(p: ExoPlayer): MutableList<Int> {
+        val tl = p.currentTimeline
+        val out = ArrayList<Int>()
+        if (tl.isEmpty) return out
+        var i = tl.getFirstWindowIndex(true)
+        while (i != C.INDEX_UNSET && out.size < tl.windowCount) {
+            out += i
+            i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, true)
+        }
+        return out
+    }
+
+    /**
+     * With shuffle on: puts queue [index] right after the song playing ([afterCurrent]) or last in the play order, keeping the rest of
+     * the shuffled order as it was. Media3 plays in the shuffle order it is given ([ShuffleOrder.DefaultShuffleOrder] with explicit
+     * indexes), so the song really plays next.
+     */
+    private fun placeInPlayOrder(p: ExoPlayer, index: Int, afterCurrent: Boolean) {
+        val order = shuffledOrder(p)
+        if (order.size != p.mediaItemCount || index !in order) return
+        order.removeAll { it == index }
+        if (afterCurrent) {
+            val cur = order.indexOf(p.currentMediaItemIndex)
+            order.add((cur + 1).coerceIn(0, order.size), index)
+        } else {
+            order.add(index)
+        }
+        p.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), System.nanoTime()))
     }
 
     /**
@@ -945,7 +1035,7 @@ object MusicPlayer {
 
     private fun trackJson(t: Track): JSONObject = JSONObject()
         .put("id", t.id).put("t", t.title).put("a", t.artist).put("al", t.album).put("ai", t.albumId)
-        .put("d", t.durationMs).put("r", t.remote).put("f", t.folder).put("n", t.trackNo)
+        .put("d", t.durationMs).put("r", t.remote).put("f", t.folder).put("n", t.trackNo).put("aa", t.albumArtist)
 
     /**
      * Saves where the music is. Two entries:
@@ -955,6 +1045,7 @@ object MusicPlayer {
      *    playing, on pause and on every track change.
      * Before, all 400 tracks were turned into text and written every 15 seconds. Both writes now
      * happen on a background thread, in order. Nothing is saved while Zemer is the source (Zemer keeps its own queue).
+     * The shuffled play order isn't saved: after a restart, shuffle starts a new order.
      */
     private fun saveResume() {
         if (source == Source.ZEMER) return

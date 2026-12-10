@@ -318,8 +318,8 @@ object NetShares {
     }
 
     /**
-     * One network song. With its tags ([NetTags]) it is listed the way other music players do it: title, artist, album, track
-     * number and length from the file, and the songs of one album together (by album artist and album; without an album artist,
+     * One network song. With its tags ([NetTags]) it is listed the way other music players do it: title, artist, album artist, album,
+     * track number and length from the file, and the songs of one album together (by album artist and album; without an album artist,
      * by album within its folder). Without tags (not read yet, or the file has none) it is as before: the file name, the share's
      * name as the artist, and the folder as the album (and the same album id as before, so its cover and pin stay).
      */
@@ -343,6 +343,7 @@ object NetShares {
             remote = remote,
             folder = browserFolder(s, dir),
             trackNo = t?.trackNo ?: 0,
+            albumArtist = albumArtist,
         )
     }
 

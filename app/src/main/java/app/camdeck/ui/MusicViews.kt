@@ -36,8 +36,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,8 +112,8 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.compose.ui.geometry.Size as GSize
 
-// The music tile, the big player, Bluetooth, settings and Up next. The library is in MusicLibrary.kt, its rows in MusicRows.kt,
-// the Home grid in MusicHome.kt and the folder browser in MusicBrowser.kt.
+// The music tile, the big player, Bluetooth and settings. Elsewhere: the Library tab in MusicLibrary.kt, its rows in MusicRows.kt,
+// Up next in MusicQueue.kt, the Home grid in MusicHome.kt and the folder browser in MusicBrowser.kt.
 
 // ------------------------------------------------------------------ small helpers
 
@@ -729,45 +727,7 @@ fun MusicSettings() {
     NetShareSettings()
 }
 
-// ------------------------------------------------------------------ up next, now-playing touches
-
-/**
- * The Up next tab: the track playing, then what follows in play order (shuffle included). Tap one to jump to it; its menu removes it
- * (tablet and network songs). Zemer songs too: it is Zemer's own queue, shown as it is.
- */
-@Composable
-private fun MpQueue(modifier: Modifier) {
-    val st by MusicPlayer.state.collectAsState()
-    val cs = MaterialTheme.colorScheme
-    val locked = st.lockUntil != null
-    val next = remember(st.current, st.shuffle, st.repeat, st.queueSize, st.queueVersion) { MusicPlayer.upNext(200) }
-    val editable = !MusicPlayer.zemerIsSource
-    Column(modifier) {
-        val cur = st.current
-        if (cur == null) {
-            Text("Nothing is playing. Pick something in the Library tab.", color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp))
-            return@Column
-        }
-        Text("Now playing", color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
-        MpTrackRow(cur, true, enabled = true, playing = st.playing, menu = false) {}
-        Text(
-            when {
-                next.isNotEmpty() -> "Up next \u00B7 ${next.size}${if (next.size >= 200) "+" else ""} " + if (next.size == 1) "track" else "tracks"
-                st.repeat == MusicPlayer.Repeat.ALL -> "Up next: the queue starts again"
-                else -> "Nothing after this track"
-            },
-            color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp)
-        )
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            itemsIndexed(next, key = { i, (qi, _) -> "q${qi}_$i" }) { _, (qi, t) ->
-                MpTrackRow(
-                    t, false, enabled = !locked, playing = false, menu = false,
-                    onRemove = if (editable) ({ MusicPlayer.removeFromQueue(qi) }) else null,
-                ) { MusicPlayer.jumpTo(qi) }
-            }
-        }
-    }
-}
+// ------------------------------------------------------------------ now-playing touches
 
 /** Three bouncing bars, like other players show on the track that is playing. Drawn by the app, so it looks the same on every Android version. */
 @Composable
