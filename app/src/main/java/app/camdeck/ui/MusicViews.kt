@@ -103,6 +103,9 @@ import app.camdeck.data.Prefs
 import app.camdeck.music.BluetoothAudio
 import app.camdeck.music.MusicPlayer
 import app.camdeck.music.ShabbosGuard
+import app.camdeck.zemer.ZemerLock
+import app.camdeck.zemer.ZemerPrefs
+import app.camdeck.zemer.ZemerRemote
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -235,7 +238,7 @@ private fun LockBanner(until: LocalDateTime, modifier: Modifier = Modifier) {
     )
 }
 
-/** "Artist · Album", with a globe in front for tracks on a network share. */
+/** "Artist \u00B7 Album", with a globe in front for tracks on a network share. */
 private fun trackSub(t: MusicPlayer.Track): String =
     (if (t.isNetwork) "\uD83C\uDF10 " else "") + listOf(t.artist, t.album).filter { it.isNotBlank() }.distinct().joinToString(" \u00B7 ")
 
@@ -332,8 +335,9 @@ private fun MpTileProgress(durationMs: Long, sleepText: String, compact: Boolean
 // ------------------------------------------------------------------ the big player
 
 /**
- * Full-screen player. Landscape: now playing on the left, Library / Bluetooth / Settings on the
- * right. Portrait: a compact now-playing strip above the tabs.
+ * Full-screen player. Landscape: now playing on the left, Library / Up next / Zemer / Bluetooth / Settings on the
+ * right. Portrait: a compact now-playing strip above the tabs. Closing it (or a few minutes without a touch) locks the
+ * PIN-protected Zemer tab again.
  */
 @Composable
 fun MusicDialog(onDismiss: () -> Unit) {
@@ -342,6 +346,22 @@ fun MusicDialog(onDismiss: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val nowSt by MusicPlayer.state.collectAsState()
     val tint = rememberArtTint(nowSt.current)
+    val zemerUnlocked by ZemerLock.unlocked.collectAsState()
+    LaunchedEffect(zemerUnlocked) {
+        while (zemerUnlocked) {
+            delay(2_000)
+            if (AppState.idleMs() > ZemerPrefs.current().relockMinutes * 60_000L) {
+                ZemerLock.lock()
+                ZemerRemote.enforce()
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            ZemerLock.lock()
+            ZemerRemote.enforce()
+        }
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(
             Modifier
@@ -385,7 +405,7 @@ fun MusicDialog(onDismiss: () -> Unit) {
 private fun MpHeader(tab: Int, onTab: (Int) -> Unit, onClose: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         TabRow(selectedTabIndex = tab, modifier = Modifier.weight(1f), containerColor = Color.Transparent) {
-            listOf("Library", "Up next", "Bluetooth", "Settings").forEachIndexed { i, label ->
+            listOf("Library", "Up next", "Zemer", "Bluetooth", "Settings").forEachIndexed { i, label ->
                 Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(label) })
             }
         }
@@ -398,7 +418,8 @@ private fun MpTabBody(tab: Int, modifier: Modifier) {
     when (tab) {
         0 -> MpLibrary(modifier)
         1 -> MpQueue(modifier)
-        2 -> MpBluetooth(modifier)
+        2 -> ZemerBrowser(modifier)
+        3 -> MpBluetooth(modifier)
         else -> Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             MusicSettings()
         }
@@ -466,9 +487,11 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 MpIcon(MpGlyph.NEXT, LocalContentColor.current, Modifier.size(32.dp))
             }
         }
+        // Shuffle and repeat belong to the app's own player; they are off while a Zemer song is the current one.
+        val ownPlayer = cur?.isZemer != true
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = st.shuffle, onClick = { MusicPlayer.setShuffle(!st.shuffle) }, label = { Text("Shuffle") }, enabled = !locked)
-            FilterChip(selected = st.repeat != MusicPlayer.Repeat.OFF, onClick = { MusicPlayer.cycleRepeat() }, label = { Text(st.repeat.label) }, enabled = !locked)
+            FilterChip(selected = st.shuffle, onClick = { MusicPlayer.setShuffle(!st.shuffle) }, label = { Text("Shuffle") }, enabled = !locked && ownPlayer)
+            FilterChip(selected = st.repeat != MusicPlayer.Repeat.OFF, onClick = { MusicPlayer.cycleRepeat() }, label = { Text(st.repeat.label) }, enabled = !locked && ownPlayer)
             FilterChip(
                 selected = st.sleepText.isNotBlank(), onClick = { MusicPlayer.cycleSleep() },
                 label = { Text(if (st.sleepText.isBlank()) "\uD83C\uDF19 Sleep timer" else "\uD83C\uDF19 " + st.sleepText) },
@@ -541,12 +564,12 @@ private fun MpVolume() {
 
 // ------------------------------------------------------------------ library
 
-private enum class LibMode(val label: String) { FOLDERS("Folders"), SONGS("Songs"), ALBUMS("Albums") }
+private enum class LibMode(val label: String) { FOLDERS("Folders"), ARTISTS("Artists"), SONGS("Songs"), ALBUMS("Albums") }
 
 /**
- * Music saved on the tablet plus music on the network shares set up in the Settings tab.
- * Opens in the folder browser: "This tablet" and each network share at the top, then their
- * folders, the way they're organised on disk. Songs and Albums are flat lists. Typing in Search
+ * Music saved on the tablet, on the network shares set up in the Settings tab, and the songs of the artists approved in Zemer.
+ * Opens in the folder browser: "This tablet", "Zemer" and each network share at the top, then their
+ * folders, the way they're organised on disk. Artists, Songs and Albums are flat lists. Typing in Search
  * always shows matching songs from everywhere.
  */
 @Composable
@@ -564,7 +587,7 @@ private fun MpLibrary(modifier: Modifier) {
     val currentId = st.current?.id
     val playingNow = st.playing
     LaunchedEffect(reload) {
-        if (MusicPlayer.library.value.isEmpty() || reload > 0) MusicPlayer.loadLibrary(context, force = reload > 0)
+        if (!MusicPlayer.libraryLoaded || reload > 0) MusicPlayer.loadLibrary(context, force = reload > 0)
     }
     var query by rememberSaveable { mutableStateOf("") }
     var modeName by rememberSaveable { mutableStateOf(LibMode.FOLDERS.name) }
@@ -584,6 +607,11 @@ private fun MpLibrary(modifier: Modifier) {
     LaunchedEffect(view, path) { if (path.isNotEmpty() && view.folders.isEmpty() && view.tracks.isEmpty() && lib.isNotEmpty()) path = "" }
     val albums = remember(filtered) {
         filtered.groupBy { it.albumId }.values.map { g -> g.sortedBy { it.title.lowercase() } }.sortedBy { it.first().album.lowercase() }
+    }
+    val artists = remember(filtered) {
+        filtered.groupBy { it.artist.trim().ifBlank { "Unknown artist" } }.values
+            .map { g -> g.sortedBy { it.title.lowercase() } }
+            .sortedBy { it.first().artist.trim().ifBlank { "Unknown artist" }.lowercase() }
     }
     // What "Play all" / "Shuffle" play: the open folder (and everything below it), or the list shown.
     val playable = remember(lib, filtered, mode, path, searching) {
@@ -642,6 +670,11 @@ private fun MpLibrary(modifier: Modifier) {
                     itemsIndexed(filtered, key = { i, t -> "s${t.id}_$i" }) { i, t ->
                         val cur = currentId == t.id
                         MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(filtered, i) }
+                    }
+                }
+                mode == LibMode.ARTISTS -> {
+                    itemsIndexed(artists, key = { i, g -> "r${g.first().artist}_$i" }) { _, g ->
+                        MpArtistRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0) }
                     }
                 }
                 mode == LibMode.ALBUMS -> {
@@ -720,6 +753,29 @@ private fun MpAlbumRow(tracks: List<MusicPlayer.Track>, enabled: Boolean, onClic
             val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
             Text(
                 Bidi.ltrLine((if (first.isNetwork) "\uD83C\uDF10 " else "") + "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
+                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (enabled) Text("Play", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** An artist with all of their tracks (from the tablet, the shares and Zemer together). Tap to play them. */
+@Composable
+private fun MpArtistRow(tracks: List<MusicPlayer.Track>, enabled: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val first = tracks.first()
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled) { onClick() }
+            .alpha(if (enabled) 1f else 0.5f).padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        MpArt(first, 56.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(Bidi.ltrLine(first.artist.trim().ifBlank { "Unknown artist" }), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}",
                 color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
@@ -828,7 +884,7 @@ private fun MpDeviceRow(d: BluetoothAudio.Dev, action: String, busy: Boolean, on
 
 // ------------------------------------------------------------------ settings
 
-/** Settings → Music, and the Settings tab of the big player. */
+/** Settings \u2192 Music, and the Settings tab of the big player. */
 @Composable
 fun MusicSettings() {
     rememberMusicReady()
@@ -873,7 +929,7 @@ fun MusicSettings() {
             "Uses Hebcal's candle lighting and havdalah for the location in Settings \u2192 Weather, so Yom Tov is included. " +
                 "As a safety net, every Shabbos is also locked using times worked out on the tablet, even with no internet. " +
                 "With no location set, CamDeck can't know Yom Tov and locks Friday noon through Saturday midnight. " +
-                "The lock covers network music too."
+                "The lock covers network music and Zemer too."
         )
     }
     MusicCacheSettings()
@@ -897,6 +953,13 @@ private fun MpQueue(modifier: Modifier) {
         }
         Text("Now playing", color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
         MpTrackRow(cur, true, enabled = true, playing = st.playing) {}
+        if (cur.isZemer) {
+            Text(
+                "This song is playing from Zemer. Zemer decides what comes next, so there is no list here.",
+                color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp)
+            )
+            return@Column
+        }
         Text(
             when {
                 next.isNotEmpty() -> "Up next \u00B7 ${next.size}${if (next.size >= 200) "+" else ""} " + if (next.size == 1) "track" else "tracks"
