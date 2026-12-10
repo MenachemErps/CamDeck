@@ -203,6 +203,11 @@ object RipRunner {
                         stage = JobStage.FAILED, progress = 0f,
                         message = "CamDeck was closed while this disc was being ripped. Remove it and rip the disc again.",
                     )
+                    // Ripped, but CamDeck was closed before the album lookup finished: the names have to be typed.
+                    job.ripDone && !job.identDone && job.stage != JobStage.FAILED -> loaded += job.copy(
+                        identDone = true, needsConfirm = true, confirmed = false,
+                        meta = job.meta.copy(note = "CamDeck was closed before the album was looked up. Type the names."),
+                    ).touch()
                     else -> loaded += job.touch()
                 }
             }
@@ -267,7 +272,8 @@ object RipRunner {
             change(app, id) { it.copy(stage = JobStage.RIPPING, tracks = tracks, discId = discId, leadOut = leadOut, message = "") }
             EventLog.log("Rip", "Disc: " + audio.size + " audio tracks, disc id " + (discId ?: "none") + ", drive " + model)
             ensureUploader(app)
-            identJob = scope.launch(Dispatchers.IO) { identify(app, id, audio, discId, photo) }
+            val lookup = scope.launch(Dispatchers.IO) { identify(app, id, audio, discId, photo) }
+            identJob = lookup
 
             val cfg = RipPrefs.currentConfig()
             val ripper = CdRipper(dr, RipOptions(speedX = cfg.speedX, sectorsPerRead = 26, retries = 3, useC2 = cfg.useC2, abortOnError = false, offsetSamples = 0))
@@ -278,17 +284,18 @@ object RipRunner {
                 val part = File(d, String.format(Locale.US, "t%02d.flac.part", i + 1))
                 val fin = ripFile(d, i)
                 val total = (t.endLba - t.startLba).coerceAtLeast(0).toLong() * 588L
-                var res: RipResult? = null
+                var errs = 0
                 FileOutputStream(part).buffered(1 shl 16).use { os ->
                     val sink = FlacSink(os, total, cfg.flacLevel)
                     try {
-                        res = ripper.rip(t.startLba, t.endLba, leadOut, sink, { p ->
+                        val res = ripper.rip(t.startLba, t.endLba, leadOut, sink, { p ->
                             val now = System.currentTimeMillis()
                             if (now - lastEmit > 400) {
                                 lastEmit = now
                                 change(app, id, persist = false) { it.copy(progress = (i + p) / audio.size, currentTrack = i + 1) }
                             }
                         }, { checkCancel(id) })
+                        errs = res.errorSectors
                         sink.finish()
                     } catch (e: Exception) {
                         sink.abort()
@@ -296,7 +303,6 @@ object RipRunner {
                     }
                 }
                 if (!part.renameTo(fin)) throw IOException("Couldn't save track " + (i + 1) + " on the tablet.")
-                val errs = res?.errorSectors ?: 0
                 if (errs > 0) withErrors++
                 change(app, id) { j ->
                     j.copy(
@@ -309,7 +315,7 @@ object RipRunner {
             if (cfg.ejectWhenDone) {
                 try { dr.eject() } catch (e: Exception) { EventLog.log("Rip", "Couldn't open the tray: " + why(e)) }
             }
-            identJob.join()
+            lookup.join()
             val note = if (withErrors > 0) "$withErrors track(s) had unreadable spots. The disc may be scratched or dirty." else ""
             change(app, id) { it.copy(progress = 1f, message = note).touch() }
             wake.trySend(Unit)
@@ -335,22 +341,19 @@ object RipRunner {
             EventLog.log("Rip", "Album lookup failed: " + e.javaClass.simpleName)
             Identified(AlbumMeta(source = MetaSource.NONE, note = "The album couldn't be looked up: " + why(e)), null, "", true)
         }
-        var cover = r.cover
-        var note = r.coverNote
-        if (cover != null && note == "Your photo" && !cfg.photoAsCover) {
-            cover = null
-            note = ""
-        }
-        if (cover != null) {
+        val picture = r.cover
+        val skipPhoto = picture != null && r.coverNote == "Your photo" && !cfg.photoAsCover
+        var saved = false
+        if (picture != null && !skipPhoto) {
             try {
-                File(dir(app, id), "cover.img").writeBytes(cover.data)
+                File(dir(app, id), "cover.img").writeBytes(picture.data)
+                saved = true
             } catch (e: Exception) {
-                cover = null
-                note = ""
+                EventLog.log("Rip", "Couldn't keep the cover picture: " + e.javaClass.simpleName)
             }
         }
-        val has = cover != null
-        change(app, id) { it.copy(meta = r.meta, needsConfirm = r.needsConfirm, confirmed = !r.needsConfirm, identDone = true, hasCover = has, coverNote = note).touch() }
+        val note = if (saved) r.coverNote else ""
+        change(app, id) { it.copy(meta = r.meta, needsConfirm = r.needsConfirm, confirmed = !r.needsConfirm, identDone = true, hasCover = saved, coverNote = note).touch() }
         EventLog.log("Rip", "Album: " + r.meta.source.label + (if (r.needsConfirm) ", needs your OK" else ""))
         ensureUploader(app)
         wake.trySend(Unit)
@@ -387,7 +390,10 @@ object RipRunner {
                 if (pw == null) pw = RipPrefs.password()
                 val secret = pw
                 if (!dest.ready || secret == null) {
-                    change(app, job.id) { it.copy(message = "Set up the network destination in Settings \u2192 Rip CDs. The ripped files stay on the tablet until then.") }
+                    val msg = "Set up the network destination in Settings \u2192 Music \u2192 Rip CDs" +
+                        if (job.ripDone) ", then press Retry. The ripped files stay on the tablet." else ". The ripped files stay on the tablet until then."
+                    // A finished rip stops here (so the notification can go away); one still ripping just carries the message.
+                    change(app, job.id) { j -> if (j.ripDone) j.copy(stage = JobStage.FAILED, message = msg) else j.copy(message = msg) }
                     break
                 }
                 try {
