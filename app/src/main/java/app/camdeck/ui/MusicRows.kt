@@ -40,8 +40,9 @@ import app.camdeck.music.MusicPlayer
  * One track in a list. Everything it shows comes in as parameters, so a row only redraws when
  * its own track becomes (or stops being) the one playing. Before, every row also listened to
  * the player and redrew twice a second while music played.
- * The menu button (tablet and network songs) has Play next and Add to queue, like other music players; in Up next it can also
- * remove the song ([onRemove]). [menu] = false hides Play next / Add to queue.
+ * The menu button (tablet and network songs) has Play next and Add to queue, like other music players. In Up next ([onRemove] set)
+ * it has Move to play next, Move to end and Remove from Up next: a move takes the song out of the queue and puts it back right
+ * after the song playing, or at the end. [menu] = false hides Play next / Add to queue.
  */
 @Composable
 internal fun MpTrackRow(
@@ -76,6 +77,7 @@ internal fun MpTrackRow(
         else if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
         val canAdd = menu && enabled && MusicPlayer.canEnqueue(t)
         val canRemove = onRemove != null && enabled
+        val canMove = canRemove && MusicPlayer.canEnqueue(t)
         if (canAdd || canRemove) {
             Box {
                 var menuOpen by remember { mutableStateOf(false) }
@@ -86,6 +88,16 @@ internal fun MpTrackRow(
                     if (canAdd) {
                         DropdownMenuItem(text = { Text("Play next") }, onClick = { menuOpen = false; MusicPlayer.enqueue(t, next = true) })
                         DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menuOpen = false; MusicPlayer.enqueue(t, next = false) })
+                    }
+                    if (canMove) {
+                        DropdownMenuItem(
+                            text = { Text("Move to play next") },
+                            onClick = { menuOpen = false; onRemove?.invoke(); MusicPlayer.enqueue(t, next = true) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move to end") },
+                            onClick = { menuOpen = false; onRemove?.invoke(); MusicPlayer.enqueue(t, next = false) },
+                        )
                     }
                     if (canRemove) {
                         DropdownMenuItem(text = { Text("Remove from Up next") }, onClick = { menuOpen = false; onRemove?.invoke() })
