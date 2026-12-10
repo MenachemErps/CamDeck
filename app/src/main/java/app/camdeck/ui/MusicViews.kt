@@ -335,9 +335,9 @@ private fun MpTileProgress(durationMs: Long, sleepText: String, compact: Boolean
 // ------------------------------------------------------------------ the big player
 
 /**
- * Full-screen player. Landscape: now playing on the left, Library / Up next / Zemer / Bluetooth / Settings on the
- * right. Portrait: a compact now-playing strip above the tabs. Closing it (or a few minutes without a touch) locks the
- * PIN-protected Zemer tab again.
+ * Full-screen player. Landscape: now playing on the left, Library / Up next / Zemer / Rip CDs / Bluetooth on the right. Portrait: a compact
+ * now-playing strip above the tabs. The settings of the music player, Zemer and the ripper are in Settings (behind the Settings PIN), not here.
+ * Closing it (or a few minutes without a touch) locks the PIN-protected Zemer tab again.
  */
 @Composable
 fun MusicDialog(onDismiss: () -> Unit) {
@@ -404,8 +404,8 @@ fun MusicDialog(onDismiss: () -> Unit) {
 @Composable
 private fun MpHeader(tab: Int, onTab: (Int) -> Unit, onClose: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TabRow(selectedTabIndex = tab, modifier = Modifier.weight(1f), containerColor = Color.Transparent) {
-            listOf("Library", "Up next", "Zemer", "Bluetooth", "Settings").forEachIndexed { i, label ->
+        TabRow(selectedTabIndex = tab.coerceIn(0, 4), modifier = Modifier.weight(1f), containerColor = Color.Transparent) {
+            listOf("Library", "Up next", "Zemer", "Rip CDs", "Bluetooth").forEachIndexed { i, label ->
                 Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(label) })
             }
         }
@@ -419,10 +419,8 @@ private fun MpTabBody(tab: Int, modifier: Modifier) {
         0 -> MpLibrary(modifier)
         1 -> MpQueue(modifier)
         2 -> ZemerBrowser(modifier)
-        3 -> MpBluetooth(modifier)
-        else -> Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            MusicSettings()
-        }
+        3 -> RipPanel(modifier)
+        else -> MpBluetooth(modifier)
     }
 }
 
@@ -566,7 +564,7 @@ private fun MpVolume() {
 private enum class LibMode(val label: String) { FOLDERS("Folders"), ARTISTS("Artists"), SONGS("Songs"), ALBUMS("Albums") }
 
 /**
- * Music saved on the tablet, on the network shares set up in the Settings tab, and the songs of the artists approved in Zemer.
+ * Music saved on the tablet, on the network shares set up in Settings \u2192 Music, and the songs of the artists approved in Zemer.
  * Opens in the folder browser: "This tablet", "Zemer" and each network share at the top, then their
  * folders, the way they're organised on disk. Artists, Songs and Albums are flat lists. Typing in Search
  * always shows matching songs from everywhere. A tapped song plays on through its list; Play all, Shuffle, an album and an
@@ -659,7 +657,7 @@ private fun MpLibrary(modifier: Modifier) {
         if (lib.isEmpty() && !loading) {
             Text(
                 "No music yet. Copy audio files into the tablet's Music folder (USB cable, Google Drive or My Files), " +
-                    "or add a network share in the Settings tab, then tap Refresh.",
+                    "or add a network share in Settings \u2192 Music, then tap Refresh.",
                 color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp)
             )
         }
@@ -886,7 +884,7 @@ private fun MpDeviceRow(d: BluetoothAudio.Dev, action: String, busy: Boolean, on
 
 // ------------------------------------------------------------------ settings
 
-/** Settings \u2192 Music, and the Settings tab of the big player. */
+/** Settings \u2192 Music: the music tile, the Shabbos and Yom Tov lock, the network music cache and shares, and Zemer. */
 @Composable
 fun MusicSettings() {
     rememberMusicReady()
