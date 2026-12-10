@@ -7,7 +7,6 @@ import app.camdeck.data.Prefs
 import app.camdeck.info.HebcalMonth
 import app.camdeck.util.SunCalc
 import java.time.DayOfWeek
-import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -18,7 +17,9 @@ import java.time.YearMonth
  * 1. Hebcal's candle-lighting and havdalah times for the weather location (the same data as the
  *    calendar). These include Yom Tov and back-to-back Yom Tov / Shabbos: a lock runs from a candle
  *    lighting (minus a margin) to the next havdalah (plus a margin), skipping the second-night
- *    candle lightings inside it.
+ *    candle lightings inside it. When a havdalah is missing from the data, the candle lightings that
+ *    follow within about a day are chained into the same run (see [YomTovChain]), so no day of a
+ *    two-day Yom Tov is left unlocked.
  * 2. Safety net, always added: this week's and next week's Shabbos, worked out on the tablet
  *    (sunset minus the candle-lighting minutes, to tzeis), so it works with no internet. With no
  *    location at all, Friday noon to Saturday 11:59 PM is locked.
@@ -67,16 +68,10 @@ object ShabbosGuard {
 
         val ym = YearMonth.from(now)
         val items = listOf(ym.minusMonths(1), ym, ym.plusMonths(1)).flatMap { data[it.toString()].orEmpty() }
-        val candles = items.filter { it.category == "candles" }.mapNotNull { it.time }.distinct().sorted()
-        val ends = items.filter { it.category == "havdalah" }.mapNotNull { it.time }.distinct().sorted()
-        var lastEnd: LocalDateTime? = null
-        for (c in candles) {
-            val le = lastEnd
-            if (le != null && c.isBefore(le)) continue          // second night of Yom Tov, Shabbos after Yom Tov
-            val e = ends.firstOrNull { it.isAfter(c) && Duration.between(c, it).toHours() < 100 }
-            val end = e ?: estimatedEnd(c, s)
-            lastEnd = end
-            out += Window(c.minusMinutes(before), end.plusMinutes(after), e == null)
+        val candles = items.filter { it.category == "candles" }.mapNotNull { it.time }
+        val ends = items.filter { it.category == "havdalah" }.mapNotNull { it.time }
+        for (span in YomTovChain.build(candles, ends) { estimatedEnd(it, s) }) {
+            out += Window(span.start.minusMinutes(before), span.end.plusMinutes(after), span.estimated)
         }
 
         var fri = now.toLocalDate()
