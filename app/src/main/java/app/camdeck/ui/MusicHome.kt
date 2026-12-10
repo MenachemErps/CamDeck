@@ -9,7 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,12 +34,14 @@ import app.camdeck.zemer.ZemerNames
 
 /**
  * The first page of the music library: every album from every source (this tablet, the network shares and Zemer) as one scrolling grid
- * of cover tiles. [albums] is one list of songs per album, already in album order and sorted by album name. Tap a tile to open the
- * album and pick a song; the Play button on a tile plays the album from its first song.
+ * of cover tiles. [albums] is one list of songs per album, already in album order and sorted by album name. [recent] are the albums
+ * opened or played most recently (newest first); they are shown as a row on top. Tap a tile to open the album and pick a song; the
+ * Play button on a tile plays the album from its first song.
  */
 @Composable
 internal fun MpAlbumHome(
     albums: List<List<MusicPlayer.Track>>,
+    recent: List<List<MusicPlayer.Track>>,
     canPlay: Boolean,
     modifier: Modifier,
     onOpen: (Long) -> Unit,
@@ -47,10 +54,31 @@ internal fun MpAlbumHome(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (recent.isNotEmpty()) {
+            item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
+                Column {
+                    MpHomeLabel("Continue listening")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(recent, key = { it.first().albumId }) { group ->
+                            MpAlbumTile(group, canPlay, { onOpen(group.first().albumId) }, { onPlay(group) }, Modifier.width(140.dp))
+                        }
+                    }
+                    MpHomeLabel("All albums \u00B7 ${albums.size}")
+                }
+            }
+        }
         items(albums, key = { it.first().albumId }) { group ->
             MpAlbumTile(group, canPlay, { onOpen(group.first().albumId) }, { onPlay(group) })
         }
     }
+}
+
+@Composable
+private fun MpHomeLabel(text: String) {
+    Text(
+        text, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+    )
 }
 
 /** The name shown for an album: songs whose album isn't known yet (Zemer's "Other songs") are the artist's singles. */
@@ -71,12 +99,14 @@ internal fun albumTileSource(first: MusicPlayer.Track): String = when {
 }
 
 @Composable
-private fun MpAlbumTile(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpen: () -> Unit, onPlay: () -> Unit) {
+private fun MpAlbumTile(
+    tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpen: () -> Unit, onPlay: () -> Unit, modifier: Modifier = Modifier,
+) {
     val cs = MaterialTheme.colorScheme
     val first = tracks.first()
     val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
     val source = albumTileSource(first)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen() }) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen() }) {
         // The cover is as wide as the tile and square.
         BoxWithConstraints(Modifier.fillMaxWidth()) { MpArt(first, maxWidth) }
         Spacer(Modifier.height(6.dp))
