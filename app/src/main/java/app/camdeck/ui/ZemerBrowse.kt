@@ -72,10 +72,16 @@ private fun isArtistFolder(id: String): Boolean = id.startsWith(ZemerRemote.ARTI
 /** "A, B" becomes ["A", "B"] (Zemer joins the artists of a song with a comma and a space). */
 private fun splitCredit(credit: String): List<String> = credit.split(", ").map { it.trim() }.filter { it.isNotEmpty() }
 
+/**
+ * Why Zemer's own lists can be empty: Zemer lists only what is in its own database, and only artists on its approved list (a
+ * whitelist the Zemer app downloads and keeps up to date itself). CamDeck can't make Zemer sync, so until Zemer has, these are empty.
+ */
 private fun emptyText(tab: Int): String = when (tab) {
-    0 -> "The Zemer app's own Library has no artists in it. Zemer only lists the artists you added to its Library (in the Zemer app), so this is empty for most people. " +
-        "Use Search to find an artist and approve them, or open Zemer and add some, then press Sync."
-    1 -> "The Zemer app's own Library has no albums in it. Zemer only lists albums you added to its Library. Use Search to find songs, or open Zemer and add some, then press Sync."
+    0 -> "Zemer lists only artists that are in its own database and on its approved list, and the Zemer app updates both itself when you open it " +
+        "and let it sync. Until it has, this is empty. Open Zemer (button above), let it sync, then press Sync here. " +
+        "Meanwhile, Search can find an artist and approve them."
+    1 -> "Zemer lists only albums it has stored for artists on its approved list, and the Zemer app updates that itself when you open it and let it sync. " +
+        "Open Zemer (button above), let it sync, then press Sync here. Search works in the meantime."
     else -> "No playlists here."
 }
 
@@ -403,7 +409,7 @@ private fun ZemerSearchTab(cfg: ZemerConfig, canPlay: Boolean, seed: String?, on
         val r = result
         when (r) {
             null -> Text(
-                "Type a name and press Search. Zemer searches its own database and its filtered online results. Press Approve next to an artist to add them to the artists that play without the PIN.",
+                "Type a name and press Search. Zemer searches its own database and its online results. Press Approve next to an artist to add them to the artists that play without the PIN.",
                 color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp)
             )
             ZemerLoad.Loading -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -414,7 +420,10 @@ private fun ZemerSearchTab(cfg: ZemerConfig, canPlay: Boolean, seed: String?, on
             is ZemerLoad.Ok -> {
                 val songs = r.items.filter { it.playable }
                 if (songs.isEmpty()) {
-                    Text("Nothing found for \"" + q.trim() + "\". Zemer only shows songs by artists on its own approved list.", color = cs.onSurfaceVariant, modifier = Modifier.padding(8.dp))
+                    Text(
+                        "Nothing found for \"" + q.trim() + "\". Zemer may leave out artists that aren't on its own approved list; if you expected results, open Zemer, let it sync, and try again.",
+                        color = cs.onSurfaceVariant, modifier = Modifier.padding(8.dp)
+                    )
                 } else {
                     val names = songs.flatMap { splitCredit(it.subtitle) }.distinctBy { ZemerRules.normalize(it) }.take(16)
                     Column(Modifier.weight(1f).fillMaxWidth()) {
