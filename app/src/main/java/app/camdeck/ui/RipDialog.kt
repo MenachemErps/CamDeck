@@ -27,8 +27,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,7 +45,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import app.camdeck.AppState
-import app.camdeck.data.Prefs
 import app.camdeck.kiosk.KioskHelper
 import app.camdeck.rip.JobStage
 import app.camdeck.rip.Names
@@ -93,15 +90,16 @@ private fun rememberJpeg(bytes: ByteArray?, maxSide: Int): ImageBitmap? {
 }
 
 /**
- * Rip CDs: 1. a photo of the case (optional), 2. the drive and the disc, 3. every disc with its progress. Ripping and saving run in
- * the background (RipRunner and its service), so this screen can be closed at any time.
+ * The Rip CDs tab of the music player: 1. a photo of the case (optional), 2. the drive and the disc, 3. every disc with its progress.
+ * Ripping and saving run in the background (RipRunner and its service), so the player can be closed at any time. Where the ripped music
+ * is saved, and how discs are read, are set in Settings \u2192 Rip CDs.
  */
 @Composable
-fun RipDialog(onDismiss: () -> Unit) {
+fun RipPanel(modifier: Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
-    ReturnWhenIdle(Prefs.current.homeReturnSec, minSeconds = 300) { onDismiss() }
+    remember { RipPrefs.load(); true }
     val jobs by RipRunner.jobs.collectAsState()
     val photo by RipRunner.photo.collectAsState()
     val busy by RipRunner.busy.collectAsState()
@@ -173,123 +171,112 @@ fun RipDialog(onDismiss: () -> Unit) {
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f).trackTouches(),
-            shape = MaterialTheme.shapes.extraLarge, color = cs.surface, contentColor = cs.onSurface
-        ) {
-            Column(Modifier.fillMaxSize().padding(12.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                        Text("Rip CDs", style = MaterialTheme.typography.titleLarge)
-                        Text("You can close this screen: ripping and saving carry on in the background.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close") }
+    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(start = 4.dp)) {
+            Text("Rip CDs", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Ripping and saving carry on in the background, so you can leave this screen. " +
+                    if (dest.ready) "Saving to " + dest.display + " (change it in Settings \u2192 Rip CDs)." else "Choose where to save in Settings \u2192 Rip CDs.",
+                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
+            )
+        }
+
+        // ---- 1. photo
+        SettingsCard {
+            Text("1. Photo of the CD or its case (optional)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
+            Hint(
+                "Take it before you put the disc in. It's used to find the album if the disc isn't recognised by itself, and as the cover if no " +
+                    "official cover is found. The photo goes only to the AI service you set up, and only when the disc isn't recognised."
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (thumb != null) {
+                    Image(thumb, "Photo of the next disc", Modifier.height(96.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Fit)
                 }
-                Spacer(Modifier.height(6.dp))
-                Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // ---- 1. photo
-                    SettingsCard {
-                        Text("1. Photo of the CD or its case (optional)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
-                        Hint(
-                            "Take it before you put the disc in. It's used to find the album if the disc isn't recognised by itself, and as the cover if no " +
-                                "official cover is found. The photo goes only to the AI service you set up, and only when the disc isn't recognised."
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (thumb != null) {
-                                Image(thumb, "Photo of the next disc", Modifier.height(96.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Fit)
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FlowRowSimple(listOf<@Composable () -> Unit>(
-                                    { Button(onClick = { openCamera() }, enabled = !reading) { Text(if (photo == null) "Take photo" else "Retake") } },
-                                    { OutlinedButton(onClick = { choosePhoto() }, enabled = !reading) { Text("Choose photo") } },
-                                    { if (photo != null) TextButton(onClick = { RipRunner.setPhoto(null) }) { Text("No photo") } },
-                                ))
-                                if (reading) Text("Preparing the photo\u2026", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                            }
-                        }
-                    }
-
-                    // ---- 2. drive and disc
-                    SettingsCard {
-                        Text("2. Drive and disc", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
-                        if (drives.isEmpty()) {
-                            Hint(
-                                "No drive found. Plug the CD drive into the tablet's USB port. A SATA drive on a SATA-to-USB adapter needs its own power: " +
-                                    "a powered USB hub that also charges the tablet is the easiest way."
-                            )
-                        } else {
-                            if (drives.size > 1) {
-                                FlowRowSimple(drives.map { dv ->
-                                    @Composable {
-                                        FilterChip(selected = dv.id == drive?.id, onClick = { picked = dv.id }, label = { Text(dv.label) })
-                                    }
-                                })
-                            }
-                            drive?.let { dv ->
-                                Text(dv.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 6.dp))
-                                when {
-                                    dv.uasOnly -> Text(
-                                        "This USB adapter only talks UAS, which CamDeck can't use. Try another adapter or cable.",
-                                        style = MaterialTheme.typography.bodyMedium, color = cs.error
-                                    )
-                                    !dv.permitted -> {
-                                        Text("CamDeck needs your permission to use this drive.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-                                        Button(onClick = {
-                                            usbNote = ""
-                                            RipUsb.requestPermission(
-                                                context, dv.device,
-                                                onResult = { ok ->
-                                                    permTick++
-                                                    usbNote = if (ok) "" else "Access to the drive was refused. Press the button to ask again."
-                                                },
-                                                onNoAnswer = {
-                                                    permTick++
-                                                    usbNote = "Android hasn't answered, so no permission box may have appeared. Unplug the drive, plug it back in, " +
-                                                        "and press the button again. If you tick \"Always open CamDeck for this USB device\" when Android asks, it remembers the drive."
-                                                }
-                                            )
-                                        }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Allow access to the drive") }
-                                        if (usbNote.isNotBlank()) Text(usbNote, style = MaterialTheme.typography.bodySmall, color = Palette.Warn)
-                                    }
-                                    else -> Text("Ready.", style = MaterialTheme.typography.bodyMedium, color = Palette.Good)
-                                }
-                            }
-                        }
-                        Hint("Put the disc in, wait a moment for it to spin up, then press Start.")
-                        Button(
-                            enabled = drive != null && drive.permitted && !drive.uasOnly && !busy,
-                            onClick = {
-                                drive?.let { dv ->
-                                    message = ""
-                                    if (!RipRunner.start(context, dv.device, photo)) message = "A disc is already being read."
-                                    AppState.touch()
-                                }
-                            }
-                        ) { Text(if (busy) "Reading a disc\u2026" else "Start ripping") }
-                        if (!dest.ready) {
-                            Text(
-                                "No network destination is set yet (Settings \u2192 Rip CDs). You can rip now; the files wait on the tablet until you set it.",
-                                style = MaterialTheme.typography.bodySmall, color = Palette.Warn, modifier = Modifier.padding(top = 6.dp)
-                            )
-                        }
-                        if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodyMedium, color = cs.error, modifier = Modifier.padding(top = 6.dp))
-                    }
-
-                    // ---- 3. discs
-                    Text("3. Discs", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 4.dp))
-                    if (jobs.isEmpty()) {
-                        SettingsCard { Hint("Nothing yet. Every disc you rip shows up here with its progress.") }
-                    } else {
-                        jobs.sortedByDescending { it.created }.forEach { job -> key(job.id) { JobCard(job) } }
-                    }
-                    Spacer(Modifier.height(24.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRowSimple(listOf<@Composable () -> Unit>(
+                        { Button(onClick = { openCamera() }, enabled = !reading) { Text(if (photo == null) "Take photo" else "Retake") } },
+                        { OutlinedButton(onClick = { choosePhoto() }, enabled = !reading) { Text("Choose photo") } },
+                        { if (photo != null) TextButton(onClick = { RipRunner.setPhoto(null) }) { Text("No photo") } },
+                    ))
+                    if (reading) Text("Preparing the photo\u2026", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
             }
         }
+
+        // ---- 2. drive and disc
+        SettingsCard {
+            Text("2. Drive and disc", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
+            if (drives.isEmpty()) {
+                Hint(
+                    "No drive found. Plug the CD drive into the tablet's USB port. A SATA drive on a SATA-to-USB adapter needs its own power: " +
+                        "a powered USB hub that also charges the tablet is the easiest way."
+                )
+            } else {
+                if (drives.size > 1) {
+                    FlowRowSimple(drives.map { dv ->
+                        @Composable {
+                            FilterChip(selected = dv.id == drive?.id, onClick = { picked = dv.id }, label = { Text(dv.label) })
+                        }
+                    })
+                }
+                drive?.let { dv ->
+                    Text(dv.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 6.dp))
+                    when {
+                        dv.uasOnly -> Text(
+                            "This USB adapter only talks UAS, which CamDeck can't use. Try another adapter or cable.",
+                            style = MaterialTheme.typography.bodyMedium, color = cs.error
+                        )
+                        !dv.permitted -> {
+                            Text("CamDeck needs your permission to use this drive.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                            Button(onClick = {
+                                usbNote = ""
+                                RipUsb.requestPermission(
+                                    context, dv.device,
+                                    onResult = { ok ->
+                                        permTick++
+                                        usbNote = if (ok) "" else "Access to the drive was refused. Press the button to ask again."
+                                    },
+                                    onNoAnswer = {
+                                        permTick++
+                                        usbNote = "Android hasn't answered, so no permission box may have appeared. Unplug the drive, plug it back in, " +
+                                            "and press the button again. If you tick \"Always open CamDeck for this USB device\" when Android asks, it remembers the drive."
+                                    }
+                                )
+                            }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Allow access to the drive") }
+                            if (usbNote.isNotBlank()) Text(usbNote, style = MaterialTheme.typography.bodySmall, color = Palette.Warn)
+                        }
+                        else -> Text("Ready.", style = MaterialTheme.typography.bodyMedium, color = Palette.Good)
+                    }
+                }
+            }
+            Hint("Put the disc in, wait a moment for it to spin up, then press Start.")
+            Button(
+                enabled = drive != null && drive.permitted && !drive.uasOnly && !busy,
+                onClick = {
+                    drive?.let { dv ->
+                        message = ""
+                        if (!RipRunner.start(context, dv.device, photo)) message = "A disc is already being read."
+                        AppState.touch()
+                    }
+                }
+            ) { Text(if (busy) "Reading a disc\u2026" else "Start ripping") }
+            if (!dest.ready) {
+                Text(
+                    "No network destination is set yet (Settings \u2192 Rip CDs). You can rip now; the files wait on the tablet until you set it.",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Warn, modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+            if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodyMedium, color = cs.error, modifier = Modifier.padding(top = 6.dp))
+        }
+
+        // ---- 3. discs
+        Text("3. Discs", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 4.dp))
+        if (jobs.isEmpty()) {
+            SettingsCard { Hint("Nothing yet. Every disc you rip shows up here with its progress.") }
+        } else {
+            jobs.sortedByDescending { it.created }.forEach { job -> key(job.id) { JobCard(job) } }
+        }
+        Spacer(Modifier.height(24.dp))
     }
     if (camera) {
         PhotoCameraDialog(

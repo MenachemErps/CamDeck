@@ -6,8 +6,23 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** An approved artist. [id] is the artist's id inside Zemer; [thumb] is its picture address, kept so the list can show it. */
-data class ZemerArtist(val id: String, val name: String, val thumb: String = "")
+/**
+ * An approved artist. [id] is the artist's id inside Zemer, or "name:<lower-case name>" for an artist approved by name from a
+ * search (Zemer's search answers with songs, not with artist ids); [thumb] is its picture address, kept so the list can show it.
+ */
+data class ZemerArtist(val id: String, val name: String, val thumb: String = "") {
+    /** True for an artist approved by name: it has no Zemer id, its songs are found by searching for the name. */
+    val byName: Boolean get() = id.startsWith(NAME_PREFIX)
+
+    companion object {
+        const val NAME_PREFIX = "name:"
+
+        fun byName(name: String, thumb: String = ""): ZemerArtist {
+            val clean = name.trim()
+            return ZemerArtist(NAME_PREFIX + ZemerRules.normalize(clean), clean, thumb)
+        }
+    }
+}
 
 data class ZemerConfig(
     val enabled: Boolean = false,
@@ -22,6 +37,29 @@ data class ZemerConfig(
 ) {
     val hasPin: Boolean get() = pinHash.isNotBlank() && pinSalt.isNotBlank() && pinLength in 4..8
     val approvedNames: Set<String> get() = approved.map { ZemerRules.normalize(it.name) }.filter { it.isNotEmpty() }.toSet()
+
+    /** Is an artist of this name approved (however it was approved)? */
+    fun approves(name: String): Boolean = ZemerRules.normalize(name).let { it.isNotEmpty() && it in approvedNames }
+
+    /**
+     * [a] added to the list, once. An artist already there (same id or same name) is not added twice, and an entry with a real Zemer
+     * id is kept over one that only has a name.
+     */
+    fun withApproved(a: ZemerArtist): ZemerConfig {
+        val key = ZemerRules.normalize(a.name)
+        val same = approved.firstOrNull { it.id == a.id || ZemerRules.normalize(it.name) == key }
+        val keep = if (same == null || (same.byName && !a.byName)) a else same
+        val list = approved.filter { it !== same } + keep
+        return copy(approved = list.sortedBy { ZemerRules.normalize(it.name) })
+    }
+
+    fun withoutId(id: String): ZemerConfig = copy(approved = approved.filter { it.id != id })
+
+    /** Removes every entry of this name, whether it was approved with a Zemer id or by name. */
+    fun withoutName(name: String): ZemerConfig {
+        val key = ZemerRules.normalize(name)
+        return copy(approved = approved.filter { ZemerRules.normalize(it.name) != key })
+    }
 
     fun toJson(): JSONObject = JSONObject()
         .put("on", enabled).put("salt", pinSalt).put("hash", pinHash).put("plen", pinLength)
@@ -97,10 +135,9 @@ object ZemerPrefs {
         return c.hasPin && PinHash.verify(pin, c.pinSalt, c.pinHash)
     }
 
-    fun approve(a: ZemerArtist) = update { c ->
-        val key = ZemerRules.normalize(a.name)
-        c.copy(approved = (c.approved.filter { it.id != a.id && ZemerRules.normalize(it.name) != key } + a).sortedBy { ZemerRules.normalize(it.name) })
-    }
+    fun approve(a: ZemerArtist) = update { it.withApproved(a) }
 
-    fun unapprove(id: String) = update { c -> c.copy(approved = c.approved.filter { it.id != id }) }
+    fun unapprove(id: String) = update { it.withoutId(id) }
+
+    fun unapproveName(name: String) = update { it.withoutName(name) }
 }
