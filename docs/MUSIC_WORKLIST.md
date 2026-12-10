@@ -12,30 +12,38 @@ What they share, and what CamDeck should copy:
 - Numbers in file names ("01 - Title.mp3", "1-03 Title.flac") are used when tags have no track number.
 - Multiple queues / resume per album (Musicolet), Up next editing (add next, add to end, remove, reorder).
 - Long-press menu on every song / album / folder: Play, Play next, Add to queue, Go to album, Go to artist, Go to folder.
+- Pinning albums to the top of Home (Spotify, Apple Music).
+- Album covers: cover/folder picture in the folder, else the picture embedded in the file.
 - Sort options per view (name, track, date added, duration) and a letter jump bar for long lists.
 - Tag editor and file operations (move, copy, rename) in Musicolet; CamDeck keeps the share read-only on purpose.
 
 ## Work items
-1. DONE (PR 95): Natural sort for folders and songs; track order from file names when tags have none
-   (network files "01 - x.mp3", "1-03 x.flac", and titles like "01 - Name"). File: ui/MusicBrowser.kt.
-2. DONE (PR 96): Real track and disc numbers from Android's media library (MediaStore "track" column) for tablet music,
-   kept in the saved queue and the network index. File: music/MusicPlayer.kt.
-2b. IN PROGRESS (PR 97): Library lists in natural order (albums, artists); an artist plays album by album in track
-   order (before: title order); recent albums saved off the main thread (handoff item). File: ui/MusicViews.kt.
-3. TODO: Network shares: read track number, album artist, year from the file tags during the scan (NetShares.kt), at
-   background pace, cached per file size+date.
-4. TODO: Album artist instead of first-artist for tablet/NAS albums (compilations stop splitting into many tiles).
+1. DONE (PR 95): Natural sort for folders and songs; track order from file names when tags have none. File: ui/MusicBrowser.kt.
+2. DONE (PR 96): Real track and disc numbers from MediaStore for tablet music. File: music/MusicPlayer.kt.
+2b. DONE (PR 97): Library lists in natural order; an artist plays album by album; recent albums saved off the main thread.
+3. DONE (PR 99): Network shares: title, artist, album, album artist, track/disc, length read from file tags over SMB
+   (music/NetTags.kt), background pace, cached per path+size+date in music_net_tags.json. NAS albums group by album
+   artist + album. Year is not read yet.
+3b. DONE (PR 99): Pin / unpin albums to the top of Home (long-press a tile). music/MusicPins.kt, ui/MusicHome.kt.
+3c. DONE (PR 99): NAS covers: named cover, else largest picture in folder, else embedded picture read over SMB.
+   Old ".none" markers ignored (now ".none2").
+4. TODO: Album artist for tablet albums (MediaStore album_artist) so compilations stop splitting. NAS: done in PR 99.
 5. TODO: One Home tile per album across sources (tablet, then NAS, then Zemer).
 6. TODO: Letter jump bar on long lists; sort menu (Name / Track / Recently added / Duration).
-7. TODO: "Play next" and "Add to queue" on every row (long-press menu), and remove/reorder in Up next.
+7. DONE (PR 98): Play next / Add to queue on song rows; Remove from Up next. TODO: reorder in Up next.
 8. TODO: "Go to folder" / "Go to album" / "Go to artist" from the now-playing screen.
 9. TODO: Folder view: flat "All folders" list as well as the tree; folder cover from the first track's art.
-10. TODO: Continue listening also records Folders, Songs and Search (handoff gap).
+10. TODO: Continue listening also records Folders, Songs and Search.
 11. TODO: Z1 Zemer album order (waits for the Diagnostics track-number line from the tablet).
 12. TODO: Hebrew and English spellings of the same artist.
 13. TODO: StrictMode guard for Media3; remove ZemerTile stub; hide Rip CDs behind "Paused features".
-    (noteAlbum main-thread write: fixed in PR 97.)
-14. TODO: Read the unreviewed files (ZemerBrowse.kt, NetShares.kt, MusicStrip.kt). MusicViews.kt and MusicPlayer.kt now read in full.
+14. TODO: Read the unreviewed files (ZemerBrowse.kt, MusicStrip.kt).
+
+## To check on the tablet (PR 99)
+- Camera video stays smooth while network tags are read in the background.
+- M4A and FLAC tags appear (6 MB read limit per file; raise TAG_LIMIT in NetTags if not).
+- Covers appear for NAS albums with no picture file in the folder.
+- A pin made before an album's tags were read may need to be made again (its album id changes once).
 
 ## GitHub connector rules (researched, GitHub REST docs)
 - Requests one at a time, never in parallel.
@@ -44,5 +52,5 @@ What they share, and what CamDeck should copy:
   x-ratelimit-reset; otherwise wait at least 1 minute; then back off exponentially (1, 2, 4 min) and stop after 3 tries.
 - A 403 that is not a rate limit (no retry-after, remaining not 0, no rate-limit message) is a permission error: never retry.
 - After a write that returned nothing, read back first (the write may have happened) before writing again.
-- Push files together in one commit (push_files) rather than one request per file; read only the files needed.
+- Keep each write small (one file per commit worked when a large multi-file push failed).
 - Observed: the connector stops answering after about 20 calls in one turn; re-running tool discovery and waiting helps.
