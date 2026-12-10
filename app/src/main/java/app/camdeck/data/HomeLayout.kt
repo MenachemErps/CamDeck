@@ -35,7 +35,7 @@ object HomeLayout {
     private const val MAX_TILE_HEIGHT = 80
     const val GRID_VERSION = 2
 
-    val BUILT_IN = listOf("camera", "clock", "weather", "month", "agenda", "zmanim", "music", "photos", "kasa")
+    val BUILT_IN = listOf("camera", "clock", "weather", "month", "agenda", "zmanim", "music", "photos", "kasa", "zemer")
 
     fun title(key: String): String = when (key) {
         "camera" -> "Cameras"
@@ -47,6 +47,7 @@ object HomeLayout {
         "music" -> "Music player"
         "photos" -> "Photos (Immich)"
         "kasa" -> "Set Shabbos lighting"
+        "zemer" -> "Zemer music (with PIN)"
         else -> "Widget"
     }
 
@@ -60,6 +61,7 @@ object HomeLayout {
         "music" -> "\uD83C\uDFB5"
         "photos" -> "\uD83D\uDDBC\uFE0F"
         "kasa" -> "\uD83D\uDCA1"
+        "zemer" -> "\uD83C\uDFB6"
         else -> "\uD83E\uDDE9"
     }
 
@@ -73,6 +75,7 @@ object HomeLayout {
         "music" -> 5 to 2
         "photos" -> 4 to 3
         "kasa" -> 4 to 2
+        "zemer" -> 4 to 2
         else -> 3 to 2
     }
 
@@ -86,6 +89,7 @@ object HomeLayout {
         "music" -> 8 to 4
         "photos" -> 8 to 6
         "kasa" -> 8 to 3
+        "zemer" -> 8 to 3
         else -> 8 to 6
     }
 
