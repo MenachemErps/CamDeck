@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import app.camdeck.AppState
+import app.camdeck.data.Prefs
 import app.camdeck.ui.MainActivity
 import app.camdeck.util.EventLog
 
@@ -36,6 +37,13 @@ object KioskHelper {
     }
 
     fun canDrawOverlays(context: Context) = Settings.canDrawOverlays(context)
+
+    /** Why CamDeck can't open itself again after another app (Tapo) was in front, or null when it can. See [KioskPolicy.returnProblem]. */
+    fun returnProblem(context: Context): String? = try {
+        KioskPolicy.returnProblem(Prefs.current.autoReturn, canDrawOverlays(context), isDeviceOwner(context), isDefaultHome(context))
+    } catch (_: Exception) {
+        null
+    }
 
     fun ignoresBatteryOptimizations(context: Context): Boolean {
         val pm = context.getSystemService(PowerManager::class.java) ?: return false
@@ -123,7 +131,8 @@ object KioskHelper {
         if (!isDeviceOwner(context)) return
         val dpm = dpm(context) ?: return
         val admin = admin(context)
-        try { dpm.setLockTaskPackages(admin, arrayOf(context.packageName)) } catch (_: Exception) {}
+        // CamDeck and Tapo: with only CamDeck allowed, Tapo could not be started while the kiosk was on.
+        try { dpm.setLockTaskPackages(admin, KioskPolicy.lockTaskPackages(context.packageName).toTypedArray()) } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= 28) {
             try {
                 dpm.setLockTaskFeatures(
