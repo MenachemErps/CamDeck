@@ -55,8 +55,11 @@ data class RipConfig(
     val photoAsCover: Boolean = true,
     /** 0..8; higher = smaller files, more work for the tablet. */
     val flacLevel: Int = 3,
+    /** Open the tray when the disc has been read, so the next one can go in. */
+    val ejectWhenDone: Boolean = true,
 ) {
-    fun toJson(): JSONObject = JSONObject().put("speedX", speedX).put("useC2", useC2).put("photoAsCover", photoAsCover).put("flacLevel", flacLevel)
+    fun toJson(): JSONObject = JSONObject().put("speedX", speedX).put("useC2", useC2).put("photoAsCover", photoAsCover)
+        .put("flacLevel", flacLevel).put("eject", ejectWhenDone)
 
     companion object {
         fun fromJson(o: JSONObject): RipConfig {
@@ -64,6 +67,7 @@ data class RipConfig(
             return RipConfig(
                 speedX = o.optInt("speedX", d.speedX).coerceIn(0, 52), useC2 = o.optBoolean("useC2", d.useC2),
                 photoAsCover = o.optBoolean("photoAsCover", d.photoAsCover), flacLevel = o.optInt("flacLevel", d.flacLevel).coerceIn(0, 8),
+                ejectWhenDone = o.optBoolean("eject", d.ejectWhenDone),
             )
         }
     }
