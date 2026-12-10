@@ -32,7 +32,7 @@ class LogRedactorTest {
     }
 
     @Test fun aKeyInTheQueryIsHidden() =
-        assertEquals("https://<scrubbed-url-domain>/v1?key=***&x=1", LogRedactor.redact("https://<scrubbed-url-domain>/v1?key=ABCDEF&x=1"))
+        assertEquals("GET /v1/models?key=***&x=1", LogRedactor.redact("GET /v1/models?key=ABCDEF&x=1"))
 
     @Test fun recognisableKeysAreHiddenAnywhere() {
         assertFalse(LogRedactor.redact("failed with sk-abcdefghijklmnopqrstuvwxyz123456").contains("abcdefghijkl"))
