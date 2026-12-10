@@ -1,8 +1,14 @@
 package app.camdeck.zemer
 
 import app.camdeck.data.Prefs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /** Small pure helpers for naming Zemer songs, artists and albums. No Android in here, so every rule can be tested. */
@@ -44,8 +50,11 @@ object ZemerNames {
 
 /**
  * What is known about which album a song is on: song id -> album title. Zemer's browse lists and search give no album for a song, but
- * the queue Zemer builds for it does, so these are learned from the queue (see [ZemerRemote.learnFrom]) and kept. The oldest are
- * forgotten first once there are [max]. No Android, so it can be tested.
+ * the queue Zemer builds for it does, so these are learned from the queue (see [ZemerRemote.learnFrom]) and kept.
+ *
+ * When there are more than [max], the song that was seen LEAST RECENTLY is forgotten first. Before, the order was only the order in
+ * which an album was first or last changed, so a song played every day could be forgotten before one that was learned once and never
+ * seen again. Seeing a song again (it is in the queue Zemer reports) now counts as seeing it. No Android, so it can be tested.
  */
 class AlbumMemory(private val max: Int = 6000) {
     private val map = LinkedHashMap<String, String>()
@@ -54,15 +63,17 @@ class AlbumMemory(private val max: Int = 6000) {
 
     @Synchronized fun size(): Int = map.size
 
-    /** True when this is new or changed. A blank id or album is ignored. */
+    /** The song ids from the least recently seen to the most recently seen. */
+    @Synchronized fun ids(): List<String> = map.keys.toList()
+
+    /** True when this is new or changed. A blank id or album is ignored. Seeing a song again moves it to the newest place either way. */
     @Synchronized fun learn(id: String, album: String): Boolean {
         val a = ZemerNames.cleanAlbum(album)
         if (id.isBlank() || a.isEmpty()) return false
-        if (map[id] == a) return false
-        map.remove(id)
+        val old = map.remove(id)
         map[id] = a
         while (map.size > max) map.remove(map.keys.first())
-        return true
+        return old != a
     }
 
     /** True when anything was new or changed. */
@@ -90,11 +101,20 @@ class AlbumMemory(private val max: Int = 6000) {
     }
 }
 
-/** The remembered albums of Zemer songs, kept in the same private cache file as the other music settings. */
+/**
+ * The remembered albums of Zemer songs, kept in the same private cache file as the other music settings.
+ *
+ * [learnAll] is called on the main thread (from the player's queue listener). Writing the whole list to storage there made the screen
+ * stutter whenever something new was learned, so the write now happens a couple of seconds later on a background thread, and only
+ * once for a burst of changes.
+ */
 object ZemerAlbums {
     private const val KEY = "zemer_albums"
+    private const val SAVE_AFTER_MS = 2_000L
     private val memory = AlbumMemory()
     private val _version = MutableStateFlow(0)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var saveJob: Job? = null
 
     /** Goes up whenever something new was learned, so the Library can file songs again. */
     val version: StateFlow<Int> = _version
@@ -122,11 +142,21 @@ object ZemerAlbums {
     fun learnAll(pairs: List<Pair<String, String>>): Boolean {
         load()
         if (!memory.learnAll(pairs)) return false
-        try {
-            if (Prefs.ready) Prefs.putCache(KEY, memory.toJson().toString())
-        } catch (_: Exception) {
-        }
+        scheduleSave()
         _version.value = _version.value + 1
         return true
+    }
+
+    private fun scheduleSave() {
+        synchronized(this) {
+            saveJob?.cancel()
+            saveJob = scope.launch {
+                delay(SAVE_AFTER_MS)
+                try {
+                    if (Prefs.ready) Prefs.putCache(KEY, memory.toJson().toString())
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 }
