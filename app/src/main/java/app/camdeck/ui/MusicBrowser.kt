@@ -42,6 +42,9 @@ private fun startsWithPath(folder: List<String>, segs: List<String>): Boolean {
     return true
 }
 
+/** A song's place on its album when it has one (Zemer albums); everything else has none and is ordered by title. */
+fun trackOrder(t: MusicPlayer.Track): Int = if (t.trackNo > 0) t.trackNo else Int.MAX_VALUE
+
 fun folderView(lib: List<MusicPlayer.Track>, path: String): FolderView {
     val segs = pathSegments(path)
     val sub = LinkedHashMap<String, Int>()
@@ -57,13 +60,13 @@ fun folderView(lib: List<MusicPlayer.Track>, path: String): FolderView {
     }
     val folders = sub.map { (n, c) -> MusicFolder(n, (segs + n).joinToString("/"), c) }
         .sortedWith(compareBy<MusicFolder> { it.name.startsWith(NETWORK_MARKER) }.thenBy { it.name.lowercase() })
-    return FolderView(folders, here.sortedBy { it.title.lowercase() })
+    return FolderView(folders, here.sortedWith(compareBy<MusicPlayer.Track> { trackOrder(it) }.thenBy { it.title.lowercase() }))
 }
 
 fun tracksUnder(lib: List<MusicPlayer.Track>, path: String): List<MusicPlayer.Track> {
     val segs = pathSegments(path)
     return lib.filter { startsWithPath(pathSegments(it.folder.ifBlank { MusicPlayer.TABLET_ROOT }), segs) }
-        .sortedWith(compareBy<MusicPlayer.Track> { it.folder.lowercase() }.thenBy { it.title.lowercase() })
+        .sortedWith(compareBy<MusicPlayer.Track> { it.folder.lowercase() }.thenBy { trackOrder(it) }.thenBy { it.title.lowercase() })
 }
 
 @Composable
