@@ -81,7 +81,8 @@ import java.util.concurrent.Executors
  *  - speaker / headphone buttons (play, pause, next, previous) work through a media session,
  *    and speakers with a display show the title;
  *  - sleep timer: stops after 15-90 minutes (fading out over the last 10 seconds) or at the end
- *    of the track.
+ *    of the track;
+ *  - Play next / Add to queue / Remove from Up next, like other music players (tablet and network songs).
  *
  * Zemer ([ZemerLibrary], [ZemerRemote], [ZemerPlan]): the approved artists' songs are ordinary [Track]s of the library, grouped into
  * real albums (with [Track.trackNo]). Starting one hands the playing to the Zemer app (its sound, its queue) through a Media3
@@ -154,8 +155,10 @@ object MusicPlayer {
         val lockUntil: LocalDateTime? = null,
         /** "Stops in 23 min" / "Stops after this track", or empty when the sleep timer is off. */
         val sleepText: String = "",
-        /** Tracks in the queue; changes when a new queue starts (the Up next list follows it). */
+        /** Tracks in the queue; changes when a new queue starts or a track is added or removed (the Up next list follows it). */
         val queueSize: Int = 0,
+        /** Goes up on every change to the queue's contents, so Up next redraws even when the size stays the same. */
+        val queueVersion: Int = 0,
     )
 
     /** Which player is making the sound. */
@@ -186,6 +189,7 @@ object MusicPlayer {
 
     private var source = Source.LOCAL
     private var queue: List<Track> = emptyList()
+    private var queueVersion = 0
     private var player: ExoPlayer? = null
     private var session: MediaSession? = null
     private var appContext: Context? = null
@@ -618,6 +622,7 @@ object MusicPlayer {
             // Network tracks keep Wi-Fi awake while the screen is off; tablet tracks only the CPU.
             p.setWakeMode(if (local.any { it.isNetwork }) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
             queue = local
+            queueVersion++
             errorRun = 0
             p.shuffleModeEnabled = shufflePref
             p.repeatMode = repeatPref
@@ -635,6 +640,49 @@ object MusicPlayer {
             note("Couldn't start playback: ${e.message ?: e.javaClass.simpleName}")
             false
         }
+    }
+
+    /** True when [t] can be put in the queue with [enqueue]: a tablet or network song (Zemer keeps its own queue). */
+    fun canEnqueue(t: Track): Boolean = !t.isZemer
+
+    /**
+     * Play next ([next] = true: right after the song playing) or Add to queue (at the end), the way other music players do it.
+     * Tablet and network songs only. When nothing of the app's own is playing (or Zemer is), the song simply starts.
+     * Returns false when it couldn't (a Zemer song, or the Shabbos / Yom Tov lock).
+     */
+    fun enqueue(t: Track, next: Boolean): Boolean {
+        if (t.isZemer) return false
+        if (refuseIfLocked()) return false
+        val p = player
+        if (source == Source.ZEMER || p == null || queue.isEmpty() || p.mediaItemCount == 0) return playQueue(listOf(t), 0)
+        return try {
+            val at = if (next) (p.currentMediaItemIndex + 1).coerceIn(0, queue.size) else queue.size
+            p.addMediaItem(at, itemOf(t))
+            queue = ArrayList(queue).apply { add(at, t) }
+            queueVersion++
+            if (t.isNetwork) p.setWakeMode(C.WAKE_MODE_NETWORK)
+            EventLog.log("Music", (if (next) "Play next: " else "Added to the queue: ") + "\u201C${t.title}\u201D")
+            publish()
+            saveResume()
+            prefetchNext()
+            true
+        } catch (e: Exception) {
+            EventLog.log("Music", "Couldn't add to the queue: ${e.javaClass.simpleName}: ${e.message}")
+            false
+        }
+    }
+
+    /** Removes the track at queue [index] (from the Up next list). The song playing can't be removed. Not while Zemer plays. */
+    fun removeFromQueue(index: Int) = safely("remove") {
+        if (source == Source.ZEMER) return@safely
+        val p = player ?: return@safely
+        if (index !in queue.indices || index == p.currentMediaItemIndex || index >= p.mediaItemCount) return@safely
+        p.removeMediaItem(index)
+        queue = ArrayList(queue).apply { removeAt(index) }
+        queueVersion++
+        publish()
+        saveResume()
+        prefetchNext()
     }
 
     /**
@@ -769,6 +817,9 @@ object MusicPlayer {
         note("")
         publish()
     }
+
+    /** True while Zemer is the one playing (its Up next can't be edited from here). */
+    val zemerIsSource: Boolean get() = source == Source.ZEMER
 
     /** A song of Zemer's own queue as a track: the library's own track when it is one of the approved songs. */
     private fun zemerTrack(z: ZemerItem): Track =
@@ -972,6 +1023,7 @@ object MusicPlayer {
         }
         val p = ensurePlayer()
         queue = list
+        queueVersion++
         savedQueue = null   // the restored queue starts at 0: the next save writes it again once
         p.setWakeMode(if (list.any { it.isNetwork }) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
         p.setMediaItems(list.map(::itemOf), idx, pos)
@@ -1047,6 +1099,7 @@ object MusicPlayer {
             },
             sleepText = sleepText(),
             queueSize = queue.size,
+            queueVersion = queueVersion,
         )
     }
 
