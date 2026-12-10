@@ -47,6 +47,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -613,7 +615,8 @@ private fun drillSplit(tracks: List<MusicPlayer.Track>): MusicDrill.Split<MusicP
  * the top, then their folders, the way they're organised on disk. Artists, Songs and Albums are flat lists, except that tapping an artist
  * opens its albums and singles, and tapping an album opens its songs; a tapped song plays on through the list it was tapped in. The Play
  * button on a row or tile, and Play all / Shuffle (which become Play artist / Play album inside one), play the whole list from its
- * beginning. Typing in Search always shows matching songs from everywhere.
+ * beginning. Typing in Search always shows matching songs from everywhere. The menu on a song row (tablet and network songs) has
+ * Play next and Add to queue.
  */
 @Composable
 private fun MpLibrary(modifier: Modifier) {
@@ -883,9 +886,14 @@ private fun MpLibrary(modifier: Modifier) {
  * One track in a list. Everything it shows comes in as parameters, so a row only redraws when
  * its own track becomes (or stops being) the one playing. Before, every row also listened to
  * the player and redrew twice a second while music played.
+ * The menu button (tablet and network songs) has Play next and Add to queue, like other music players; in Up next it can also
+ * remove the song ([onRemove]). [menu] = false hides Play next / Add to queue.
  */
 @Composable
-private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, enabled: Boolean, playing: Boolean, onClick: () -> Unit) {
+private fun MpTrackRow(
+    t: MusicPlayer.Track, current: Boolean, enabled: Boolean, playing: Boolean,
+    menu: Boolean = true, onRemove: (() -> Unit)? = null, onClick: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     Row(
         Modifier
@@ -912,6 +920,25 @@ private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, enabled: Boolean,
         Spacer(Modifier.width(8.dp))
         if (current && playing) EqBars(cs.primary)
         else if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
+        val canAdd = menu && enabled && MusicPlayer.canEnqueue(t)
+        val canRemove = onRemove != null && enabled
+        if (canAdd || canRemove) {
+            Box {
+                var menuOpen by remember { mutableStateOf(false) }
+                IconButton(onClick = { menuOpen = true; AppState.touch() }) {
+                    Text("\u22EE", color = cs.onSurfaceVariant, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (canAdd) {
+                        DropdownMenuItem(text = { Text("Play next") }, onClick = { menuOpen = false; MusicPlayer.enqueue(t, next = true) })
+                        DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menuOpen = false; MusicPlayer.enqueue(t, next = false) })
+                    }
+                    if (canRemove) {
+                        DropdownMenuItem(text = { Text("Remove from Up next") }, onClick = { menuOpen = false; onRemove?.invoke() })
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1143,13 +1170,17 @@ fun MusicSettings() {
 
 // ------------------------------------------------------------------ up next, now-playing touches
 
-/** The Up next tab: the track playing, then what follows in play order (shuffle included). Tap one to jump to it. Zemer songs too: it is Zemer's own queue. */
+/**
+ * The Up next tab: the track playing, then what follows in play order (shuffle included). Tap one to jump to it; its menu removes it
+ * (tablet and network songs). Zemer songs too: it is Zemer's own queue, shown as it is.
+ */
 @Composable
 private fun MpQueue(modifier: Modifier) {
     val st by MusicPlayer.state.collectAsState()
     val cs = MaterialTheme.colorScheme
     val locked = st.lockUntil != null
-    val next = remember(st.current, st.shuffle, st.repeat, st.queueSize) { MusicPlayer.upNext(200) }
+    val next = remember(st.current, st.shuffle, st.repeat, st.queueSize, st.queueVersion) { MusicPlayer.upNext(200) }
+    val editable = !MusicPlayer.zemerIsSource
     Column(modifier) {
         val cur = st.current
         if (cur == null) {
@@ -1157,7 +1188,7 @@ private fun MpQueue(modifier: Modifier) {
             return@Column
         }
         Text("Now playing", color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
-        MpTrackRow(cur, true, enabled = true, playing = st.playing) {}
+        MpTrackRow(cur, true, enabled = true, playing = st.playing, menu = false) {}
         Text(
             when {
                 next.isNotEmpty() -> "Up next \u00B7 ${next.size}${if (next.size >= 200) "+" else ""} " + if (next.size == 1) "track" else "tracks"
@@ -1168,7 +1199,10 @@ private fun MpQueue(modifier: Modifier) {
         )
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             itemsIndexed(next, key = { i, (qi, _) -> "q${qi}_$i" }) { _, (qi, t) ->
-                MpTrackRow(t, false, enabled = !locked, playing = false) { MusicPlayer.jumpTo(qi) }
+                MpTrackRow(
+                    t, false, enabled = !locked, playing = false, menu = false,
+                    onRemove = if (editable) ({ MusicPlayer.removeFromQueue(qi) }) else null,
+                ) { MusicPlayer.jumpTo(qi) }
             }
         }
     }
