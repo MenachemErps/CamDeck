@@ -25,8 +25,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.camdeck.music.MusicPlayer
 
-/** One subfolder in the music browser. */
-data class MusicFolder(val name: String, val path: String, val tracks: Int)
+/**
+ * One subfolder in the music browser. [cover] is a song in it (the one nearest the top of the folder), whose album cover the
+ * row shows, the way file-based music players (Musicolet, Poweramp) show folders.
+ */
+data class MusicFolder(val name: String, val path: String, val tracks: Int, val cover: MusicPlayer.Track? = null)
 
 /** What a folder holds: its subfolders and its own tracks. */
 data class FolderView(val folders: List<MusicFolder>, val tracks: List<MusicPlayer.Track>)
@@ -126,6 +129,8 @@ fun albumSorted(tracks: List<MusicPlayer.Track>, byFolderFirst: Boolean = false)
 fun folderView(lib: List<MusicPlayer.Track>, path: String): FolderView {
     val segs = pathSegments(path)
     val sub = LinkedHashMap<String, Int>()
+    // Per subfolder: the song nearest its top (fewest folders down), for the row's cover.
+    val cover = HashMap<String, Pair<Int, MusicPlayer.Track>>()
     val here = ArrayList<MusicPlayer.Track>()
     for (t in lib) {
         val fs = pathSegments(t.folder.ifBlank { MusicPlayer.TABLET_ROOT })
@@ -134,9 +139,12 @@ fun folderView(lib: List<MusicPlayer.Track>, path: String): FolderView {
         else {
             val n = fs[segs.size]
             sub[n] = (sub[n] ?: 0) + 1
+            val depth = fs.size
+            val best = cover[n]
+            if (best == null || depth < best.first || (depth == best.first && trackOrder(t) < trackOrder(best.second))) cover[n] = depth to t
         }
     }
-    val folders = sub.map { (n, c) -> MusicFolder(n, (segs + n).joinToString("/"), c) }
+    val folders = sub.map { (n, c) -> MusicFolder(n, (segs + n).joinToString("/"), c, cover[n]?.second) }
         .sortedWith(compareBy<MusicFolder> { it.name.startsWith(NETWORK_MARKER) }.thenComparator { a, b -> NaturalOrder.compare(a.name, b.name) })
     return FolderView(folders, albumSorted(here))
 }
@@ -170,10 +178,15 @@ private fun Crumb(label: String, current: Boolean, onClick: () -> Unit) {
     }
 }
 
+/**
+ * A folder row. The top-level places (This tablet, Zemer, a network share) keep their icon; any other folder shows the album
+ * cover of the music in it (the note symbol until a cover is found).
+ */
 @Composable
 fun MusicFolderRow(f: MusicFolder, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.medium
+    val topLevel = !f.path.contains('/')
     val icon = when {
         f.name.startsWith(NETWORK_MARKER) -> Icons.Filled.Share
         f.name == MusicPlayer.TABLET_ROOT -> Icons.Filled.Home
@@ -181,8 +194,13 @@ fun MusicFolderRow(f: MusicFolder, onOpen: () -> Unit) {
     }
     Row(Modifier.fillMaxWidth().clip(shape).clickable(role = Role.Button, onClickLabel = "Open folder", onClick = onOpen)
         .padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp).clip(shape).background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
-            Icon(icon, null, Modifier.size(22.dp), tint = colors.onSecondaryContainer)
+        val cover = f.cover
+        if (!topLevel && cover != null) {
+            MpArt(cover, 44.dp)
+        } else {
+            Box(Modifier.size(44.dp).clip(shape).background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
+                Icon(icon, null, Modifier.size(22.dp), tint = colors.onSecondaryContainer)
+            }
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
