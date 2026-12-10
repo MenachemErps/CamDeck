@@ -88,6 +88,9 @@ object ZemerLock {
  *  - tracks of approved artists play without the PIN; everything else needs the Zemer PIN;
  *  - the gate is enforced on what actually plays (the current track's artists): in an album with a guest artist who isn't approved,
  *    that song is skipped, and Zemer carrying on into other songs is paused;
+ *  - what the PIN holder started stays allowed ([authorized]) only until somebody presses next, previous or a song in Up next without
+ *    the PIN in: from then on every song is checked again, so unlocking, starting an album and walking away can't be used to skip
+ *    into songs that were never approved;
  *  - during Shabbos and Yom Tov (the same lock as CamDeck's own music player) it stops playing and refuses to start.
  * The gate covers playback started from CamDeck. Playback started inside the Zemer app is only guarded when "guard everything" is on.
  *
@@ -120,10 +123,10 @@ object ZemerRemote {
     private var noticeAt = 0L
     private var skips = 0
 
-    /** Containers still to play after the current one ends (Play all across several albums). */
+    /** Containers still to play after the current one ends (Play all across albums). */
     private var chain: List<String> = emptyList()
 
-    /** True while what plays was started by the PIN holder (or approved by them), until playback stops. */
+    /** True while what plays was started by the PIN holder (or approved by them), until playback stops or somebody navigates without the PIN. */
     @Volatile private var authorized = false
 
     /** True once CamDeck started the current playback: only then is the gate applied (unless "guard everything" is on). */
@@ -210,7 +213,11 @@ object ZemerRemote {
         startedHere = false
     }
 
+    /** Switched off in Settings: what CamDeck started stops too, because CamDeck can no longer watch it. */
     fun disconnect() {
+        if (startedHere) {
+            try { browser?.pause() } catch (_: Exception) {}
+        }
         release()
         _state.value = ZemerState(link = Link.OFF, message = "Zemer is switched off in Settings.")
     }
@@ -323,7 +330,9 @@ object ZemerRemote {
         val b = browser ?: return
         val st = b.playbackState
         if (!isActive(b)) {
-            if (st == Player.STATE_IDLE || st == Player.STATE_ENDED) {
+            // Playback is over: what was started here and what the PIN allowed end with it. Not while albums are still queued to follow
+            // (Play all): the end of one album is not the end of the playback, and forgetting here would let the next album play unchecked.
+            if ((st == Player.STATE_IDLE || st == Player.STATE_ENDED) && chain.isEmpty()) {
                 authorized = false
                 startedHere = false
             }
@@ -370,14 +379,22 @@ object ZemerRemote {
         return "Not connected to Zemer yet. Connecting now: try again in a moment."
     }
 
+    /** Pressing next, previous or a song of Up next without the PIN in ends what the PIN allowed: every song is checked again from here. */
+    private fun navigated() {
+        if (!ZemerLock.isUnlocked()) authorized = false
+        skips = 0
+        startedHere = true
+    }
+
     /**
      * Starts the song or folder [mediaId]. Zemer queues what belongs with it (the album, the artist's songs, the playlist) and starts
-     * at that song. [shuffle] and [repeat] are set first so they apply to this queue.
+     * at that song. [shuffle] and [repeat] are set first so they apply to this queue. [keepAuth] carries on what the PIN allowed (the
+     * next album of a Play all that the PIN holder started); otherwise the start is allowed only while the PIN is in.
      */
-    fun play(mediaId: String, shuffle: Boolean = false, repeat: Int = Player.REPEAT_MODE_OFF): String? {
+    fun play(mediaId: String, shuffle: Boolean = false, repeat: Int = Player.REPEAT_MODE_OFF, keepAuth: Boolean = false): String? {
         shabbosMessage()?.let { return it }
         val b = browser ?: return notConnected()
-        authorized = ZemerLock.isUnlocked()
+        authorized = if (keepAuth) authorized else ZemerLock.isUnlocked()
         startedHere = true
         skips = 0
         chain = emptyList()
@@ -406,7 +423,7 @@ object ZemerRemote {
         }
         val b = browser ?: return
         val rest = chain.drop(1)
-        val msg = play(next, b.shuffleModeEnabled, b.repeatMode)
+        val msg = play(next, b.shuffleModeEnabled, b.repeatMode, keepAuth = true)
         chain = if (msg == null) rest else emptyList()
     }
 
@@ -438,8 +455,7 @@ object ZemerRemote {
     fun next(): String? {
         shabbosMessage()?.let { return it }
         val b = browser ?: return notConnected()
-        startedHere = true
-        skips = 0
+        navigated()
         b.seekToNextMediaItem()
         return null
     }
@@ -447,8 +463,7 @@ object ZemerRemote {
     fun previous(): String? {
         shabbosMessage()?.let { return it }
         val b = browser ?: return notConnected()
-        startedHere = true
-        skips = 0
+        navigated()
         b.seekToPrevious()
         return null
     }
@@ -511,8 +526,7 @@ object ZemerRemote {
         shabbosMessage()?.let { return it }
         val b = browser ?: return notConnected()
         if (index < 0 || index >= b.mediaItemCount) return null
-        startedHere = true
-        skips = 0
+        navigated()
         b.seekToDefaultPosition(index)
         b.play()
         return null
@@ -552,15 +566,21 @@ object ZemerRemote {
         }
     }
 
-    /** Zemer's own search (its library and its filtered online results). */
+    /**
+     * Zemer's own search (its library and its online results). Zemer builds a song's id as "search/<query>/<song>" and splits ids at
+     * every "/", so a "/" in the query is replaced by a space: left in, it would cut the id in the wrong place and the song wouldn't play.
+     */
     suspend fun search(query: String): Result<List<ZemerItem>> = withContext(Dispatchers.Main.immediate) {
+        val q = query.replace('/', ' ').trim()
         val b = browser
-        if (b == null || !b.isConnected) {
+        if (q.isEmpty()) {
+            Result.success(emptyList<ZemerItem>())
+        } else if (b == null || !b.isConnected) {
             Result.failure<List<ZemerItem>>(IOException("Not connected to Zemer."))
         } else try {
             val r = withTimeout(60_000L) {
-                awaitFuture(b.search(query, null))
-                awaitFuture(b.getSearchResult(query, 0, Int.MAX_VALUE, null))
+                awaitFuture(b.search(q, null))
+                awaitFuture(b.getSearchResult(q, 0, Int.MAX_VALUE, null))
             }
             if (r.resultCode == OK) Result.success(r.value?.map { itemOf(it) } ?: emptyList())
             else Result.failure<List<ZemerItem>>(IOException("Zemer couldn't search (code " + r.resultCode + ")."))
