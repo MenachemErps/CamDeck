@@ -23,7 +23,7 @@ import org.json.JSONObject
 data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs: Int = 0, val problem: String = "")
 
 /**
- * The songs of the artists you approved, as ordinary tracks of CamDeck's music library: they appear under Folders ("Zemer" \u2192 artist \u2192
+ * The songs of the artists you approved, as ordinary tracks of CamDeck's music library: they appear under Folders ("Zemer" -> artist ->
  * album), Artists, Songs and Albums next to the music on the tablet and the network shares, with no PIN.
  *
  * Zemer's browse folders only list what is in the Zemer app's own Library (and only artists on its approved list), which is often
@@ -40,6 +40,10 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  *    queue Zemer builds to play them does, so the album titles are learned from that queue ([ZemerAlbums]): while a song plays, and,
  *    after each sync, by having Zemer build the queue of each artist's songs without playing it, which is only done while Zemer is
  *    idle. A song whose album isn't known yet is in the artist's "Other songs" and moves to its album as soon as it is learned.
+ *  - A container (an artist's folder or a search) is read that way at most once every [PROBE_AGAIN_MS]: when some of its songs still
+ *    have no album after being read, Zemer has none to give, and reading again every sync only disturbs Zemer's queue for nothing.
+ *  - An album with songs of both kinds (some in Zemer's library, some only found by search) is one album: the learned songs take the
+ *    album id of the library album of the same folder ([ZemerAlbumIds.unify]), so the Albums view lists it once.
  *
  * This runs on a background thread. Everything that touches the Zemer connection goes through the suspend functions of [ZemerRemote],
  * which switch to the main thread themselves (a Media3 controller throws IllegalStateException when it is used on any other thread).
@@ -50,9 +54,11 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  */
 object ZemerLibrary {
     private const val KEY = "zemer_lib3"
+    private const val PROBED_KEY = "zemer_probed"
     private const val ROOT = "Zemer"
     private const val EVERY_MS = 15 * 60_000L
     private const val MAX_PROBES = 6
+    private const val PROBE_AGAIN_MS = 12 * 60 * 60_000L
 
     private val _tracks = MutableStateFlow<List<MusicPlayer.Track>>(emptyList())
     val tracks: StateFlow<List<MusicPlayer.Track>> = _tracks
@@ -66,6 +72,10 @@ object ZemerLibrary {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var started = false
+
+    /** Container -> when its albums were last read. Only the sync (one coroutine at a time) uses it. */
+    private val probedAt = HashMap<String, Long>()
+    private var probedLoaded = false
 
     private fun artistFolder(name: String): String = ROOT + "/" + ZemerNames.folderPart(name, "Artist")
 
@@ -126,7 +136,7 @@ object ZemerLibrary {
         scope.launch {
             ZemerAlbums.version.collectLatest {
                 val cur = _tracks.value
-                val next = cur.map(::relabel)
+                val next = tidy(cur)
                 if (next != cur) {
                     _tracks.value = next
                     save(next, _sync.value.at)
@@ -153,6 +163,35 @@ object ZemerLibrary {
             album = album, folder = t.folder + "/" + ZemerNames.folderPart(album, "Album"),
             albumId = ZemerIds.hash(ZemerNames.albumKey(owner, album)),
         )
+    }
+
+    /** Files learned songs into their albums, and gives an album of Zemer's library and its learned songs one album id. */
+    private fun tidy(list: List<MusicPlayer.Track>): List<MusicPlayer.Track> =
+        ZemerAlbumIds.unify(list.map(::relabel), { it.folder }, { it.albumId }, { it.trackNo > 0 }, { t, id -> t.copy(albumId = id) })
+
+    private fun loadProbed() {
+        if (probedLoaded || !Prefs.ready) return
+        probedLoaded = true
+        try {
+            val o = JSONObject(Prefs.getCache(PROBED_KEY) ?: return)
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val at = o.optLong(k)
+                if (k.isNotBlank() && at > 0L) probedAt[k] = at
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun saveProbed() {
+        try {
+            if (!Prefs.ready) return
+            val o = JSONObject()
+            for ((k, v) in probedAt) o.put(k, v)
+            Prefs.putCache(PROBED_KEY, o.toString())
+        } catch (_: Exception) {
+        }
     }
 
     private suspend fun refresh(approved: List<ZemerArtist>) {
@@ -248,14 +287,19 @@ object ZemerLibrary {
         }
 
         // 4. Albums of the songs that have none yet: have Zemer build each artist's queue (not playing it) and read the albums from it.
+        // A container that was read recently is skipped: what it didn't give then it won't give now.
+        loadProbed()
         var probed = 0
         val unknown = out.filter { isLoose(it) }.groupBy { ZemerPlan.container(it.zemer) }
-        for ((_, group) in unknown) {
-            if (probed >= MAX_PROBES || !ZemerRemote.canProbe()) break
+        for ((container, group) in unknown) {
+            if (probed >= MAX_PROBES) break
+            if (!ZemerProbePlan.due(probedAt[container], System.currentTimeMillis(), PROBE_AGAIN_MS)) continue
+            if (!ZemerRemote.canProbe()) break
             probed++
-            ZemerRemote.learnFrom(group.first().zemer)
+            if (ZemerRemote.learnFrom(group.first().zemer)) probedAt[container] = System.currentTimeMillis()
         }
-        var list = out.map(::relabel).distinctBy { it.id }
+        if (probed > 0) saveProbed()
+        var list = tidy(out).distinctBy { it.id }
         val unsorted = list.count { isLoose(it) }
 
         if (failed > 0) {
@@ -268,7 +312,7 @@ object ZemerLibrary {
         if (failed > 0) notes += "Zemer didn't answer for $failed part(s); songs from those are from the last sync."
         if (unsorted > 0) {
             notes += "$unsorted song(s) have no album yet. Zemer only gives an album when it builds the queue to play a song, so they are filed " +
-                "when you play them, or at the next Sync while Zemer is idle."
+                "when you play them, or at a later Sync while Zemer is idle."
         }
         val problem = notes.joinToString(" ")
         val now = System.currentTimeMillis()
@@ -300,7 +344,7 @@ object ZemerLibrary {
         val raw = Prefs.getCache(KEY) ?: return
         val o = JSONObject(raw)
         val a = o.optJSONArray("t") ?: return
-        val list = (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::trackOf) }.map(::relabel)
+        val list = tidy((0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::trackOf) })
         if (_tracks.value.isEmpty()) _tracks.value = list
         if (_sync.value.at == 0L) _sync.value = ZemerSync(false, o.optLong("at"), list.size, "")
     }
