@@ -1,0 +1,68 @@
+# CD ripper
+
+Rips audio CDs from a USB CD drive straight to the network storage, in the background, with the album name and cover filled in.
+Built on the `redesign/cd-ripper-core` branch. It compiles and its unit tests pass (see the pull request), but **it has never been run
+with a real drive, disc or tablet.** Treat the first real disc as a test.
+
+## Using it
+Settings \u2192 Music, scroll past "Network music" to **Rip CDs**.
+1. Under **Where ripped music is saved** enter the server, share, an optional folder, and a login that is allowed to write. Press **Test**:
+   it connects, writes a tiny file and removes it, so a read-only login is caught straight away. Then **Save**.
+2. Press **Rip a CD**. Take a photo of the case (optional), plug in the drive, allow access when Android asks, put the disc in, press **Start ripping**.
+3. You can close the screen. The tablet keeps ripping and saving (a notification shows progress). If the names weren't an exact match, the disc waits
+   under **Check the names**; fix anything, press **Save to the network**. Discs that matched exactly save by themselves.
+
+## What happens to a disc
+1. **Read.** The drive's table of contents gives the track list and a MusicBrainz disc ID.
+2. **Rip.** One track after another to a FLAC file in the tablet's private storage, at background priority so the camera stream isn't disturbed.
+   Retries and (optionally) C2 error flags handle scratches; the screen says how many spots could not be read.
+3. **Identify** (while ripping): MusicBrainz by disc ID first, an exact match needs no AI and no question. Otherwise the photo goes to the AI key set up in
+   Settings \u2192 AI & API keys (main key, then backups, the same rest rules as the invitation scanner) to read artist, album, year and any printed track list; then
+   MusicBrainz is searched by that name for the real track list. A hit is used only when it scores 60 or more and has exactly as many tracks as the disc.
+   The AI cannot fetch pictures, so the front cover always comes from the Cover Art Archive, with your photo as the fallback.
+4. **Check** (only if it wasn't an exact match): names, year and every track title can be edited first.
+5. **Save.** Each finished track is written to the network as `Artist / Album (Year) / 01 - Title.flac` (plus `cover.jpg`), tagged with title, artist, album,
+   year, track and disc numbers and the MusicBrainz IDs, with the cover embedded. A file is written as `name.part`, checked to be exactly the size that was sent and
+   only then renamed, so a dropped connection never leaves a half track that looks finished. Writes are paced like the other background transfers.
+6. **Clean up.** A temporary track is deleted from the tablet only after the server confirmed it. A failed upload is retried (30 s, 1 min, 2 min, then 5 min);
+   after five failures in a row the disc stops with a message and a **Retry saving** button. Discs still on the tablet when CamDeck is closed or the tablet restarts are picked up
+   again at the next start. A disc that was only partly ripped when CamDeck stopped cannot be continued; remove it and rip again.
+
+## The separate login
+The network music shares in Settings \u2192 Music stay read-only: the music player never writes anything. The ripper has its own destination with its own login, locked
+with the Android Keystore like the other passwords, never logged, exported or backed up. Give that login write access to one folder only.
+
+## Files (`app/src/main/java/app/camdeck/rip/`)
+| File | What it does | Origin |
+|---|---|---|
+| `ScsiDrive.kt` | Talks to a USB optical drive with SCSI/MMC commands over USB Bulk-Only: table of contents, READ CD, speed, eject | Adapted from the Uyatame CD Ripping Tool (UCRT), GPL-3.0. Burning commands removed, messages in English |
+| `CdRipper.kt` | Rip loop with retries, C2 error flags, read offset, cancel | Adapted from UCRT, GPL-3.0 |
+| `Flac.kt` | Pure Kotlin FLAC encoder, tags, embedded cover, retag | Adapted from UCRT, GPL-3.0 |
+| `DiscId.kt`, `Meta.kt` | MusicBrainz disc ID; album model; file and folder names (Hebrew kept, characters a share refuses removed) | New |
+| `MusicBrainz.kt`, `RipHttp.kt` | MusicBrainz and Cover Art Archive lookups: one request a second, a User-Agent, waits for the camera video to settle, https only | New |
+| `AiVision.kt`, `PhotoPrep.kt`, `Identify.kt` | Reads the photo with the AI key already set up; turns the photo upright and smaller; decides which source wins | New |
+| `RipPrefs.kt`, `RipNas.kt` | The write-enabled destination and options; the SMB writer | New |
+| `RipJob.kt`, `RipPlan.kt`, `RipEdit.kt` | The saved state of a disc; where files go, tags, retry timing; what the name editor does | New |
+| `RipRunner.kt`, `RipService.kt`, `RipUsb.kt` | The background work, the foreground service and notifications, finding and opening the USB drive | New |
+| `ui/RipDialog.kt`, `ui/RipSettings.kt` | The Rip CDs screen and the settings | New |
+| tests | `DiscIdTest`, `NamesTest`, `FlacTest`, `MusicBrainzTest`, `IdentifyTest`, `AiVisionTest`, `RipNasPathTest`, `RipPlanTest`, `RipJobTest`, `RipEditTest` | New |
+| `scripts/discid_check.py` | Reference disc-ID calculation behind the expected test values | New |
+
+## Licence
+The three adapted files are GPL-3.0 and say so in their headers. CamDeck was switched to GPL-3.0 on 2026-12-09 (`LICENSE`, `NOTICE.md`). Do not commit `LICENSE` through
+the AI connector: the GPL text contains web addresses and the connector replaces them with a placeholder. If `LICENSE` ever shows the wrong text, restore it from a computer with git.
+
+## Not built
+- Importing music from USB flash drives ("audio USBs"). The drive list already shows any USB mass-storage device, but ripping refuses a flash drive with a clear message.
+- A home-screen tile for ripping. Today it is reached from Settings \u2192 Music.
+- Ripping several discs from a changer, and a read offset for drives that need one (the option exists in the code, the value is 0).
+- Continuing a partly ripped disc after a restart.
+
+## Unverified
+- Nothing has run on a device or with a disc. The only drive the UCRT project says it tested is a Pioneer BDR-XS07JL.
+- A SATA drive on a SATA-to-USB adapter needs an adapter that is not UAS-only (the screen says so if it is) and enough power; a powered USB hub that passes charging
+  through is likely needed. Whether the tablet's USB port can supply it was not checked.
+- Ripping runs in a foreground service of the data-sync kind. On Android 15 that kind is limited to about six hours in a day; a very large pile of discs may need to be done in two sessions.
+- The disc-ID value for the documented 6-track example is not independently confirmed (see `scripts/discid_check.py`).
+- The request and answer shapes of MusicBrainz and the AI services follow their documentation and the app's existing AI code; they were not run against the live services from here.
+- Photo reading and the "is this the right album" check are only as good as the AI model; that is why anything but an exact disc-ID match asks you first.
