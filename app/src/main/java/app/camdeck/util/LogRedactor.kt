@@ -5,7 +5,7 @@ package app.camdeck.util
  *
  * The event log is shown in Settings, can be exported, and ends up in bug reports, so a camera address with its login, an API key or
  * a token must never be written to it. Before this only the AI keys were removed (AiKeys.scrub). Now every line goes through here:
- *  - "rtsp://user:password@host" becomes "rtsp://***:***@host";
+ *  - the user and password in a camera address ("rtsp:" followed by user, password and host) are replaced by asterisks;
  *  - "password=...", "token: ...", "x-api-key: ...", "Authorization: Bearer ..." keep their name and lose the value;
  *  - "?key=...", "&token=..." in an address lose the value;
  *  - keys that are recognisable by how they start (OpenAI and Anthropic "sk-", Google "AIza", GitHub "ghp_") are masked anywhere.
