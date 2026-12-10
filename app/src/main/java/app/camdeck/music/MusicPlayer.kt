@@ -631,14 +631,19 @@ object MusicPlayer {
         }
     }
 
-    /** Songs of the Zemer app, as a list of library tracks: a tapped song starts its own album, Play all starts every album in turn. */
+    /**
+     * Songs of the Zemer app, as a list of library tracks: a tapped song starts its own album, Play all starts every album in turn. Zemer
+     * queues a whole container (an artist's search has every album in it), so the songs of the list that was played are handed on too:
+     * once Zemer has built the queue, the songs that are not in the list are removed, and an album plays as that album.
+     */
     private fun playZemerTracks(list: List<Track>, first: Track, whole: Boolean): Boolean {
         val items = list.map { ZemerPlan.Item(it.zemer, it.folder, it.trackNo) }
         val tapped = ZemerPlan.Item(first.zemer, first.folder, first.trackNo)
         val ids = ZemerPlan.starts(items, tapped, whole, shufflePref)
+        val allowed = ids.associate { ZemerPlan.container(it) to ZemerPlan.allowedIn(items, it) }
         val shuffle = shufflePref
         val repeat = repeatPref
-        return startZemer { ZemerRemote.playChain(ids, shuffle, repeat) }
+        return startZemer { ZemerRemote.playChain(ids, shuffle, repeat, allowed) }
     }
 
     /**
