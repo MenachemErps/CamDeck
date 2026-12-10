@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://<scrubbed-url-domain>/apk/res/android"
+    xmlns:tools="http://<scrubbed-url-domain>/tools">
 
     <!-- Streaming -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- CD ripping runs in a foreground service of the data-transfer kind (reads the disc, saves to the network). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -118,6 +120,12 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Always-on camera display kiosk. Keeps the stream screen running and brings it back after reboots, crashes, or when another app covers it." />
         </service>
+
+        <!-- Rips audio CDs from a USB drive and saves them to the network, in the background. Stops itself when finished. -->
+        <service
+            android:name=".rip.RipService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <receiver
             android:name=".kiosk.BootReceiver"

@@ -20,6 +20,7 @@ import app.camdeck.data.Prefs
 import app.camdeck.kiosk.CrashGuard
 import app.camdeck.kiosk.KioskHelper
 import app.camdeck.kiosk.Watchdog
+import app.camdeck.rip.RipRunner
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -62,6 +63,8 @@ class MainActivity : ComponentActivity() {
         })
 
         Watchdog.ensureService(this, "activity")
+        // Ripped CDs that were still waiting to be saved to the network when CamDeck last stopped carry on now.
+        RipRunner.resume(applicationContext)
         applySettings(Prefs.current)
         lifecycleScope.launch { Prefs.settings.collect { applySettings(it) } }
         lifecycleScope.launch {
