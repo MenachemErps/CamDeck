@@ -3,14 +3,23 @@ name: Android APK
 on:
   push:
     branches: [ main, material3, 'redesign/**' ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
   contents: write
   issues: write
 
+# A newer push to the same branch cancels the older run. Never on main: every merge there must finish and publish its release.
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   apk:
+    # A pull request from a redesign/** branch already has the build of its push; building it twice would only waste a run.
+    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'redesign/')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -18,9 +27,12 @@ jobs:
 
       - name: Restore host names stripped by some upload tools
         id: urls
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           python3 scripts/restore-urls.py
-          if ! git diff --quiet; then
+          # The repair is committed only on branch pushes. A pull request build is read-only; the next push to main repairs what it brings.
+          if ! git diff --quiet && [ "$EVENT" != "pull_request" ]; then
             D1=github; D2=com
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.${D1}.${D2}"
@@ -47,16 +59,20 @@ jobs:
       # Generate the Android Studio wrapper once, if it is missing.
       - name: Gradle wrapper for Android Studio
         id: wrapper
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ] || [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
             gradle --no-daemon wrapper --gradle-version 8.14.3 --distribution-type bin
             chmod +x gradlew
-            D1=github; D2=com
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.${D1}.${D2}"
-            git add gradlew gradlew.bat gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties
-            git commit -m "Add Gradle wrapper 8.14.3 for Android Studio [skip ci]"
-            git push || echo "::warning::Couldn't push the Gradle wrapper; it will be added on the next build."
+            if [ "$EVENT" != "pull_request" ]; then
+              D1=github; D2=com
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.${D1}.${D2}"
+              git add gradlew gradlew.bat gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties
+              git commit -m "Add Gradle wrapper 8.14.3 for Android Studio [skip ci]"
+              git push || echo "::warning::Couldn't push the Gradle wrapper; it will be added on the next build."
+            fi
           fi
 
       - name: Signing key from secrets
@@ -104,10 +120,23 @@ jobs:
             --title "CamDeck 1.0.${{ github.run_number }}" \
             --notes "Automated build."
 
-      - name: Report failure (run summary + issue)
+      # One issue called "Build failing" is kept open while the build is broken: each failure adds a comment to it, and the next
+      # passing build on main closes it. (Before this there was a new issue for every failed run.)
+      - name: Close the build-failing issue
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          N=$(gh issue list --state open --search "Build failing in:title" --json number,title --jq '[.[] | select(.title == "Build failing")][0].number // empty' || true)
+          if [ -n "$N" ]; then
+            gh issue close "$N" --comment "The build passes again: run ${{ github.run_number }} on main." || true
+          fi
+
+      - name: Report failure (run summary + one rolling issue)
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
         run: |
           touch build.log
           {
@@ -135,4 +164,11 @@ jobs:
             echo '```'
           } > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
-          gh issue create --title "Build failed: run ${{ github.run_number }}" --body-file report.md || true
+          # Pull requests only get the run summary; the issue is for branch and main builds.
+          if [ "$EVENT" = "pull_request" ]; then exit 0; fi
+          N=$(gh issue list --state open --search "Build failing in:title" --json number,title --jq '[.[] | select(.title == "Build failing")][0].number // empty' || true)
+          if [ -n "$N" ]; then
+            gh issue comment "$N" --body-file report.md || true
+          else
+            gh issue create --title "Build failing" --body-file report.md || true
+          fi
