@@ -33,11 +33,15 @@ CamDeck turns an Android tablet into an always-on wall display: one or more live
 
 Small thumbnails are saved as soon as the list is built. Between **2:00 and 5:59 AM** the card also downloads the full-size picture of every photo in the list, one at a time and only while the cameras are settled, so the slideshow and viewer open instantly in the morning. Pictures that are not in the current list are deleted as soon as the list changes, so the tablet holds about one day of pictures (never more than 300 MB). The overnight download runs while the Photos card is on the home screen; Refresh now in Settings does it immediately. The viewer has a wrapping toolbar and its own text size. Set the tile's size in **Edit home screen** in Grid mode, or use the applicable Classic card controls.
 
+**Zemer (optional).** CamDeck can be a remote control for the Zemer app on the same tablet. The songs of the artists you approve show up in the music browser under Folders (Zemer → artist → album), Artists and Albums with no PIN, and play through Zemer; everything else in Zemer needs the Zemer PIN. An album plays as that album: once Zemer has built its queue, songs from other albums are removed from it, and songs Zemer adds later are removed too. Play all moves from album to album (Next on an album's last song starts the next album, and an album whose remaining song isn't approved is skipped), and Repeat All loops the whole list of albums. Zemer gives an album for a song only when it builds the queue to play it, so CamDeck reads those albums while Zemer is idle (each artist or search at most every 12 hours) and remembers album names on the tablet. During Shabbos and Yom Tov the music lock applies to Zemer too. Details: [docs/zemer-albums.md](docs/zemer-albums.md).
+
+**CD ripper (on hold).** The code to rip a CD from a USB drive to a network share is in the app, but it isn't being used or worked on right now.
+
 **Appearance and widgets.** Choose Light, Dark or System appearance. Text uses the system sans-serif with bolder titles and a little extra spacing on small text. The settings PIN keypad uses the active theme and can scroll when space is tight. CamDeck reports measured widget dimensions to Android on resize and reattach; whether a widget changes its layout is up to its provider.
 
-**Built to stay on screen.** Can be the Home app, starts on boot, runs a foreground keep-alive service, relaunches after a crash (with back-off and a safe mode if it keeps crashing), dims at night, and locks Settings behind a PIN. Optional device-owner kiosk mode.
+**Built to stay on screen.** Can be the Home app, starts on boot, runs a foreground keep-alive service, relaunches after a crash (with back-off, and a safe mode that skips Android widgets if it keeps crashing; safe mode ends by itself after 24 hours without a crash, or from its banner), dims at night, and locks Settings behind a PIN. Optional device-owner kiosk mode. Anyone who opens another app (Tapo, a browser) is brought back to CamDeck after the "Come back after" time in Settings. That is on purpose, because nobody should have to find the way back. A 15-minute backup alarm does the same, using the same rules, and never closes CamDeck's own permission pop-ups.
 
-**Backups.** Settings and events are saved automatically to `Download/CamDeck/` on the tablet (newest seven kept) and can be restored from Settings → Backup. API keys and tokens are never included.
+**Backups.** Settings and events are saved automatically to `Download/CamDeck/` on the tablet (the newest backup of each of the last seven days is kept) and can be restored from Settings → Backup. API keys, tokens and the Settings PIN are never included. Restoring keeps the tablet's current PIN and update settings, so an old or edited backup can't change them.
 
 ## Install
 
@@ -72,11 +76,11 @@ These broadcasts are only accepted from the adb shell.
 
 Settings → **Updates** checks this repository's Releases and installs newer APKs (Android shows a confirmation unless CamDeck is device owner). You can point it at your own fork. Android only accepts an update signed with the same key as the installed app.
 
-**Latest release:** `v1.0.141` (the merge of PR #61, commit `2943177`) includes the Dec 9 redesign: the Colors settings, the new Fact, Vort and invitation icons, Hebrew-date photos with the overnight preload, the settings gear in the top-right corner and the Sunrise chip. The APK build and release unit tests passed. None of it has been checked on the tablet yet; see the [tablet acceptance checks](docs/tablet-ui-acceptance.md). Earlier: `v1.0.112` (PR #51, UI audit).
+Every merge to `main` that builds publishes a new release (`v1.0.<build number>`), so the newest one is always the one to install. See the Releases page for the list. None of the recent changes has been checked on the tablet yet; the checklist is in [docs/tablet-ui-acceptance.md](docs/tablet-ui-acceptance.md), and the plan for what comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Building
 
-GitHub Actions runs release unit tests and builds the APK on eligible pushes to `main` (`.github/workflows/android.yml`). Test branches (`material3`, `redesign/**`) upload artifacts only. To publish signed releases, add three repository secrets:
+GitHub Actions runs the release unit tests and builds the APK on every pull request into `main` and on pushes to `main`, `material3` and `redesign/**` (`.github/workflows/android.yml`). Only `main` publishes a release; the other branches upload an artifact. A failing build opens (or adds to) one issue called "Build failing", and the next passing build on `main` closes it. To publish signed releases, add three repository secrets:
 
 | Secret | Value |
 |---|---|
@@ -95,15 +99,15 @@ Without these secrets the workflow still builds a debug-signed APK as an artifac
 
 Locally: JDK 17, Android SDK 36 and Gradle 8.14, then `gradle :app:testReleaseUnitTest :app:assembleRelease` (set `CAMDECK_KEYSTORE`, `CAMDECK_STORE_PASSWORD` and `CAMDECK_KEY_PASSWORD` to sign).
 
-`scripts/restore-urls.py` repairs web addresses that some AI upload tools replace with a placeholder: in a few named XML and Kotlin files, and in the namespace lines of every XML file under `res/`, so a new drawable or layout needs no list entry. It's harmless when nothing needs fixing, and it fails the build if a placeholder is left anywhere else.
+`scripts/restore-urls.py` repairs web addresses that some AI upload tools replace with a placeholder: in a few named XML and Kotlin files, and in the namespace lines of every XML file under `res/`, so a new drawable or layout needs no list entry. It's harmless when nothing needs fixing, and it fails the build if a placeholder is left anywhere else. On branch pushes the repair is committed back; a pull request build is read-only.
 
 ## Privacy
 
-No ads, no analytics, no account. Camera addresses and logins, API keys, events and invitation photos are stored on the tablet. CamDeck contacts the services you configure, including camera, weather, zmanim, network music and Immich sources, plus GitHub for update checks. If you use an AI feature, CamDeck sends the request to your chosen provider; an invitation scan sends the photo for processing. Backup files contain camera addresses and logins, so keep them private.
+No ads, no analytics, no account. Camera addresses and logins, API keys, events and invitation photos are stored on the tablet. CamDeck contacts the services you configure, including camera, weather, zmanim, network music and Immich sources, plus GitHub for update checks. If you use an AI feature, CamDeck sends the request to your chosen provider; an invitation scan sends the photo for processing. Backup files contain camera addresses and logins (but no keys or PIN), so keep them private.
 
 ## Data sources and licenses
 
-- CamDeck is licensed under the Apache License 2.0 (see `LICENSE`).
+- CamDeck is licensed under the GNU General Public License, version 3 (see `LICENSE`).
 - Third-party libraries and data sources are listed in `NOTICE.md`.
 - Zmanim from Chabad.org use the same unofficial service as the Chabad.org website; it may change without notice, and Hebcal is used automatically when it fails. Hebcal is the recommended source.
 - AI-written facts and vorts can be wrong; check before relying on them.
