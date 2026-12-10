@@ -57,12 +57,13 @@ internal object FolderIndex {
         }
         val folders = byPath.map { (p, list) ->
             val segs = p.split('/')
-            Folder(p, segs.last(), segs.subList(1, segs.size - 1).joinToString(SEP), order(list))
+            // The folders between the source (first) and this one (last); none for a source's own top folder.
+            Folder(p, segs.last(), segs.drop(1).dropLast(1).joinToString(SEP), order(list))
         }
         return folders.groupBy { it.path.substringBefore('/') }
             .map { (root, fs) -> Section(root, fs.sortedWith { a, b -> NaturalOrder.compare(a.path, b.path) }) }
             .sortedWith(
-                compareBy<Section<T>> { s -> s.folders.minOf { f -> f.tracks.minOf(rank) } }
+                compareBy<Section<T>> { s -> s.folders.minOf { f -> f.tracks.minOf { t -> rank(t) } } }
                     .thenComparator { a, b -> NaturalOrder.compare(a.root, b.root) }
             )
     }
@@ -90,3 +91,6 @@ internal fun MpFolderAlbumRow(f: FolderIndex.Folder<MusicPlayer.Track>, canPlay:
         Text("\u203A", color = cs.onSurfaceVariant, fontSize = 22.sp, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
     }
 }
+
+/** The label above one source in All folders: "<source> \u00B7 N folders". */
+internal fun folderSectionLabel(root: String, count: Int): String = "$root \u00B7 $count " + if (count == 1) "folder" else "folders"
