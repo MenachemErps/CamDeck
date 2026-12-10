@@ -83,6 +83,8 @@ data class NetShare(
  * both, so while a slow or unreachable server was connecting (up to 20 s) the screen froze if it
  * opened Settings → Music or saved a share at the same moment, and Android could close the app as
  * "not responding". Closing a connection now happens in the background.
+ *
+ * Songs are listed by their tags once they have been read ([NetTags]), like other music players.
  */
 object NetShares {
     private const val KEY_ALIAS = "camdeck_smb"
@@ -301,7 +303,7 @@ object NetShares {
         }
     }
 
-    /** Browser folder for a share: "🌐 Name" plus the path below the share's starting folder. */
+    /** Browser folder for a share: "\uD83C\uDF10 Name" plus the path below the share's starting folder. */
     private fun browserFolder(s: NetShare, dir: String): String {
         val root = "\uD83C\uDF10 " + s.label.replace('/', ' ')
         val rel = (if (s.folder.isNotEmpty() && dir.startsWith(s.folder, ignoreCase = true)) dir.substring(s.folder.length) else dir)
@@ -309,23 +311,44 @@ object NetShares {
         return if (rel.isEmpty()) root else "$root/$rel"
     }
 
-    private fun trackFor(s: NetShare, path: String, dir: String, name: String): MusicPlayer.Track {
+    private fun remoteOf(s: NetShare, path: String): String {
         val b = Uri.Builder().scheme("smb").authority(s.id)
         path.split('\\').filter { it.isNotEmpty() }.forEach { b.appendPath(it) }
-        val album = dir.substringAfterLast('\\').ifBlank { s.label }
+        return b.build().toString()
+    }
+
+    /**
+     * One network song. With its tags ([NetTags]) it is listed the way other music players do it: title, artist, album, track
+     * number and length from the file, and the songs of one album together (by album artist and album; without an album artist,
+     * by album within its folder). Without tags (not read yet, or the file has none) it is as before: the file name, the share's
+     * name as the artist, and the folder as the album (and the same album id as before, so its cover and pin stay).
+     */
+    private fun trackFor(s: NetShare, path: String, dir: String, name: String, remote: String, tags: NetTags.Tags?): MusicPlayer.Track {
+        val folderAlbum = dir.substringAfterLast('\\').ifBlank { s.label }
+        val t = tags?.takeIf { it.hasAny }
+        val tagAlbum = t?.album?.trim().orEmpty()
+        val albumArtist = t?.albumArtist?.trim().orEmpty()
+        val albumKey = when {
+            tagAlbum.isEmpty() -> s.id + "|" + dir
+            albumArtist.isNotEmpty() -> s.id + "|aa|" + albumArtist.lowercase() + "|" + tagAlbum.lowercase()
+            else -> s.id + "|" + dir + "|al|" + tagAlbum.lowercase()
+        }
         return MusicPlayer.Track(
             id = -(abs((s.id + "|" + path).hashCode().toLong()) + 1),
-            title = name.substringBeforeLast('.'),
-            artist = s.label,
-            album = album,
-            albumId = -(abs((s.id + "|" + dir).hashCode().toLong()) + 1),
-            durationMs = 0L,
-            remote = b.build().toString(),
+            title = t?.title?.trim()?.ifBlank { null } ?: name.substringBeforeLast('.'),
+            artist = t?.artist?.trim()?.ifBlank { null } ?: albumArtist.ifBlank { s.label },
+            album = tagAlbum.ifBlank { folderAlbum },
+            albumId = -(abs(albumKey.hashCode().toLong()) + 1),
+            durationMs = t?.durationMs ?: 0L,
+            remote = remote,
             folder = browserFolder(s, dir),
+            trackNo = t?.trackNo ?: 0,
         )
     }
 
-    private fun walk(disk: DiskShare, s: NetShare, dir: String, depth: Int, out: MutableList<MusicPlayer.Track>) {
+    private fun walk(
+        disk: DiskShare, s: NetShare, dir: String, depth: Int, out: MutableList<MusicPlayer.Track>, unread: MutableList<NetTags.Pending>,
+    ) {
         if (depth > MAX_DEPTH || out.size >= MAX_FILES) return
         val dirFlag = FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value
         val hiddenFlag = FileAttributes.FILE_ATTRIBUTE_HIDDEN.value
@@ -335,23 +358,33 @@ object NetShares {
             if (f.fileAttributes and hiddenFlag != 0L) continue
             val path = if (dir.isEmpty()) name else "$dir\\$name"
             if (f.fileAttributes and dirFlag != 0L) {
-                walk(disk, s, path, depth + 1, out)
+                walk(disk, s, path, depth + 1, out, unread)
             } else if (name.substringAfterLast('.', "").lowercase() in AUDIO) {
-                out += trackFor(s, path, dir, name)
+                val remote = remoteOf(s, path)
+                val size = f.endOfFile
+                val modified = try { f.lastWriteTime.toEpochMillis() } catch (_: Exception) { 0L }
+                val tags = NetTags.lookup(remote, size, modified)
+                if (tags == null) unread += NetTags.Pending(remote, s.id, path, size, modified)
+                out += trackFor(s, path, dir, name, remote, tags)
             }
             if (out.size >= MAX_FILES) return
         }
     }
 
-    /** Audio files on every saved share. Errors are reported in [status] and don't stop the other shares. */
+    /**
+     * Audio files on every saved share, with the tags read so far. Songs whose tags aren't known yet are read in the background
+     * afterwards ([NetTags.queue]). Errors are reported in [status] and don't stop the other shares.
+     */
     suspend fun scanAll(): List<MusicPlayer.Track> = withContext(Dispatchers.IO) {
         load()
+        NetTags.load(MusicCache.context)
         val all = ArrayList<MusicPlayer.Track>()
         val problems = ArrayList<String>()
+        val unread = ArrayList<NetTags.Pending>()
         for (s in _shares.value) {
             val found = ArrayList<MusicPlayer.Track>()
             try {
-                walk(disk(s.id), s, s.folder, 0, found)
+                walk(disk(s.id), s, s.folder, 0, found, unread)
                 EventLog.log("Music", "Network share ${s.label}: ${found.size} tracks")
             } catch (e: Exception) {
                 invalidate(s.id)
@@ -361,6 +394,7 @@ object NetShares {
             all += found
         }
         _status.value = problems.joinToString("\n")
+        NetTags.queue(MusicCache.context, unread)
         all
     }
 }
