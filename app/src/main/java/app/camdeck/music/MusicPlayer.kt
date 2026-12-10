@@ -122,7 +122,11 @@ object MusicPlayer {
         val zemer: String = "",
         /** Cover picture address of a Zemer song. */
         val artUrl: String = "",
-        /** The song's place on its album (Zemer songs; 0 = unknown), so an album lists and plays in its own order. */
+        /**
+         * The song's place on its album (0 = unknown), so an album lists and plays in its own order. Zemer songs: Zemer's order.
+         * Songs on the tablet: the track tag from Android's media library, which is disc times 1000 plus track (disc 2 track 3
+         * is 2003), so a two-disc album stays in disc order.
+         */
         val trackNo: Int = 0,
     ) {
         val isNetwork: Boolean get() = remote.isNotEmpty()
@@ -292,7 +296,8 @@ object MusicPlayer {
         val out = ArrayList<Track>()
         // Everything 20 seconds or longer that isn't a ringtone, alarm or notification (so shiurim show too).
         val folderCol = if (Build.VERSION.SDK_INT >= 29) "relative_path" else "_data"
-        val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration", folderCol)
+        // "track" is the track tag (disc times 1000 plus track), so albums play in their real order, as in other music players.
+        val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration", folderCol, "track")
         val sel = "duration >= 20000 AND is_ringtone = 0 AND is_notification = 0 AND is_alarm = 0"
         try {
             ctx.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null, "title COLLATE NOCASE ASC")?.use { c ->
@@ -306,6 +311,7 @@ object MusicPlayer {
                         albumId = c.getLong(4),
                         durationMs = c.getLong(5),
                         folder = localFolder(c.getString(6), folderCol == "_data"),
+                        trackNo = (if (c.isNull(7)) 0 else c.getInt(7)).coerceAtLeast(0),
                     )
                 }
             }
@@ -358,7 +364,7 @@ object MusicPlayer {
                 list.isEmpty() -> "No music found."
                 else -> ""
             }
-            EventLog.log("Music", "Library: ${local.size} on the tablet, ${network.size} on network shares, ${zemer.size} from Zemer")
+            EventLog.log("Music", "Library: ${local.size} on the tablet (${local.count { it.trackNo > 0 }} with a track number), ${network.size} on network shares, ${zemer.size} from Zemer")
         } finally {
             _loading.value = false
         }
@@ -424,7 +430,7 @@ object MusicPlayer {
     private fun trackOf(j: JSONObject) = Track(
         id = j.optLong("id"), title = j.optString("t").ifBlank { "Untitled" }, artist = j.optString("a"),
         album = j.optString("al"), albumId = j.optLong("ai"), durationMs = j.optLong("d"),
-        remote = j.optString("r"), folder = j.optString("f"),
+        remote = j.optString("r"), folder = j.optString("f"), trackNo = j.optInt("n").coerceAtLeast(0),
     )
 
     /** The saved network list, or null when there is none, the shares changed, or it is a day old. */
@@ -888,7 +894,7 @@ object MusicPlayer {
 
     private fun trackJson(t: Track): JSONObject = JSONObject()
         .put("id", t.id).put("t", t.title).put("a", t.artist).put("al", t.album).put("ai", t.albumId)
-        .put("d", t.durationMs).put("r", t.remote).put("f", t.folder)
+        .put("d", t.durationMs).put("r", t.remote).put("f", t.folder).put("n", t.trackNo)
 
     /**
      * Saves where the music is. Two entries:
