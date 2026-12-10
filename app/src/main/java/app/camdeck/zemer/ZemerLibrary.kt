@@ -40,6 +40,9 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  *    queue Zemer builds to play them does, so the album titles are learned from that queue ([ZemerAlbums]): while a song plays, and,
  *    after each sync, by having Zemer build the queue of each artist's songs without playing it, which is only done while Zemer is
  *    idle. A song whose album isn't known yet is in the artist's "Other songs" and moves to its album as soon as it is learned.
+ *  - An album is filed under ONE artist: the album artist for Zemer's own albums, else the approved artist credited on most of its
+ *    songs, so a collaboration doesn't split the album between the artists credited on it. Zemer's search gives only its first page,
+ *    so each known album is also searched for by its own title (a few per sync) to find the rest of its songs.
  *  - A container (an artist's folder or a search) is read that way at most once every [PROBE_AGAIN_MS]: when some of its songs still
  *    have no album after being read, Zemer has none to give, and reading again every sync only disturbs Zemer's queue for nothing.
  *  - An album with songs of both kinds (some in Zemer's library, some only found by search) is one album: the learned songs take the
@@ -55,10 +58,13 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
 object ZemerLibrary {
     private const val KEY = "zemer_lib3"
     private const val PROBED_KEY = "zemer_probed"
+    private const val SEARCHED_KEY = "zemer_albsearch"
     private const val ROOT = "Zemer"
     private const val EVERY_MS = 15 * 60_000L
     private const val MAX_PROBES = 6
     private const val PROBE_AGAIN_MS = 12 * 60 * 60_000L
+    private const val MAX_ALBUM_SEARCHES = 4
+    private const val ALBUM_SEARCH_AGAIN_MS = 3 * 24 * 60 * 60_000L
 
     private val _tracks = MutableStateFlow<List<MusicPlayer.Track>>(emptyList())
     val tracks: StateFlow<List<MusicPlayer.Track>> = _tracks
@@ -76,6 +82,10 @@ object ZemerLibrary {
     /** Container -> when its albums were last read. Only the sync (one coroutine at a time) uses it. */
     private val probedAt = HashMap<String, Long>()
     private var probedLoaded = false
+
+    /** Album title (normalised) -> when Zemer was last searched for the rest of that album. Only the sync uses it. */
+    private val searchedAt = HashMap<String, Long>()
+    private var searchedLoaded = false
 
     private fun artistFolder(name: String): String = ROOT + "/" + ZemerNames.folderPart(name, "Artist")
 
@@ -169,30 +179,44 @@ object ZemerLibrary {
     private fun tidy(list: List<MusicPlayer.Track>): List<MusicPlayer.Track> =
         ZemerAlbumIds.unify(list.map(::relabel), { it.folder }, { it.albumId }, { it.trackNo > 0 }, { t, id -> t.copy(albumId = id) })
 
-    private fun loadProbed() {
-        if (probedLoaded || !Prefs.ready) return
-        probedLoaded = true
+    private fun loadMap(key: String, into: HashMap<String, Long>) {
         try {
-            val o = JSONObject(Prefs.getCache(PROBED_KEY) ?: return)
+            val o = JSONObject(Prefs.getCache(key) ?: return)
             val keys = o.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 val at = o.optLong(k)
-                if (k.isNotBlank() && at > 0L) probedAt[k] = at
+                if (k.isNotBlank() && at > 0L) into[k] = at
             }
         } catch (_: Exception) {
         }
     }
 
-    private fun saveProbed() {
+    private fun saveMap(key: String, from: Map<String, Long>) {
         try {
             if (!Prefs.ready) return
             val o = JSONObject()
-            for ((k, v) in probedAt) o.put(k, v)
-            Prefs.putCache(PROBED_KEY, o.toString())
+            for ((k, v) in from) o.put(k, v)
+            Prefs.putCache(key, o.toString())
         } catch (_: Exception) {
         }
     }
+
+    private fun loadProbed() {
+        if (probedLoaded || !Prefs.ready) return
+        probedLoaded = true
+        loadMap(PROBED_KEY, probedAt)
+    }
+
+    private fun saveProbed() = saveMap(PROBED_KEY, probedAt)
+
+    private fun loadSearched() {
+        if (searchedLoaded || !Prefs.ready) return
+        searchedLoaded = true
+        loadMap(SEARCHED_KEY, searchedAt)
+    }
+
+    private fun saveSearched() = saveMap(SEARCHED_KEY, searchedAt)
 
     private suspend fun refresh(approved: List<ZemerArtist>) {
         if (approved.isEmpty()) {
@@ -212,35 +236,21 @@ object ZemerLibrary {
         val out = ArrayList<MusicPlayer.Track>()
         val seen = HashSet<String>()
         var failed = 0
+        var fromAlbums = 0
+        var hiddenForGuest = 0
 
-        /** The artist a song is filed under, in the spelling it was approved with. */
-        fun ownerOf(credit: String): String {
-            val key = ZemerNames.ownerKey(credit, names)
-            return display[key] ?: ZemerNames.credits(credit).firstOrNull().orEmpty().ifBlank { "Artist" }
-        }
+        /** The name an artist is shown under: the spelling it was approved with. */
+        fun displayOf(key: String, credit: String): String =
+            display[key] ?: ZemerNames.credits(credit).firstOrNull().orEmpty().ifBlank { "Artist" }
 
-        // Songs that are on no album of Zemer's library: an artist's folder, or the search results for the artist's name.
-        fun addLoose(items: List<ZemerItem>) {
+        // The songs of the artists' folders and of the searches. They are only collected here and filed further down, once every one of
+        // them is known: the artist an album is filed under can only be chosen when all of its songs have been seen.
+        val loose = ArrayList<ZemerItem>()
+        fun collect(items: List<ZemerItem>) {
             for (s in items) {
                 if (!s.playable || s.id.isBlank()) continue
                 if (!ZemerRules.isApproved(s.subtitle, names)) continue
-                val sid = ZemerPlan.songId(s.id)
-                if (!seen.add(sid)) continue
-                val owner = ownerOf(s.subtitle)
-                val album = ZemerAlbums.albumOf(sid) ?: s.album.takeIf { it.isNotBlank() }?.let(ZemerNames::cleanAlbum)
-                out += if (album != null) {
-                    MusicPlayer.Track(
-                        id = songKey(sid), title = s.title.ifBlank { "Untitled" }, artist = owner, album = album,
-                        albumId = ZemerIds.hash(ZemerNames.albumKey(ZemerNames.folderPart(owner, "Artist"), album)), durationMs = 0L,
-                        folder = artistFolder(owner) + "/" + ZemerNames.folderPart(album, "Album"), zemer = s.id, artUrl = s.iconUri,
-                    )
-                } else {
-                    MusicPlayer.Track(
-                        id = songKey(sid), title = s.title.ifBlank { "Untitled" }, artist = owner, album = ZemerNames.OTHER,
-                        albumId = ZemerIds.hash(ZemerNames.otherKey(owner)), durationMs = 0L,
-                        folder = artistFolder(owner), zemer = s.id, artUrl = s.iconUri,
-                    )
-                }
+                loose += s
             }
         }
 
@@ -262,7 +272,10 @@ object ZemerLibrary {
             for (s in songs) {
                 if (!s.playable || s.id.isBlank()) continue
                 n++
-                if (!ZemerRules.isApproved(s.subtitle, names)) continue
+                if (!ZemerRules.isApproved(s.subtitle, names)) {
+                    hiddenForGuest++
+                    continue
+                }
                 val sid = ZemerPlan.songId(s.id)
                 if (!seen.add(sid)) continue
                 out += MusicPlayer.Track(
@@ -270,6 +283,7 @@ object ZemerLibrary {
                     albumId = ZemerIds.hash("album:" + al.id), durationMs = 0L, folder = folder, zemer = s.id,
                     artUrl = s.iconUri.ifBlank { al.iconUri }, trackNo = n,
                 )
+                fromAlbums++
             }
         }
 
@@ -277,12 +291,95 @@ object ZemerLibrary {
         for (a in approved) {
             if (!a.byName) {
                 val items = ZemerRemote.children(ZemerRemote.ARTISTS + "/" + a.id).getOrNull()
-                if (items == null) failed++ else addLoose(items)
+                if (items == null) failed++ else collect(items)
             }
             val query = a.name.replace('/', ' ').trim()
             if (query.isNotEmpty()) {
                 val found = ZemerRemote.search(query).getOrNull()
-                if (found == null) failed++ else addLoose(found)
+                if (found == null) failed++ else collect(found)
+            }
+        }
+
+        // 3b. The rest of the albums already known: Zemer's search gives only its first page, so an album with more songs than that is
+        // searched for by its own title (at most MAX_ALBUM_SEARCHES per sync, each album at most every 3 days). The songs found are
+        // filed below and, as they have no album yet, read by the albums step after it.
+        loadSearched()
+        val albumQueries = LinkedHashMap<String, String>()
+        for (s in loose) {
+            val album = ZemerAlbums.albumOf(ZemerPlan.songId(s.id)) ?: continue
+            val key = ZemerRules.normalize(album)
+            if (key.isEmpty() || key in albumQueries) continue
+            val who = ZemerNames.credits(s.subtitle).firstOrNull { ZemerRules.normalize(it) in names } ?: continue
+            albumQueries[key] = (album + " " + who).replace('/', ' ').trim()
+        }
+        var albumSearches = 0
+        val clock = System.currentTimeMillis()
+        for ((key, query) in albumQueries) {
+            if (albumSearches >= MAX_ALBUM_SEARCHES) break
+            if (!ZemerProbePlan.due(searchedAt[key], clock, ALBUM_SEARCH_AGAIN_MS)) continue
+            albumSearches++
+            val found = ZemerRemote.search(query).getOrNull()
+            if (found == null) {
+                failed++
+            } else {
+                collect(found)
+                searchedAt[key] = System.currentTimeMillis()
+            }
+        }
+        if (albumSearches > 0) saveSearched()
+
+        // Filing. The album of a song is the one learned from Zemer's queue (or given by Zemer). Each album is filed under ONE artist:
+        // the album artist for Zemer's own albums, else the approved artist credited on most of its songs. Without this, an album
+        // with collaborations was split, each song under the first approved artist credited on it, so every artist showed only
+        // part of the album.
+        fun albumOfItem(s: ZemerItem): String? =
+            ZemerAlbums.albumOf(ZemerPlan.songId(s.id)) ?: s.album.takeIf { it.isNotBlank() }?.let(ZemerNames::cleanAlbum)
+
+        val albumOwner = HashMap<String, String>()
+        for (t in out) {
+            val k = ZemerRules.normalize(t.album)
+            if (k.isNotEmpty() && k !in albumOwner) albumOwner[k] = ZemerRules.normalize(t.artist)
+        }
+        val tally = HashMap<String, HashMap<String, Int>>()
+        for (s in loose) {
+            val album = albumOfItem(s) ?: continue
+            val k = ZemerRules.normalize(album)
+            if (k.isEmpty() || k in albumOwner) continue
+            val counts = tally.getOrPut(k) { HashMap() }
+            for (c in ZemerNames.credits(s.subtitle)) {
+                val ck = ZemerRules.normalize(c)
+                if (ck in names) counts[ck] = (counts[ck] ?: 0) + 1
+            }
+        }
+        for ((k, counts) in tally) {
+            ZemerAlbumOwner.best(counts)?.let { albumOwner[k] = it }
+        }
+
+        /** The artist a song is filed under: its album's owner when that artist is credited on it, else its first approved credit. */
+        fun ownerKeyFor(s: ZemerItem, album: String?): String {
+            val own = ZemerNames.ownerKey(s.subtitle, names)
+            val want = album?.let { albumOwner[ZemerRules.normalize(it)] } ?: return own
+            val credited = ZemerNames.credits(s.subtitle).any { ZemerRules.normalize(it) == want } || ZemerRules.normalize(s.subtitle) == want
+            return if (credited) want else own
+        }
+
+        for (s in loose) {
+            val sid = ZemerPlan.songId(s.id)
+            if (!seen.add(sid)) continue
+            val album = albumOfItem(s)
+            val owner = displayOf(ownerKeyFor(s, album), s.subtitle)
+            out += if (album != null) {
+                MusicPlayer.Track(
+                    id = songKey(sid), title = s.title.ifBlank { "Untitled" }, artist = owner, album = album,
+                    albumId = ZemerIds.hash(ZemerNames.albumKey(ZemerNames.folderPart(owner, "Artist"), album)), durationMs = 0L,
+                    folder = artistFolder(owner) + "/" + ZemerNames.folderPart(album, "Album"), zemer = s.id, artUrl = s.iconUri,
+                )
+            } else {
+                MusicPlayer.Track(
+                    id = songKey(sid), title = s.title.ifBlank { "Untitled" }, artist = owner, album = ZemerNames.OTHER,
+                    albumId = ZemerIds.hash(ZemerNames.otherKey(owner)), durationMs = 0L,
+                    folder = artistFolder(owner), zemer = s.id, artUrl = s.iconUri,
+                )
             }
         }
 
@@ -310,6 +407,9 @@ object ZemerLibrary {
         }
         val notes = ArrayList<String>()
         if (failed > 0) notes += "Zemer didn't answer for $failed part(s); songs from those are from the last sync."
+        if (hiddenForGuest > 0) {
+            notes += "$hiddenForGuest song(s) in your approved artists' albums are hidden because another artist credited on them isn't approved."
+        }
         if (unsorted > 0) {
             notes += "$unsorted song(s) have no album yet. Zemer only gives an album when it builds the queue to play a song, so they are filed " +
                 "when you play them, or at a later Sync while Zemer is idle."
@@ -320,7 +420,12 @@ object ZemerLibrary {
         _status.value = problem
         _sync.value = ZemerSync(false, now, list.size, problem)
         save(list, now)
-        EventLog.log("Zemer", "Synced: " + list.size + " songs by " + approved.size + " approved artist(s), " + unsorted + " without an album" + if (failed > 0) ", $failed part(s) failed" else "")
+        EventLog.log(
+            "Zemer",
+            "Synced: " + list.size + " songs by " + approved.size + " approved artist(s) (" + fromAlbums + " from Zemer albums, " +
+                hiddenForGuest + " hidden for a guest artist, " + albumSearches + " album search(es)), " + unsorted + " without an album" +
+                if (failed > 0) ", $failed part(s) failed" else ""
+        )
     }
 
     // ------------------------------------------------------------ saved copy
