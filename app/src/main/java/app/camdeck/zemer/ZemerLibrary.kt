@@ -41,6 +41,9 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  *    after each sync, by having Zemer build the queue of each artist's songs without playing it, which is only done while Zemer is
  *    idle. A song whose album isn't known yet is in the artist's "Other songs" and moves to its album as soon as it is learned.
  *
+ * This runs on a background thread. Everything that touches the Zemer connection goes through the suspend functions of [ZemerRemote],
+ * which switch to the main thread themselves (a Media3 controller throws IllegalStateException when it is used on any other thread).
+ *
  * The list is kept on the tablet, so the artists still show when Zemer isn't running (tapping one connects to Zemer first). It is synced
  * when CamDeck connects to Zemer, when the approved list changes, every 15 minutes while connected, and on [refreshNow]. Un-approving an
  * artist, or switching Zemer off, removes its songs at once.
@@ -108,8 +111,9 @@ object ZemerLibrary {
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            EventLog.log("Zemer", "Couldn't sync the Zemer songs: " + e.javaClass.simpleName)
-                            _sync.update { it.copy(syncing = false, problem = "The sync failed (" + e.javaClass.simpleName + ").") }
+                            val why = e.javaClass.simpleName + (e.message?.takeIf { it.isNotBlank() }?.let { ": " + it.take(120) } ?: "")
+                            EventLog.log("Zemer", "Couldn't sync the Zemer songs: " + why)
+                            _sync.update { it.copy(syncing = false, problem = "The sync failed (" + why + ").") }
                         }
                     } else {
                         _sync.update {
