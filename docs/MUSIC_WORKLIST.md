@@ -17,33 +17,40 @@ What they share, and what CamDeck should copy:
 - Sort options per view (name, track, date added, duration) and a letter jump bar for long lists.
 - Tag editor and file operations (move, copy, rename) in Musicolet; CamDeck keeps the share read-only on purpose.
 
+## Code layout (after PR 102)
+- ui/MusicViews.kt (~40 KB): tile, big player, Bluetooth, settings, Up next.
+- ui/MusicLibrary.kt: the Library tab (modes, sort, letter bar, Go to). ui/MusicRows.kt: rows and the letter bar.
+- ui/MusicHome.kt: Home grid and pins. ui/MusicBrowser.kt: folders, natural order, track numbers from names.
+- music/MusicPlayer.kt (~45 KB): player and library loading. music/NetTags.kt, NetShares.kt, MusicCache.kt, MusicPins.kt.
+
 ## Work items
-1. DONE (PR 95): Natural sort for folders and songs; track order from file names when tags have none. File: ui/MusicBrowser.kt.
-2. DONE (PR 96): Real track and disc numbers from MediaStore for tablet music. File: music/MusicPlayer.kt.
+1. DONE (PR 95): Natural sort for folders and songs; track order from file names when tags have none.
+2. DONE (PR 96): Real track and disc numbers from MediaStore for tablet music.
 2b. DONE (PR 97): Library lists in natural order; an artist plays album by album; recent albums saved off the main thread.
-3. DONE (PR 99): Network shares: title, artist, album, album artist, track/disc, length read from file tags over SMB
-   (music/NetTags.kt), background pace, cached per path+size+date in music_net_tags.json. NAS albums group by album
-   artist + album. Year is not read yet.
-3b. DONE (PR 99): Pin / unpin albums to the top of Home (long-press a tile). music/MusicPins.kt, ui/MusicHome.kt.
+3. DONE (PR 99): Network share tags (title, artist, album, album artist, track/disc, length) over SMB, cached. Year not read yet.
+3b. DONE (PR 99): Pin / unpin albums to the top of Home (long-press a tile).
 3c. DONE (PR 99): NAS covers: named cover, else largest picture in folder, else embedded picture read over SMB.
-   Old ".none" markers ignored (now ".none2").
-4. TODO: Album artist for tablet albums (MediaStore album_artist) so compilations stop splitting. NAS: done in PR 99.
+4. TODO: Album artist for tablet albums (MediaStore album_artist, API 30+) for the Artists view. Needs MusicPlayer.kt.
 5. TODO: One Home tile per album across sources (tablet, then NAS, then Zemer).
-6. TODO: Letter jump bar on long lists; sort menu (Name / Track / Recently added / Duration).
-7. DONE (PR 98): Play next / Add to queue on song rows; Remove from Up next. TODO: reorder in Up next.
-8. TODO: "Go to folder" / "Go to album" / "Go to artist" from the now-playing screen.
-9. TODO: Folder view: flat "All folders" list as well as the tree; folder cover from the first track's art.
+6. DONE (PR 102): Sort menu (Songs: Title/Artist/Album/Length; Albums: Name/Artist) and A-Z letter bar (lists over 30).
+   "Recently added" sort not done (no date-added in Track).
+7. DONE (PR 98, 104): Play next / Add to queue; Remove, Move to play next, Move to end in Up next.
+   TODO: drag or one-step move (needs MusicPlayer.moveInQueue).
+8. DONE (PR 103): Go to album / artist / folder for the song playing, at the top of the Library tab.
+9. DONE (PR 101): Folder rows show a cover. TODO: flat "All folders" list.
 10. TODO: Continue listening also records Folders, Songs and Search.
 11. TODO: Z1 Zemer album order (waits for the Diagnostics track-number line from the tablet).
 12. TODO: Hebrew and English spellings of the same artist.
 13. TODO: StrictMode guard for Media3; remove ZemerTile stub; hide Rip CDs behind "Paused features".
 14. TODO: Read the unreviewed files (ZemerBrowse.kt, MusicStrip.kt).
 
-## To check on the tablet (PR 99)
-- Camera video stays smooth while network tags are read in the background.
-- M4A and FLAC tags appear (6 MB read limit per file; raise TAG_LIMIT in NetTags if not).
-- Covers appear for NAS albums with no picture file in the folder.
-- A pin made before an album's tags were read may need to be made again (its album id changes once).
+## To check on the tablet
+- PR 99: camera video stays smooth while network tags are read; M4A/FLAC tags appear (TAG_LIMIT 6 MB in NetTags);
+  covers for NAS albums without a picture file; a pin made before tags were read may need redoing.
+- PR 101: folder covers appear.
+- PR 102: Sort menu; letter bar jumps correctly (also Hebrew); lists start at top when switching.
+- PR 103: Go to album / artist / folder opens the right place.
+- PR 104: Move to play next / Move to end (with shuffle the play order may differ).
 
 ## GitHub connector rules (researched, GitHub REST docs)
 - Requests one at a time, never in parallel.
