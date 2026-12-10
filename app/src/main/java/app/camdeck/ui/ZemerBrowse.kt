@@ -73,6 +73,12 @@ private fun isArtistFolder(id: String): Boolean = id.startsWith(ZemerRemote.ARTI
 private fun splitCredit(credit: String): List<String> = credit.split(", ").map { it.trim() }.filter { it.isNotEmpty() }
 
 /**
+ * Zemer can answer with the same id twice (a song found in its database and online). A list that uses ids as keys must not hold two
+ * rows with one key, or Compose stops with an error, so every list here is made of distinct ids.
+ */
+private fun List<ZemerItem>.distinctIds(): List<ZemerItem> = distinctBy { it.id }
+
+/**
  * Why Zemer's own lists can be empty: Zemer lists only what is in its own database, and only artists on its approved list (a
  * whitelist the Zemer app downloads and keeps up to date itself). CamDeck can't make Zemer sync, so until Zemer has, these are empty.
  */
@@ -235,7 +241,7 @@ private fun rememberZemerChildren(parent: String, retry: Int): ZemerLoad {
             value = ZemerLoad.Fail("Not connected to Zemer.")
         } else {
             value = ZemerLoad.Loading
-            value = ZemerRemote.children(parent).fold({ ZemerLoad.Ok(it) }, { ZemerLoad.Fail(it.message ?: "Zemer didn't answer.") })
+            value = ZemerRemote.children(parent).fold({ ZemerLoad.Ok(it.distinctIds()) }, { ZemerLoad.Fail(it.message ?: "Zemer didn't answer.") })
         }
     }
     return v
@@ -392,7 +398,7 @@ private fun ZemerSearchTab(cfg: ZemerConfig, canPlay: Boolean, seed: String?, on
         if (go > 0 && q.isNotBlank()) {
             result = ZemerLoad.Loading
             SearchMemory.result = ZemerLoad.Loading
-            val r: ZemerLoad = ZemerRemote.search(q.trim()).fold({ ZemerLoad.Ok(it) }, { ZemerLoad.Fail(it.message ?: "Zemer didn't answer.") })
+            val r: ZemerLoad = ZemerRemote.search(q.trim()).fold({ ZemerLoad.Ok(it.distinctIds()) }, { ZemerLoad.Fail(it.message ?: "Zemer didn't answer.") })
             result = r
             SearchMemory.result = r
         }
