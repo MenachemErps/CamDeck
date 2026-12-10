@@ -41,7 +41,7 @@ import app.camdeck.music.NetShare
 import app.camdeck.music.NetShares
 import kotlinx.coroutines.launch
 
-/** Settings \u2192 Music \u2192 Network music: saved SMB shares and the add / edit form. The CD ripper's settings follow right after. */
+/** Settings \u2192 Music \u2192 Network music: saved SMB shares and the add / edit form. The CD ripper's and Zemer's settings follow right after. */
 @Composable
 fun NetShareSettings() {
     remember { NetShares.load(); true }
@@ -83,6 +83,7 @@ fun NetShareSettings() {
     }
     editing?.let { s -> NetShareDialog(s, isNew = shares.none { it.id == s.id }) { editing = null } }
     RipSettings()
+    ZemerSettings()
 }
 
 @Composable

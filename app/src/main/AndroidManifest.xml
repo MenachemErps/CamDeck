@@ -62,6 +62,9 @@
              apps from CamDeck unless they are listed here, so both must be. -->
         <package android:name="com.tplink.kasa_android" />
         <package android:name="com.tplink.iot" />
+        <!-- The Zemer tile and screen use the installed Zemer app as the player. Without this entry Android
+             would hide the app from CamDeck and report it as not installed. -->
+        <package android:name="com.jtech.zemer" />
     </queries>
 
     <!-- Backups leave out the Shabbos-lighting file (it holds the encrypted Kasa password). -->
