@@ -51,14 +51,28 @@ class ZemerPlanTest {
         assertEquals(2, r.size)
     }
 
-    @Test fun songs_without_a_track_number_start_at_the_smallest_id_and_numbered_ones_come_first() {
+    @Test fun songs_without_a_track_number_start_at_the_first_in_the_list_and_numbered_ones_come_first() {
         val loose = listOf(item("artist/Q/z9", "Zemer/Q"), item("artist/Q/b2", "Zemer/Q"))
-        assertEquals(listOf("artist/Q/b2"), ZemerPlan.starts(loose, null, whole = true, shuffle = false))
+        assertEquals(listOf("artist/Q/z9"), ZemerPlan.starts(loose, null, whole = true, shuffle = false))
         val mixed = listOf(item("artist/Q/b2", "Zemer/Q"), item("artist/Q/z9", "Zemer/Q", 4))
         assertEquals(listOf("artist/Q/z9"), ZemerPlan.starts(mixed, null, whole = true, shuffle = false))
     }
 
     @Test fun nothing_to_play_gives_nothing() {
         assertTrue(ZemerPlan.starts(emptyList(), null, whole = true, shuffle = false).isEmpty())
+    }
+
+    @Test fun only_the_songs_of_the_started_container_may_stay_in_its_queue() {
+        val list = listOf(
+            item("search/fried/s1", "Zemer/Fried/One"), item("search/fried/s2", "Zemer/Fried/One"),
+            item("search/fried/s3", "Zemer/Fried/Two"), item("artist/UC1/s9", "Zemer/Fried"),
+        )
+        // Playing album One: its two songs are what stay, the song of album Two and the other container's song don't.
+        val albumOne = list.take(2)
+        assertEquals(setOf("s1", "s2"), ZemerPlan.allowedIn(albumOne, "search/fried/s1"))
+        // Playing the whole artist: everything of that container stays, nothing of the other container.
+        assertEquals(setOf("s1", "s2", "s3"), ZemerPlan.allowedIn(list, "search/fried/s1"))
+        assertEquals(setOf("s9"), ZemerPlan.allowedIn(list, "artist/UC1/s9"))
+        assertTrue(ZemerPlan.allowedIn(emptyList(), "search/fried/s1").isEmpty())
     }
 }

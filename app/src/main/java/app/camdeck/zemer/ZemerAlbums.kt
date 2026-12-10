@@ -1,0 +1,132 @@
+package app.camdeck.zemer
+
+import app.camdeck.data.Prefs
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+
+/** Small pure helpers for naming Zemer songs, artists and albums. No Android in here, so every rule can be tested. */
+object ZemerNames {
+    /** The album a song is filed under when nothing is known about its album. */
+    const val OTHER = "Other songs"
+
+    private val MARKS = Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]")
+    private val SPACES = Regex("\\s+")
+
+    /** "A, B" becomes ["A", "B"], each in its own spelling (Zemer joins the artists of a song with a comma and a space). */
+    fun credits(credit: String): List<String> = credit.split(", ").map { it.trim() }.filter { it.isNotEmpty() }
+
+    /**
+     * The artist a song is filed under: the first credited artist that is approved, so a song by "A, B" sits under A when A is approved
+     * and under B when only B is. [approved] holds names already passed through [ZemerRules.normalize]. When none is approved (never
+     * for a song that is listed), the first credited artist; "" when there is no credit at all.
+     */
+    fun ownerKey(credit: String, approved: Set<String>): String {
+        val names = credits(credit)
+        names.firstOrNull { ZemerRules.normalize(it) in approved }?.let { return ZemerRules.normalize(it) }
+        val whole = ZemerRules.normalize(credit)
+        if (whole.isNotEmpty() && whole in approved) return whole
+        return names.firstOrNull()?.let { ZemerRules.normalize(it) }.orEmpty()
+    }
+
+    /** An album title as it is shown and compared: no direction marks, one space between words. */
+    fun cleanAlbum(raw: String): String = raw.replace(MARKS, "").replace(SPACES, " ").trim()
+
+    /** A folder name part: a "/" would start a new folder level, so it becomes "-". */
+    fun folderPart(s: String, fallback: String): String = s.replace('/', '-').trim().ifBlank { fallback }
+
+    /** The id of the album [album] of [owner]: the same for the same album, whatever the spelling case or spacing. */
+    fun albumKey(owner: String, album: String): String = "album:" + ZemerRules.normalize(owner) + "|" + ZemerRules.normalize(album)
+
+    /** The id of the "Other songs" pile of [owner]. */
+    fun otherKey(owner: String): String = "other:" + ZemerRules.normalize(owner)
+}
+
+/**
+ * What is known about which album a song is on: song id -> album title. Zemer's browse lists and search give no album for a song, but
+ * the queue Zemer builds for it does, so these are learned from the queue (see [ZemerRemote.learnFrom]) and kept. The oldest are
+ * forgotten first once there are [max]. No Android, so it can be tested.
+ */
+class AlbumMemory(private val max: Int = 6000) {
+    private val map = LinkedHashMap<String, String>()
+
+    @Synchronized fun get(id: String): String? = map[id]
+
+    @Synchronized fun size(): Int = map.size
+
+    /** True when this is new or changed. A blank id or album is ignored. */
+    @Synchronized fun learn(id: String, album: String): Boolean {
+        val a = ZemerNames.cleanAlbum(album)
+        if (id.isBlank() || a.isEmpty()) return false
+        if (map[id] == a) return false
+        map.remove(id)
+        map[id] = a
+        while (map.size > max) map.remove(map.keys.first())
+        return true
+    }
+
+    /** True when anything was new or changed. */
+    @Synchronized fun learnAll(pairs: List<Pair<String, String>>): Boolean {
+        var changed = false
+        for ((id, album) in pairs) if (learn(id, album)) changed = true
+        return changed
+    }
+
+    @Synchronized fun toJson(): JSONObject {
+        val o = JSONObject()
+        for ((k, v) in map) o.put(k, v)
+        return o
+    }
+
+    @Synchronized fun fromJson(o: JSONObject) {
+        map.clear()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = o.optString(k)
+            if (k.isNotBlank() && v.isNotBlank()) map[k] = v
+        }
+        while (map.size > max) map.remove(map.keys.first())
+    }
+}
+
+/** The remembered albums of Zemer songs, kept in the same private cache file as the other music settings. */
+object ZemerAlbums {
+    private const val KEY = "zemer_albums"
+    private val memory = AlbumMemory()
+    private val _version = MutableStateFlow(0)
+
+    /** Goes up whenever something new was learned, so the Library can file songs again. */
+    val version: StateFlow<Int> = _version
+    @Volatile private var loaded = false
+
+    fun load() {
+        if (loaded || !Prefs.ready) return
+        synchronized(this) {
+            if (loaded) return
+            loaded = true
+            try {
+                Prefs.getCache(KEY)?.let { memory.fromJson(JSONObject(it)) }
+            } catch (_: Exception) {
+            }
+            _version.value = _version.value + 1
+        }
+    }
+
+    fun albumOf(songId: String): String? {
+        load()
+        return memory.get(songId)
+    }
+
+    /** Learns albums from (song id, album title) pairs. True when anything was new. */
+    fun learnAll(pairs: List<Pair<String, String>>): Boolean {
+        load()
+        if (!memory.learnAll(pairs)) return false
+        try {
+            if (Prefs.ready) Prefs.putCache(KEY, memory.toJson().toString())
+        } catch (_: Exception) {
+        }
+        _version.value = _version.value + 1
+        return true
+    }
+}
