@@ -73,7 +73,7 @@ private fun tileTitle(key: String, context: android.content.Context): String {
 }
 
 private fun tileIcon(key: String) = when (key) {
-    "camera", "music" -> Icons.Filled.PlayArrow
+    "camera", "music", "zemer" -> Icons.Filled.PlayArrow
     "clock", "month" -> Icons.Filled.DateRange
     "weather" -> Icons.Filled.LocationOn
     "agenda" -> Icons.Filled.List
@@ -375,6 +375,7 @@ private fun TileContent(t: HomeTile, activity: MainActivity, settings: AppSettin
             BigClockTile(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         } else ClockTileBar(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         "kasa" -> KasaTile(activity, settings, modifier)
+        "zemer" -> ZemerTile(modifier)
         "music" -> if (tileW > tileH * 1.4f) MusicStrip(modifier) else PanelItemView(activity, settings, PanelItem.Music, compact = true, modifier = modifier)
         else -> {
             val item: PanelItem? = when (t.key) {
