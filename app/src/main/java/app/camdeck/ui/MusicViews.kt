@@ -100,6 +100,7 @@ import app.camdeck.AppState
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Placement
 import app.camdeck.data.Prefs
+import app.camdeck.music.ArtDiskCache
 import app.camdeck.music.BluetoothAudio
 import app.camdeck.music.MusicPlayer
 import app.camdeck.music.ShabbosGuard
@@ -107,7 +108,9 @@ import app.camdeck.zemer.ZemerLock
 import app.camdeck.zemer.ZemerNames
 import app.camdeck.zemer.ZemerPrefs
 import app.camdeck.zemer.ZemerRemote
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -171,7 +174,7 @@ internal fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Mod
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(64, 640)
     val artV by MusicPlayer.artVersion.collectAsState()
     val bmp by produceState<Bitmap?>(null, track?.id, px, artV) {
-        value = if (track == null) null else MusicPlayer.art(context, track, px)
+        value = if (track == null) null else coverBitmap(context, track, px)
     }
     val cs = MaterialTheme.colorScheme
     Box(
@@ -182,6 +185,20 @@ internal fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Mod
         if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else MpIcon(MpGlyph.NOTE, cs.onPrimaryContainer, Modifier.size(size * 0.5f))
     }
+}
+
+/**
+ * The cover of [track] at about [px] pixels. For Zemer and network music (which need a connection) the cover is read from the tablet's
+ * own copy first ([ArtDiskCache]); when there is none yet it is fetched once at the largest saved size, saved, and scaled down for this
+ * request. So covers survive a restart and still show with no internet. Music on the tablet itself is read as before.
+ */
+private suspend fun coverBitmap(context: Context, track: MusicPlayer.Track, px: Int): Bitmap? {
+    val cacheable = (track.isZemer || track.isNetwork) && track.albumId != 0L
+    if (!cacheable) return MusicPlayer.art(context, track, px)
+    withContext(Dispatchers.IO) { ArtDiskCache.load(context, track.albumId, px) }?.let { return it }
+    val fresh = MusicPlayer.art(context, track, ArtDiskCache.MAX_PX) ?: return null
+    withContext(Dispatchers.IO) { ArtDiskCache.save(context, track.albumId, fresh) }
+    return withContext(Dispatchers.IO) { ArtDiskCache.fitTo(fresh, px) }
 }
 
 @Composable
@@ -576,11 +593,12 @@ private fun drillSplit(tracks: List<MusicPlayer.Track>): MusicDrill.Split<MusicP
 
 /**
  * Music saved on the tablet, on the network shares set up in Settings \u2192 Music, and the songs of the artists approved in Zemer.
- * Opens on Home: every album from every source as one scrolling grid of cover tiles (tap one to open the album and pick a song). Folders is
- * the folder browser: "This tablet", "Zemer" and each network share at the top, then their folders, the way they're organised on disk.
- * Artists, Songs and Albums are flat lists, except that tapping an artist opens its albums and singles, and tapping an album opens its
- * songs; a tapped song plays on through the list it was tapped in. The Play button on a row or tile, and Play all / Shuffle (which become
- * Play artist / Play album inside one), play the whole list from its beginning. Typing in Search always shows matching songs from everywhere.
+ * Opens on Home: every album from every source as one scrolling grid of cover tiles, with the albums opened or played most recently as a
+ * row on top (tap one to open the album and pick a song). Folders is the folder browser: "This tablet", "Zemer" and each network share at
+ * the top, then their folders, the way they're organised on disk. Artists, Songs and Albums are flat lists, except that tapping an artist
+ * opens its albums and singles, and tapping an album opens its songs; a tapped song plays on through the list it was tapped in. The Play
+ * button on a row or tile, and Play all / Shuffle (which become Play artist / Play album inside one), play the whole list from its
+ * beginning. Typing in Search always shows matching songs from everywhere.
  */
 @Composable
 private fun MpLibrary(modifier: Modifier) {
@@ -606,6 +624,12 @@ private fun MpLibrary(modifier: Modifier) {
     // Drill-down: tap an artist to see its albums and singles, tap an album to see its songs, tap a song to play it.
     var openArtist by rememberSaveable { mutableStateOf<String?>(null) }
     var openAlbum by rememberSaveable { mutableStateOf<Long?>(null) }
+    // The albums opened or played most recently (newest first), kept on the tablet.
+    var recentIds by remember { mutableStateOf(RecentAlbums.fromCsv(Prefs.getCache("music_recent").orEmpty())) }
+    val noteAlbum: (Long) -> Unit = { id ->
+        recentIds = RecentAlbums.touch(recentIds, id)
+        Prefs.putCache("music_recent", RecentAlbums.toCsv(recentIds))
+    }
     val cs = MaterialTheme.colorScheme
 
     val searching = query.isNotBlank()
@@ -622,6 +646,11 @@ private fun MpLibrary(modifier: Modifier) {
         filtered.groupBy { it.albumId }.values
             .map { g -> g.sortedWith(compareBy<MusicPlayer.Track> { trackOrder(it) }.thenBy { it.title.lowercase() }) }
             .sortedBy { it.first().album.lowercase() }
+    }
+    // The recent albums that still exist, newest first.
+    val recentAlbums = remember(albums, recentIds) {
+        val byId = albums.associateBy { it.first().albumId }
+        recentIds.mapNotNull { byId[it] }
     }
     val artists = remember(filtered) {
         filtered.groupBy { it.artist.trim().ifBlank { "Unknown artist" } }.values
@@ -673,13 +702,16 @@ private fun MpLibrary(modifier: Modifier) {
                 TextButton(onClick = { launcher.launch(MusicPlayer.audioPermission()) }) { Text("Allow") }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                query, { query = it; AppState.touch() }, label = { Text("Search everything") }, singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
+        // The search box has the whole row; the five modes are one row of chips under it that scrolls sideways when they don't fit.
+        OutlinedTextField(
+            query, { query = it; AppState.touch() }, label = { Text("Search everything") }, singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically
+        ) {
             LibMode.entries.forEach { m ->
-                Spacer(Modifier.width(6.dp))
                 FilterChip(
                     selected = mode == m && !searching,
                     onClick = { modeName = m.name; query = ""; openArtist = null; openAlbum = null },
@@ -721,9 +753,9 @@ private fun MpLibrary(modifier: Modifier) {
         if (mode == LibMode.HOME && !searching && openAlbumTracks == null && lib.isNotEmpty()) {
             // The first page: every album from every source as a grid of covers. Tap a tile to open it.
             MpAlbumHome(
-                albums, canPlay = !locked, modifier = Modifier.weight(1f).fillMaxWidth(),
-                onOpen = { id -> openAlbum = id; AppState.touch() },
-                onPlay = { g -> MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) },
+                albums, recent = recentAlbums, canPlay = !locked, modifier = Modifier.weight(1f).fillMaxWidth(),
+                onOpen = { id -> noteAlbum(id); openAlbum = id; AppState.touch() },
+                onPlay = { g -> noteAlbum(g.first().albumId); MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) },
             )
         } else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -753,8 +785,8 @@ private fun MpLibrary(modifier: Modifier) {
                         itemsIndexed(split.albums, key = { i, g -> "da${g.first().albumId}_$i" }) { _, g ->
                             MpAlbumRow(
                                 g, canPlay = !locked,
-                                onOpen = { openAlbum = g.first().albumId; AppState.touch() },
-                                onPlay = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
+                                onOpen = { noteAlbum(g.first().albumId); openAlbum = g.first().albumId; AppState.touch() },
+                                onPlay = { noteAlbum(g.first().albumId); MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
                             )
                         }
                         if (split.singles.isNotEmpty()) {
@@ -781,8 +813,8 @@ private fun MpLibrary(modifier: Modifier) {
                         itemsIndexed(albums, key = { i, g -> "a${g.first().albumId}_$i" }) { _, g ->
                             MpAlbumRow(
                                 g, canPlay = !locked,
-                                onOpen = { openAlbum = g.first().albumId; AppState.touch() },
-                                onPlay = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
+                                onOpen = { noteAlbum(g.first().albumId); openAlbum = g.first().albumId; AppState.touch() },
+                                onPlay = { noteAlbum(g.first().albumId); MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
                             )
                         }
                     } else {

@@ -1,0 +1,14 @@
+package app.camdeck.ui
+
+/** The albums opened or played most recently, newest first. No Android in here, so every rule can be tested. */
+object RecentAlbums {
+    const val MAX = 12
+
+    /** [id] moves to the front (or is added there); each album is in the list once; at most [max] are kept. */
+    fun touch(ids: List<Long>, id: Long, max: Int = MAX): List<Long> = (listOf(id) + ids.filter { it != id }).take(max)
+
+    fun toCsv(ids: List<Long>): String = ids.joinToString(",")
+
+    /** Reads what [toCsv] wrote. Anything that isn't a number is skipped, so a damaged value can't break the music page. */
+    fun fromCsv(s: String, max: Int = MAX): List<Long> = s.split(',').mapNotNull { it.trim().toLongOrNull() }.distinct().take(max)
+}
