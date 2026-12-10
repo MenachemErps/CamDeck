@@ -166,7 +166,7 @@ private fun MpIcon(g: MpGlyph, color: Color, modifier: Modifier = Modifier.size(
 }
 
 @Composable
-private fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Modifier) {
+internal fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(64, 640)
     val artV by MusicPlayer.artVersion.collectAsState()
@@ -562,7 +562,7 @@ private fun MpVolume() {
 
 // ------------------------------------------------------------------ library
 
-private enum class LibMode(val label: String) { FOLDERS("Folders"), ARTISTS("Artists"), SONGS("Songs"), ALBUMS("Albums") }
+private enum class LibMode(val label: String) { HOME("Home"), FOLDERS("Folders"), ARTISTS("Artists"), SONGS("Songs"), ALBUMS("Albums") }
 
 /** The name an artist is listed under in the Artists view (and the key of the artist that is opened). */
 private fun artistKey(t: MusicPlayer.Track): String = t.artist.trim().ifBlank { "Unknown artist" }
@@ -576,11 +576,11 @@ private fun drillSplit(tracks: List<MusicPlayer.Track>): MusicDrill.Split<MusicP
 
 /**
  * Music saved on the tablet, on the network shares set up in Settings \u2192 Music, and the songs of the artists approved in Zemer.
- * Opens in the folder browser: "This tablet", "Zemer" and each network share at the top, then their
- * folders, the way they're organised on disk. Artists, Songs and Albums are flat lists, except that tapping an artist opens its albums
- * and singles, and tapping an album opens its songs; a tapped song plays on through the list it was tapped in. The Play button on a row, and
- * Play all / Shuffle (which become Play artist / Play album inside one), play the whole list from its beginning. Typing in Search
- * always shows matching songs from everywhere.
+ * Opens on Home: every album from every source as one scrolling grid of cover tiles (tap one to open the album and pick a song). Folders is
+ * the folder browser: "This tablet", "Zemer" and each network share at the top, then their folders, the way they're organised on disk.
+ * Artists, Songs and Albums are flat lists, except that tapping an artist opens its albums and singles, and tapping an album opens its
+ * songs; a tapped song plays on through the list it was tapped in. The Play button on a row or tile, and Play all / Shuffle (which become
+ * Play artist / Play album inside one), play the whole list from its beginning. Typing in Search always shows matching songs from everywhere.
  */
 @Composable
 private fun MpLibrary(modifier: Modifier) {
@@ -600,8 +600,8 @@ private fun MpLibrary(modifier: Modifier) {
         if (!MusicPlayer.libraryLoaded || reload > 0) MusicPlayer.loadLibrary(context, force = reload > 0)
     }
     var query by rememberSaveable { mutableStateOf("") }
-    var modeName by rememberSaveable { mutableStateOf(LibMode.FOLDERS.name) }
-    val mode = LibMode.entries.firstOrNull { it.name == modeName } ?: LibMode.FOLDERS
+    var modeName by rememberSaveable { mutableStateOf(LibMode.HOME.name) }
+    val mode = LibMode.entries.firstOrNull { it.name == modeName } ?: LibMode.HOME
     var path by rememberSaveable { mutableStateOf("") }
     // Drill-down: tap an artist to see its albums and singles, tap an album to see its songs, tap a song to play it.
     var openArtist by rememberSaveable { mutableStateOf<String?>(null) }
@@ -640,7 +640,7 @@ private fun MpLibrary(modifier: Modifier) {
         when {
             openAlbumId == null -> null
             mode == LibMode.ARTISTS -> artistSplit?.albums?.firstOrNull { it.first().albumId == openAlbumId }
-            mode == LibMode.ALBUMS -> albums.firstOrNull { it.first().albumId == openAlbumId }
+            mode == LibMode.ALBUMS || mode == LibMode.HOME -> albums.firstOrNull { it.first().albumId == openAlbumId }
             else -> null
         }
     }
@@ -718,7 +718,14 @@ private fun MpLibrary(modifier: Modifier) {
         if (mode == LibMode.FOLDERS && !searching && lib.isNotEmpty()) {
             MusicBreadcrumb(path) { path = it; AppState.touch() }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+        if (mode == LibMode.HOME && !searching && openAlbumTracks == null && lib.isNotEmpty()) {
+            // The first page: every album from every source as a grid of covers. Tap a tile to open it.
+            MpAlbumHome(
+                albums, canPlay = !locked, modifier = Modifier.weight(1f).fillMaxWidth(),
+                onOpen = { id -> openAlbum = id; AppState.touch() },
+                onPlay = { g -> MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) },
+            )
+        } else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 searching || mode == LibMode.SONGS -> {
                     itemsIndexed(filtered, key = { i, t -> "s${t.id}_$i" }) { i, t ->
@@ -783,6 +790,19 @@ private fun MpLibrary(modifier: Modifier) {
                             MpBackRow("Albums", openAl.first().album.ifBlank { "Album" }) { openAlbum = null; AppState.touch() }
                         }
                         itemsIndexed(openAl, key = { i, t -> "dt${t.id}_$i" }) { i, t ->
+                            val cur = currentId == t.id
+                            MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(openAl, i) }
+                        }
+                    }
+                }
+                mode == LibMode.HOME -> {
+                    // An album opened from the Home grid (the grid itself is drawn above, outside this list): its songs.
+                    val openAl = openAlbumTracks
+                    if (openAl != null) {
+                        item(key = "back") {
+                            MpBackRow("Home", albumTileName(openAl.first().album)) { openAlbum = null; AppState.touch() }
+                        }
+                        itemsIndexed(openAl, key = { i, t -> "ht${t.id}_$i" }) { i, t ->
                             val cur = currentId == t.id
                             MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(openAl, i) }
                         }
