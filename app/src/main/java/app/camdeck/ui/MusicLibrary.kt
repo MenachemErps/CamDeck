@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
@@ -110,7 +111,7 @@ private fun songLetterKey(sort: LibSort): ((MusicPlayer.Track) -> String)? = whe
  * songs) has Play next and Add to queue.
  *
  * Like other music players: Songs (and search results) and Albums have a Sort menu, and the long lists (Songs, Albums, Artists) have
- * an A-Z letter bar on the side; tap a letter to jump there.
+ * an A-Z letter bar on the side; tap a letter to jump there. While something plays, Go to album / artist / folder opens where it is.
  */
 @Composable
 internal fun MpLibrary(modifier: Modifier) {
@@ -264,6 +265,22 @@ internal fun MpLibrary(modifier: Modifier) {
                     label = { Text(m.label) }
                 )
             }
+        }
+        // The song playing: open its album, its artist or its folder, like "Go to album" in other music players.
+        val playingTrack = st.current
+        if (playingTrack != null && lib.isNotEmpty()) {
+            MpGoToRow(
+                playingTrack,
+                onAlbum = {
+                    query = ""; modeName = LibMode.ALBUMS.name; openArtist = null; openAlbum = playingTrack.albumId
+                    noteAlbum(playingTrack.albumId); AppState.touch()
+                },
+                onArtist = { query = ""; modeName = LibMode.ARTISTS.name; openArtist = artistKey(playingTrack); openAlbum = null; AppState.touch() },
+                onFolder = {
+                    query = ""; modeName = LibMode.FOLDERS.name; openArtist = null; openAlbum = null
+                    path = playingTrack.folder.ifBlank { MusicPlayer.TABLET_ROOT }; AppState.touch()
+                },
+            )
         }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
@@ -432,5 +449,26 @@ internal fun MpLibrary(modifier: Modifier) {
                 )
             }
         }
+    }
+}
+
+/**
+ * "Now playing: <title>" with Go to album / Go to artist / Go to folder, like the now-playing menu of other music players. Album is off
+ * for a Zemer queue song that isn't in the library (no album), Folder for a song with no folder.
+ */
+@Composable
+private fun MpGoToRow(t: MusicPlayer.Track, onAlbum: () -> Unit, onArtist: () -> Unit, onFolder: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            Bidi.ltrLine("\u266A " + t.title), color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(180.dp)
+        )
+        TextButton(onClick = onAlbum, enabled = t.albumId != 0L) { Text("Go to album") }
+        TextButton(onClick = onArtist) { Text("Go to artist") }
+        TextButton(onClick = onFolder, enabled = t.folder.isNotBlank() || !t.isZemer) { Text("Go to folder") }
     }
 }
