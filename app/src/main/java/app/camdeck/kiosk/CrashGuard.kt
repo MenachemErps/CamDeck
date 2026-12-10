@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.StateFlow
  *  - fewer than 3 crashes in 10 minutes: back after 3 s, as before;
  *  - the 3rd crash in 10 minutes: back after 30 s, then 2 min, then 10 min, and in safe mode.
  * Safe mode skips Android widgets (the most likely outside cause); the cameras, clock, zmanim and
- * cards still work, and a red banner says what happened. It lasts until you tap "Try normal mode".
+ * cards still work, and a red banner says what happened. It lasts until you tap "Try normal mode",
+ * or until [AUTO_EXIT_MS] (24 h) pass with no new crash: on a wall tablet nobody may ever tap the
+ * banner, and the widgets would otherwise stay off forever.
  * While the wait is running, the keep-alive service and the watchdog alarm don't reopen the
  * display either ([holdingRelaunch]); the crash handler's own alarm brings it back on time.
  *
@@ -28,6 +30,8 @@ object CrashGuard {
     private const val WINDOW_MS = 10 * 60_000L
     /** The longest wait [onCrash] ever asks for. */
     private const val MAX_HOLD_MS = 10 * 60_000L
+    /** Safe mode ends by itself after this long without a crash. */
+    const val AUTO_EXIT_MS = 24 * 60 * 60_000L
     private lateinit var sp: SharedPreferences
 
     data class Info(
@@ -46,8 +50,28 @@ object CrashGuard {
     fun init(context: Context) {
         sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _info.value = read()
-        val i = _info.value
-        if (i.safeMode) EventLog.log("Crash", "Starting in safe mode (Android widgets off). Last crash: ${i.last}")
+        if (!maybeAutoExit()) {
+            val i = _info.value
+            if (i.safeMode) EventLog.log("Crash", "Starting in safe mode (Android widgets off). Last crash: ${i.last}")
+        }
+    }
+
+    /**
+     * True when safe mode should end on its own: [AUTO_EXIT_MS] since the last crash. A last-crash
+     * time in the future (clock set back) is treated as "long ago" so it can't hold safe mode forever.
+     */
+    fun shouldAutoExit(safe: Boolean, lastAt: Long, now: Long): Boolean =
+        safe && (now - lastAt >= AUTO_EXIT_MS || lastAt > now + MAX_HOLD_MS)
+
+    /** Ends safe mode after a quiet day. Called at start-up and by the 15-minute watchdog alarm. */
+    fun maybeAutoExit(): Boolean {
+        if (!::sp.isInitialized) return false
+        val i = read()
+        if (!shouldAutoExit(i.safeMode, i.lastAt, System.currentTimeMillis())) return false
+        sp.edit().putBoolean("safe", false).putString("times", "").putLong("holdUntil", 0L).apply()
+        _info.value = read()
+        EventLog.log("Crash", "Safe mode turned off by itself (no crash for 24 hours). Android widgets are back on.")
+        return true
     }
 
     private fun times(): List<Long> =
