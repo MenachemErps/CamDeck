@@ -391,10 +391,15 @@ fun ImmichSettings() {
             }, enabled = !busy && url.isNotBlank()) { Text("Test") } },
             { Button(onClick = {
                 ExtraPrefs.update { old -> old.copy(immichUrl = ImmichMemories.cleanUrl(url)) }
-                if (key.isNotBlank()) ImmichMemories.saveKey(key)
-                key = ""
-                result = if (x.homeGrid) "Saved. To show Photos, add it from Edit home screen." else "Saved. Choose a position for the photo card below."
-                scope.launch { ImmichMemories.refresh(context, force = true) }
+                // An empty field keeps the saved key (saveKey returns true). A key the tablet couldn't store stays in the field.
+                val keySaved = ImmichMemories.saveKey(key)
+                if (keySaved) key = ""
+                result = when {
+                    !keySaved -> "The address was saved, but this tablet couldn't store the API key securely. Tap Save again; if it keeps failing, restart the tablet."
+                    x.homeGrid -> "Saved. To show Photos, add it from Edit home screen."
+                    else -> "Saved. Choose a position for the photo card below."
+                }
+                if (keySaved) scope.launch { ImmichMemories.refresh(context, force = true) }
             }, enabled = !busy && url.isNotBlank() && (hasKey || key.isNotBlank())) { Text("Save") } },
             { if (hasKey) TextButton(onClick = {
                 ImmichMemories.forget()
