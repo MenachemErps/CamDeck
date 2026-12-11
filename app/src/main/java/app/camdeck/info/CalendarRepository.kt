@@ -213,12 +213,14 @@ object CalendarRepository {
                     val d0 = Instant.ofEpochMilli(ev.begin).atZone(z).toLocalDate()
                     var d1 = Instant.ofEpochMilli((ev.end - 1).coerceAtLeast(ev.begin)).atZone(z).toLocalDate()
                     if (d1.isBefore(d0)) d1 = d0
-                    var d = d0
-                    var guard = 0
-                    while (!d.isAfter(d1) && guard < 40) {
-                        if (!d.isBefore(first) && !d.isAfter(last)) out.getOrPut(d) { mutableListOf() }.add(ev)
+                    // Only walk the days inside this month. Before, the walk started at the event's first day and
+                    // stopped after 40 days, so an event that began more than 40 days before the month (a long
+                    // vacation, a multi-month all-day event) never reached the month and didn't show at all.
+                    var d = if (d0.isBefore(first)) first else d0
+                    val stop = if (d1.isAfter(last)) last else d1
+                    while (!d.isAfter(stop)) {
+                        out.getOrPut(d) { mutableListOf() }.add(ev)
                         d = d.plusDays(1)
-                        guard++
                     }
                 }
             }

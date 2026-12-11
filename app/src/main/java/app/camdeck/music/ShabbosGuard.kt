@@ -1,13 +1,14 @@
 package app.camdeck.music
 
+import android.os.SystemClock
 import app.camdeck.data.AppSettings
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Extras
 import app.camdeck.data.Prefs
 import app.camdeck.info.HebcalMonth
+import app.camdeck.util.EventLog
 import app.camdeck.util.SunCalc
 import java.time.DayOfWeek
-import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -18,15 +19,26 @@ import java.time.YearMonth
  * 1. Hebcal's candle-lighting and havdalah times for the weather location (the same data as the
  *    calendar). These include Yom Tov and back-to-back Yom Tov / Shabbos: a lock runs from a candle
  *    lighting (minus a margin) to the next havdalah (plus a margin), skipping the second-night
- *    candle lightings inside it.
+ *    candle lightings inside it. When a havdalah is missing from the data, the candle lightings that
+ *    follow within about a day are chained into the same run (see [YomTovChain]), so no day of a
+ *    two-day Yom Tov is left unlocked.
  * 2. Safety net, always added: this week's and next week's Shabbos, worked out on the tablet
  *    (sunset minus the candle-lighting minutes, to tzeis), so it works with no internet. With no
  *    location at all, Friday noon to Saturday 11:59 PM is locked.
  *
  * When in doubt it locks: a wrong lock costs a song; a missed one is exactly what this prevents.
  *
+ * [blockedNow] and [nextWindow] never throw. Every caller (CamDeck's own player, the Zemer remote, backup restore) relies on
+ * that, so the fail-safe lives here once instead of in each caller. If the full calculation fails, only the safety net of
+ * step 2 is used (worked out the same way, with the same margins); if even that fails, Friday noon to Saturday 11:59 PM.
+ * If the setting itself can't be read, the lock counts as on.
+ *
  * The windows only change with the date, the settings or newly loaded Hebcal data, so they are
  * worked out once and reused (the player asks twice a second while music plays).
+ *
+ * The saved windows and what they were worked out from are kept together in one object. Before, they were two separate fields:
+ * when two threads worked them out at the same moment (for example just as new Hebcal data arrived), one thread's windows could
+ * end up stored under the other's inputs, and the older windows (possibly without a Yom Tov) were then reused until midnight.
  */
 object ShabbosGuard {
     data class Window(val start: LocalDateTime, val end: LocalDateTime, val estimated: Boolean)
@@ -43,8 +55,14 @@ object ShabbosGuard {
             o.candleMinutes == candleMinutes && o.extras == extras && o.data === data
     }
 
-    @Volatile private var cacheKey: CacheKey? = null
-    @Volatile private var cache: List<Window> = emptyList()
+    /** Windows together with the inputs they were worked out from; replaced as a whole, never field by field. */
+    private class Cached(val key: CacheKey, val windows: List<Window>)
+
+    @Volatile private var cached: Cached? = null
+
+    /** When a failure was last logged (elapsed ms), so a failure asked about twice a second doesn't flood the log. */
+    @Volatile private var failLoggedAt = 0L
+    private const val FAIL_LOG_EVERY_MS = 10 * 60_000L
 
     fun windows(
         now: LocalDateTime = LocalDateTime.now(),
@@ -53,10 +71,10 @@ object ShabbosGuard {
     ): List<Window> {
         val data = HebcalMonth.data.value
         val key = CacheKey(now.toLocalDate(), s.weatherLat, s.weatherLon, s.candleMinutes, x, data)
-        if (key.same(cacheKey)) return cache
+        val c = cached
+        if (c != null && key.same(c.key)) return c.windows
         val w = compute(now, s, x, data)
-        cache = w
-        cacheKey = key
+        cached = Cached(key, w)
         return w
     }
 
@@ -67,23 +85,22 @@ object ShabbosGuard {
 
         val ym = YearMonth.from(now)
         val items = listOf(ym.minusMonths(1), ym, ym.plusMonths(1)).flatMap { data[it.toString()].orEmpty() }
-        val candles = items.filter { it.category == "candles" }.mapNotNull { it.time }.distinct().sorted()
-        val ends = items.filter { it.category == "havdalah" }.mapNotNull { it.time }.distinct().sorted()
-        var lastEnd: LocalDateTime? = null
-        for (c in candles) {
-            val le = lastEnd
-            if (le != null && c.isBefore(le)) continue          // second night of Yom Tov, Shabbos after Yom Tov
-            val e = ends.firstOrNull { it.isAfter(c) && Duration.between(c, it).toHours() < 100 }
-            val end = e ?: estimatedEnd(c, s)
-            lastEnd = end
-            out += Window(c.minusMinutes(before), end.plusMinutes(after), e == null)
+        val candles = items.filter { it.category == "candles" }.mapNotNull { it.time }
+        val ends = items.filter { it.category == "havdalah" }.mapNotNull { it.time }
+        for (span in YomTovChain.build(candles, ends) { estimatedEnd(it, s) }) {
+            out += Window(span.start.minusMinutes(before), span.end.plusMinutes(after), span.estimated)
         }
 
-        var fri = now.toLocalDate()
-        while (fri.dayOfWeek != DayOfWeek.FRIDAY) fri = fri.minusDays(1)
+        val fri = lastFriday(now)
         out += plainShabbos(fri, s, before, after)
         out += plainShabbos(fri.plusDays(7), s, before, after)
         return out.sortedBy { it.start }
+    }
+
+    private fun lastFriday(now: LocalDateTime): LocalDate {
+        var fri = now.toLocalDate()
+        while (fri.dayOfWeek != DayOfWeek.FRIDAY) fri = fri.minusDays(1)
+        return fri
     }
 
     private fun estimatedEnd(c: LocalDateTime, s: AppSettings): LocalDateTime {
@@ -104,15 +121,65 @@ object ShabbosGuard {
                 return Window(sunset.minusMinutes(s.candleMinutes.toLong() + before), tzeis.plusMinutes(after), true)
             }
         }
-        return Window(fri.atTime(12, 0), fri.plusDays(1).atTime(23, 59), true)
+        return noonToNight(fri)
     }
 
-    /** The lock in effect now, or null. Null also when the lock is turned off in Settings. */
+    /** The widest plain Shabbos: Friday noon to Saturday 11:59 PM. Needs nothing but the date. */
+    private fun noonToNight(fri: LocalDate): Window = Window(fri.atTime(12, 0), fri.plusDays(1).atTime(23, 59), true)
+
+    private fun logFailure(what: String, e: Exception) {
+        val t = SystemClock.elapsedRealtime()
+        if (failLoggedAt != 0L && t - failLoggedAt < FAIL_LOG_EVERY_MS) return
+        failLoggedAt = t
+        try {
+            EventLog.log("Music", "Shabbos lock: " + what + " failed (" + e.javaClass.simpleName + "); using the plain Shabbos times")
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Only the safety net: this week's and next week's Shabbos from sunset, with the configured margins. Used when the full
+     * calculation fails. Yom Tov can't be known here (it comes from the Hebcal data), the same as with no internet.
+     */
+    private fun fallbackWindows(now: LocalDateTime): List<Window> {
+        val fri = lastFriday(now)
+        val s = try { Prefs.current } catch (_: Exception) { null }
+        val x = try { ExtraPrefs.current } catch (_: Exception) { null }
+        val before = (x?.musicBlockBeforeMin ?: 0).coerceIn(0, 120).toLong()
+        val after = (x?.musicBlockAfterMin ?: 0).coerceIn(0, 120).toLong()
+        return listOf(fri, fri.plusDays(7)).map { f ->
+            try {
+                if (s != null) plainShabbos(f, s, before, after) else noonToNight(f)
+            } catch (e: Exception) {
+                logFailure("working out sunset", e)
+                noonToNight(f)
+            }
+        }
+    }
+
+    /** [windows], or the safety net when that fails. Never throws. */
+    private fun safeWindows(now: LocalDateTime): List<Window> = try {
+        windows(now)
+    } catch (e: Exception) {
+        logFailure("the full calculation", e)
+        fallbackWindows(now)
+    }
+
+    /** Whether the lock is switched on in Settings. If the setting can't be read, it counts as on. */
+    private fun lockOn(): Boolean = try {
+        ExtraPrefs.current.musicShabbosBlock
+    } catch (e: Exception) {
+        logFailure("reading the setting", e)
+        true
+    }
+
+    /** The lock in effect now, or null. Null also when the lock is turned off in Settings. Never throws. */
     fun blockedNow(now: LocalDateTime = LocalDateTime.now()): Window? {
-        if (!ExtraPrefs.current.musicShabbosBlock) return null
-        return windows(now).filter { !now.isBefore(it.start) && now.isBefore(it.end) }.maxByOrNull { it.end }
+        if (!lockOn()) return null
+        return safeWindows(now).filter { !now.isBefore(it.start) && now.isBefore(it.end) }.maxByOrNull { it.end }
     }
 
+    /** The next lock to start after [now], or null. Never throws. */
     fun nextWindow(now: LocalDateTime = LocalDateTime.now()): Window? =
-        windows(now).filter { it.start.isAfter(now) }.minByOrNull { it.start }
+        safeWindows(now).filter { it.start.isAfter(now) }.minByOrNull { it.start }
 }

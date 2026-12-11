@@ -29,6 +29,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Date
 import java.util.Locale
 
@@ -42,7 +43,28 @@ internal data class GridClockContent(
     val hasZmanim: Boolean,
     val today: LocalDate,
     val rolled: Boolean,
+    /** The same entries as [extras], each with what it is (the clock draws chips from these). */
+    val extraItems: List<ClockExtras.Item> = emptyList(),
 )
+
+/** The day of Chanukah (1-8) whose daytime is the civil date [day], or null outside Chanukah. Offline (ICU Hebrew calendar). */
+private fun chanukahDay(day: LocalDate): Int? {
+    val p = HebrewDate.partsOf(day)
+    if (p.month != 2 && p.month != 3) return null   // Kislev, Teves
+    val start = HebrewDate.civilDate(p.year, 2, 25) ?: return null
+    val n = ChronoUnit.DAYS.between(start, day).toInt() + 1
+    return n.takeIf { it in 1..8 }
+}
+
+/** "ו׳ דחנוכה" ("זאת חנוכה" on the eighth day) or "Chanukah day 6", for [ClockExtras]. */
+private fun chanukahLabel(day: LocalDate, hebrew: Boolean): String? {
+    val n = chanukahDay(day) ?: return null
+    return when {
+        !hebrew -> "Chanukah day $n"
+        n == 8 -> "\u05D6\u05D0\u05EA \u05D7\u05E0\u05D5\u05DB\u05D4"
+        else -> HebrewDate.letters(n) + " \u05D3\u05D7\u05E0\u05D5\u05DB\u05D4"
+    }
+}
 
 @Composable
 internal fun rememberGridClockContent(s: AppSettings, datePattern: String): GridClockContent {
@@ -60,17 +82,12 @@ internal fun rememberGridClockContent(s: AppSettings, datePattern: String): Grid
     val today = local.toLocalDate()
     val rolled = remember(minute, zst, s.hebChange, s.weatherLat, s.weatherLon) { hebRolled(s, DailyZmanim.current(zst)) }
     val hebrew = remember(minute, rolled, s.hebrewDateHebrew, s.hebNightLabel) { HebrewDate.clockText(now, rolled, s.hebrewDateHebrew, s.hebNightLabel) }
-    val extras = remember(months, today, s.hebrewDateHebrew) {
-        val ym = YearMonth.from(today)
+    // The line under the date follows the Hebrew date shown: after shkiah that is already tomorrow's.
+    val hebrewDay = if (rolled) today.plusDays(1) else today
+    val extraItems = remember(months, hebrewDay, s.hebrewDateHebrew) {
+        val ym = YearMonth.from(hebrewDay)
         val items = months[ym.toString()].orEmpty() + months[ym.plusMonths(1).toString()].orEmpty()
-        buildList {
-            items.filter { it.date == today && (it.category == "holiday" || it.category == "roshchodesh") }.forEach {
-                add(if (s.hebrewDateHebrew && it.hebrew.isNotBlank()) it.hebrew else it.title)
-            }
-            items.firstOrNull { it.category == "parashat" && !it.date.isBefore(today) && it.date.isBefore(today.plusDays(7)) }?.let {
-                add(if (s.hebrewDateHebrew && it.hebrew.isNotBlank()) it.hebrew else "Parshas " + it.title.removePrefix("Parashat "))
-            }
-        }.distinct()
+        ClockExtras.buildItems(items, hebrewDay, chanukahLabel(hebrewDay, s.hebrewDateHebrew), chanukahDay(hebrewDay), s.hebrewDateHebrew)
     }
     val events = remember(minute, s.customEvents, s.eventsInClock) { EventStore.clockItems(s) }
     val hasZmanim = remember(minute, zst, months, s.zFields) {
@@ -92,7 +109,7 @@ internal fun rememberGridClockContent(s: AppSettings, datePattern: String): Grid
     val ampmFmt = remember { SimpleDateFormat("a", Locale.US) }
     val instant = Date(now)
     return GridClockContent(timeFmt.format(instant), if (s.use24h) "" else ampmFmt.format(instant).lowercase(Locale.US),
-        dateFmt.format(instant), hebrew, extras, events, hasZmanim, today, rolled)
+        dateFmt.format(instant), hebrew, extraItems.map { it.text }, events, hasZmanim, today, rolled, extraItems)
 }
 
 internal fun gridClockEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean, today: LocalDate): String {

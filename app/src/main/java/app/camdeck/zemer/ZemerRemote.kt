@@ -102,6 +102,10 @@ object ZemerLock {
  * Everything here runs on the main thread: Media3 controllers may only be used from the thread they were built on, and throw
  * IllegalStateException anywhere else. Code that runs on another thread (the library sync) must go through the suspend functions below,
  * which switch to the main thread themselves.
+ *
+ * Stability: the player callback and the five-second check run on the main thread, where an uncaught error closes the app. Both are
+ * wrapped and log the error instead. The Shabbos / Yom Tov lock comes from [ShabbosGuard.blockedNow], which never throws and falls
+ * back to the plain Shabbos times itself when its full calculation fails, so it is safe to ask from every control button.
  */
 object ZemerRemote {
     const val PACKAGE = "com.jtech.zemer"
@@ -163,6 +167,9 @@ object ZemerRemote {
 
     /** True once CamDeck started the current playback: only then is the gate applied (unless "guard everything" is on). */
     @Volatile private var startedHere = false
+
+    /** Logged once per run: whether Zemer's queue carries track numbers (they would give the order of albums learned from search). */
+    private var trackNumbersLogged = false
 
     fun installed(context: Context): Boolean = try {
         context.packageManager.getPackageInfo(PACKAGE, 0)
@@ -285,12 +292,18 @@ object ZemerRemote {
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
-            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
-                harvest()
-                retrim()
+            try {
+                if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
+                // The albums are read whenever the queue, the song or the song's details change: Zemer fills in the details of the
+                // songs a little after it builds the queue, and a read taken only when the queue first changed missed them.
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) {
+                    harvest()
+                }
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED)) retrim()
+                publish()
+            } catch (e: Exception) {
+                EventLog.log("Zemer", "Player update failed: " + e.javaClass.simpleName + ": " + e.message)
             }
-            publish()
         }
     }
 
@@ -300,7 +313,11 @@ object ZemerRemote {
                 polling = false
                 return
             }
-            enforce()
+            try {
+                enforce()
+            } catch (e: Exception) {
+                EventLog.log("Zemer", "Check failed: " + e.javaClass.simpleName + ": " + e.message)
+            }
             main.postDelayed(this, 5_000L)
         }
     }
@@ -665,7 +682,8 @@ object ZemerRemote {
 
     /**
      * Remembers the album of every song in Zemer's current queue. Zemer's browse lists and its search give no album for a song, but the
-     * queue it builds for a song to play does, so this is how the Library learns which songs belong together.
+     * queue it builds for a song to play does, so this is how the Library learns which songs belong together. The first time it sees a
+     * queue of several songs it also logs how many carry a track number.
      */
     private fun harvest() {
         val b = browser ?: return
@@ -673,17 +691,31 @@ object ZemerRemote {
             val n = b.mediaItemCount.coerceAtMost(800)
             if (n == 0) return
             val found = ArrayList<Pair<String, String>>(n)
+            var numbered = 0
             for (i in 0 until n) {
                 val item = b.getMediaItemAt(i)
-                val album = item.mediaMetadata.albumTitle?.toString().orEmpty()
+                val md = item.mediaMetadata
+                val album = md.albumTitle?.toString().orEmpty()
                 if (album.isNotBlank() && item.mediaId.isNotBlank()) found += ZemerPlan.songId(item.mediaId) to album
+                if (md.trackNumber != null) numbered++
+            }
+            if (!trackNumbersLogged && found.size >= 2) {
+                trackNumbersLogged = true
+                EventLog.log("Zemer", "Zemer's queue: " + found.size + " of " + n + " songs have an album, " + numbered + " have a track number")
             }
             if (found.isNotEmpty()) ZemerAlbums.learnAll(found)
         } catch (_: Exception) {
         }
     }
 
-    private val trimStep = Runnable { trim() }
+    private val trimStep = Runnable {
+        try {
+            trim()
+        } catch (e: Exception) {
+            trimAllowed = null
+            EventLog.log("Zemer", "Couldn't trim the queue: " + e.javaClass.simpleName)
+        }
+    }
 
     /** After a start: once Zemer has built the queue, keep only [allowed] in it, so an album plays as that album. */
     private fun scheduleTrim(allowed: Set<String>?) {
@@ -782,6 +814,10 @@ object ZemerRemote {
      * Has Zemer build the queue for [mediaId] without playing it, and learns the albums of its songs. Only when [canProbe]; the queue is
      * put away afterwards (also when the sync is cancelled part-way). If somebody starts something meanwhile, their playback is left
      * alone. Returns true when albums were read.
+     *
+     * Zemer answers with the one song first and then adds the rest of the queue a little at a time, so this waits until the queue has
+     * stopped growing (the same size on three checks in a row, at most 12 s in all) before reading it. Reading after a fixed 0.4 s
+     * caught only part of an album and left the rest of its songs in "Other songs".
      */
     suspend fun learnFrom(mediaId: String): Boolean = withContext(Dispatchers.Main.immediate) {
         val b = browser
@@ -800,7 +836,14 @@ object ZemerRemote {
                 waited += 300
             }
             if (!probing) return@withContext false
-            delay(400)
+            val sizes = ArrayList<Int>()
+            while (probing && waited < 12_000) {
+                sizes += b.mediaItemCount
+                if (QueueSettle.settled(sizes, 3)) break
+                delay(300)
+                waited += 300
+            }
+            if (!probing) return@withContext false
             harvest()
             true
         } catch (e: CancellationException) {

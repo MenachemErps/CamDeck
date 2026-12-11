@@ -6,6 +6,7 @@ import app.camdeck.data.WeatherSource
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetUtil
 import app.camdeck.util.SunCalc
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -128,6 +129,10 @@ object WeatherRepository {
                     fetchGoogle(s, lat, lon, now)
                 }
             }
+        } catch (e: CancellationException) {
+            // The refresh was stopped (settings changed, the card left the screen): not a failure. Before, this was
+            // treated as "source failed", tried the backup source on a cancelled job and showed "...was cancelled".
+            throw e
         } catch (e: Exception) {
             EventLog.log("Weather", "${s.weatherSource.short} failed: ${e.message}")
             if (s.weatherSource == WeatherSource.OPEN_METEO) {
@@ -136,6 +141,8 @@ object WeatherRepository {
             }
             try {
                 fetchOpenMeteo(s, lat, lon, now).copy(source = "Open-Meteo (${s.weatherSource.short} failed: ${e.message})")
+            } catch (e2: CancellationException) {
+                throw e2
             } catch (e2: Exception) {
                 _error.value = e2.message ?: "Weather unavailable"
                 EventLog.log("Weather", "Open-Meteo fallback failed: ${e2.message}")
@@ -164,7 +171,12 @@ object WeatherRepository {
             "&timezone=auto&forecast_days=10" + unit
         val body = NetUtil.httpGet(url)
         val w = parse(JSONObject(body), s.fahrenheit, now)
-        Prefs.putCache("weather", JSONObject().put("src", "om").put("body", body).put("f", s.fahrenheit).put("t", now).toString())
+        // A failed save (storage full) must not throw away the forecast that just arrived.
+        try {
+            Prefs.putCache("weather", JSONObject().put("src", "om").put("body", body).put("f", s.fahrenheit).put("t", now).toString())
+        } catch (e: Exception) {
+            EventLog.log("Weather", "Could not save the Open-Meteo reply: ${e.message}")
+        }
         return w
     }
 

@@ -36,6 +36,10 @@ import kotlinx.coroutines.launch
  *  - turn Bluetooth on: only by asking, with Android's own small "Allow?" box;
  *  - connect an already-paired speaker: not officially. CamDeck tries the hidden call, which works
  *    on some tablets; if Android refuses, the app says so.
+ *
+ * Stability: Bluetooth calls can throw at any time (a permission taken back in Settings while this page is open, a device that
+ * vanished, a vendor Bluetooth stack that misbehaves). Inside the broadcast receiver such an error used to close the whole app;
+ * now it is written to Settings \u2192 Diagnostics and the page carries on.
  */
 @SuppressLint("MissingPermission")
 object BluetoothAudio {
@@ -78,6 +82,8 @@ object BluetoothAudio {
 
     private fun nameOf(d: BluetoothDevice): String? = try { d.name } catch (_: SecurityException) { null }
 
+    private fun isBonded(d: BluetoothDevice): Boolean = try { d.bondState == BluetoothDevice.BOND_BONDED } catch (_: Exception) { false }
+
     /** Name of the Bluetooth speaker / headphones sound is going to right now, or null for the tablet's speaker. */
     fun outputName(ctx: Context): String? {
         val am = ctx.getSystemService(AudioManager::class.java) ?: return null
@@ -104,7 +110,7 @@ object BluetoothAudio {
                 return
             }
             a2dp = proxy as? BluetoothA2dp
-            if (ctx != null) refresh(ctx)
+            if (ctx != null) safeRefresh(ctx)
         }
 
         override fun onServiceDisconnected(profile: Int) {
@@ -141,11 +147,15 @@ object BluetoothAudio {
                 addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
                 addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
             }
-            ContextCompat.registerReceiver(app, receiver, f, ContextCompat.RECEIVER_EXPORTED)
-            registered = true
+            try {
+                ContextCompat.registerReceiver(app, receiver, f, ContextCompat.RECEIVER_EXPORTED)
+                registered = true
+            } catch (e: Exception) {
+                EventLog.log("Music", "Bluetooth updates unavailable: ${e.javaClass.simpleName}")
+            }
         }
         ensureProxy(app)
-        refresh(app)
+        safeRefresh(app)
     }
 
     /** Called when the Bluetooth page closes. */
@@ -174,6 +184,15 @@ object BluetoothAudio {
         _devices.value = bonded.map { d ->
             Dev(d.address, nameOf(d) ?: d.address, true, d.address in connected, isAudio(d))
         }.sortedWith(compareByDescending<Dev> { it.connected }.thenByDescending { it.audio }.thenBy { it.name.lowercase() })
+    }
+
+    /** [refresh] for background callers (callbacks, timers): an error is logged instead of closing the app. */
+    private fun safeRefresh(ctx: Context) {
+        try {
+            refresh(ctx)
+        } catch (e: Exception) {
+            EventLog.log("Music", "Bluetooth refresh failed: ${e.javaClass.simpleName}")
+        }
     }
 
     fun scan(ctx: Context) {
@@ -235,7 +254,7 @@ object BluetoothAudio {
             scope.launch {
                 delay(8_000)
                 if (_busy.value == address) _busy.value = null
-                appCtx?.let { refresh(it) }
+                appCtx?.let { safeRefresh(it) }
             }
         } else if (!quiet) {
             _status.value = if (method == "connect") {
@@ -249,52 +268,60 @@ object BluetoothAudio {
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            when (i.action) {
-                BluetoothDevice.ACTION_FOUND -> {
-                    val d = IntentCompat.getParcelableExtra(i, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
-                    if (d.bondState == BluetoothDevice.BOND_BONDED) return
-                    val name = nameOf(d) ?: return   // nameless devices are almost never speakers
-                    val dev = Dev(d.address, name, false, false, isAudio(d))
-                    _found.value = (_found.value.filter { it.address != dev.address } + dev)
-                        .sortedWith(compareByDescending<Dev> { it.audio }.thenBy { it.name.lowercase() })
-                }
-                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+            try {
+                handle(c, i)
+            } catch (e: Exception) {
+                EventLog.log("Music", "Bluetooth update failed (${i.action}): ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun handle(c: Context, i: Intent) {
+        when (i.action) {
+            BluetoothDevice.ACTION_FOUND -> {
+                val d = IntentCompat.getParcelableExtra(i, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
+                if (isBonded(d)) return
+                val name = nameOf(d) ?: return   // nameless devices are almost never speakers
+                val dev = Dev(d.address, name, false, false, isAudio(d))
+                _found.value = (_found.value.filter { it.address != dev.address } + dev)
+                    .sortedWith(compareByDescending<Dev> { it.audio }.thenBy { it.name.lowercase() })
+            }
+            BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                _scanning.value = false
+                if (_found.value.isEmpty()) _status.value = "Nothing new found. Put the speaker in pairing mode and look again."
+            }
+            BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                if (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_OFF) {
+                    a2dp = null
+                    proxyRequested = false
                     _scanning.value = false
-                    if (_found.value.isEmpty()) _status.value = "Nothing new found. Put the speaker in pairing mode and look again."
                 }
-                BluetoothAdapter.ACTION_STATE_CHANGED -> {
-                    if (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_OFF) {
-                        a2dp = null
-                        proxyRequested = false
-                        _scanning.value = false
+                refresh(c)
+            }
+            BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                val d = IntentCompat.getParcelableExtra(i, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                when (i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)) {
+                    BluetoothDevice.BOND_BONDED -> {
+                        _busy.value = null
+                        _status.value = "Paired with ${d?.let { nameOf(it) } ?: "the device"}. It usually connects by itself in a moment."
+                        if (d != null) _found.value = _found.value.filter { it.address != d.address }
+                        refresh(c)
+                        if (d != null) callHidden(c, d.address, "connect", quiet = true)
                     }
-                    refresh(c)
-                }
-                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
-                    val d = IntentCompat.getParcelableExtra(i, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    when (i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)) {
-                        BluetoothDevice.BOND_BONDED -> {
+                    BluetoothDevice.BOND_NONE -> {
+                        if (_busy.value != null && _busy.value == d?.address) {
                             _busy.value = null
-                            _status.value = "Paired with ${d?.let { nameOf(it) } ?: "the device"}. It usually connects by itself in a moment."
-                            if (d != null) _found.value = _found.value.filter { it.address != d.address }
-                            refresh(c)
-                            if (d != null) callHidden(c, d.address, "connect", quiet = true)
+                            _status.value = "Pairing was cancelled or failed."
                         }
-                        BluetoothDevice.BOND_NONE -> {
-                            if (_busy.value != null && _busy.value == d?.address) {
-                                _busy.value = null
-                                _status.value = "Pairing was cancelled or failed."
-                            }
-                            refresh(c)
-                        }
+                        refresh(c)
                     }
                 }
-                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
-                    val st = i.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
-                    if (st == BluetoothProfile.STATE_CONNECTED || st == BluetoothProfile.STATE_DISCONNECTED) _busy.value = null
-                    if (st == BluetoothProfile.STATE_CONNECTED) _status.value = "Connected."
-                    refresh(c)
-                }
+            }
+            BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
+                val st = i.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+                if (st == BluetoothProfile.STATE_CONNECTED || st == BluetoothProfile.STATE_DISCONNECTED) _busy.value = null
+                if (st == BluetoothProfile.STATE_CONNECTED) _status.value = "Connected."
+                refresh(c)
             }
         }
     }

@@ -116,7 +116,9 @@ fun ZemerSettings() {
                     pinMsg = when {
                         !PinHash.validPin(newPin) -> "Use 4 to 8 digits."
                         newPin != confirm -> "The two PINs don't match."
-                        else -> { ZemerPrefs.setPin(newPin); newPin = ""; confirm = ""; "Saved." }
+                        // setPin is false when the saved Zemer settings haven't been read yet; before, this still said "Saved."
+                        ZemerPrefs.setPin(newPin) -> { newPin = ""; confirm = ""; "Saved." }
+                        else -> "Not saved: the Zemer settings are still loading. Try again in a moment."
                     }
                 }
             ) { Text(if (cfg.hasPin) "Change PIN" else "Set PIN") }
