@@ -83,14 +83,14 @@ import java.util.concurrent.Executors
  *    and speakers with a display show the title;
  *  - sleep timer: stops after 15-90 minutes (fading out over the last 10 seconds) or at the end
  *    of the track;
- *  - Play next / Add to queue / Remove from Up next / Move to play next / Move to end, like other music players (tablet and
- *    network songs). See "Queue order" below for how they work with shuffle.
+ *  - Play next / Add to queue (a song, or a whole album or folder with [enqueueAll]) / Remove from Up next / Move to play next /
+ *    Move to end, like other music players (tablet and network songs). See "Queue order" below for how they work with shuffle.
  *
  * Queue order and shuffle: the queue ([queue], the player's media items) keeps the order the songs were added in; with shuffle on,
  * the player plays them in its shuffle order, and Up next ([upNext]) shows that play order. Media3's default shuffle order puts a song
- * added to the queue at a random place, so before, Play next with shuffle on did not play the song next. Now [enqueue] and
- * [moveInQueue] set the shuffle order themselves ([placeInPlayOrder]) so the song really plays next (or last). With shuffle off they
- * move the song in the queue itself.
+ * added to the queue at a random place, so before, Play next with shuffle on did not play the song next. Now [enqueueAll] and
+ * [moveInQueue] set the shuffle order themselves ([placeInPlayOrder], [QueueOrder]) so the songs really play next (or last), and an
+ * album added with shuffle on plays as a block in its own order. With shuffle off they go into the queue itself.
  *
  * Zemer ([ZemerLibrary], [ZemerRemote], [ZemerPlan]): the approved artists' songs are ordinary [Track]s of the library, grouped into
  * real albums (with [Track.trackNo]). Starting one hands the playing to the Zemer app (its sound, its queue) through a Media3
@@ -674,28 +674,38 @@ object MusicPlayer {
     /** True when [t] can be put in the queue with [enqueue]: a tablet or network song (Zemer keeps its own queue). */
     fun canEnqueue(t: Track): Boolean = !t.isZemer
 
+    /** True when at least one of [tracks] can be put in the queue ([enqueueAll] leaves out the rest). */
+    fun canEnqueueAny(tracks: List<Track>): Boolean = tracks.any(::canEnqueue)
+
     /** True when the queue shown in Up next can be edited (remove, move): the app's own player is the one playing. */
     val queueEditable: Boolean get() = source == Source.LOCAL && player != null && queue.isNotEmpty()
 
+    /** Play next or Add to queue for one song; see [enqueueAll]. */
+    fun enqueue(t: Track, next: Boolean): Boolean = enqueueAll(listOf(t), next)
+
     /**
-     * Play next ([next] = true: right after the song playing) or Add to queue (at the end), the way other music players do it.
-     * Tablet and network songs only. When nothing of the app's own is playing (or Zemer is), the song simply starts.
-     * With shuffle on, the song is also placed in the play order (next, or last), see [placeInPlayOrder].
-     * Returns false when it couldn't (a Zemer song, or the Shabbos / Yom Tov lock).
+     * Play next ([next] = true: right after the song playing) or Add to queue (at the end) for [tracks] (a song, an album, a folder),
+     * the way other music players do it. The songs go in as one block in their own order, in a single change to the player, so Play
+     * next on an album plays the album next from its first song (adding songs one by one would have reversed it). Tablet and network
+     * songs only; Zemer songs in [tracks] are left out. When nothing of the app's own is playing (or Zemer is), the songs simply start.
+     * With shuffle on, the block is also placed in the play order (next, or last) and plays in its own order ([placeInPlayOrder]).
+     * Returns false when it couldn't (no tablet or network song, or the Shabbos / Yom Tov lock).
      */
-    fun enqueue(t: Track, next: Boolean): Boolean {
-        if (t.isZemer) return false
+    fun enqueueAll(tracks: List<Track>, next: Boolean): Boolean {
+        val local = tracks.filter(::canEnqueue)
+        if (local.isEmpty()) return false
         if (refuseIfLocked()) return false
         val p = player
-        if (source == Source.ZEMER || p == null || queue.isEmpty() || p.mediaItemCount == 0) return playQueue(listOf(t), 0)
+        if (source == Source.ZEMER || p == null || queue.isEmpty() || p.mediaItemCount == 0) return playQueue(local, 0, whole = true)
         return try {
             val at = if (next) (p.currentMediaItemIndex + 1).coerceIn(0, queue.size) else queue.size
-            p.addMediaItem(at, itemOf(t))
-            queue = ArrayList(queue).apply { add(at, t) }
-            if (p.shuffleModeEnabled) placeInPlayOrder(p, at, next)
+            p.addMediaItems(at, local.map(::itemOf))
+            queue = ArrayList(queue).apply { addAll(at, local) }
+            if (p.shuffleModeEnabled) placeInPlayOrder(p, (at until at + local.size).toList(), next)
             queueVersion++
-            if (t.isNetwork) p.setWakeMode(C.WAKE_MODE_NETWORK)
-            EventLog.log("Music", (if (next) "Play next: " else "Added to the queue: ") + "\u201C${t.title}\u201D")
+            if (local.any { it.isNetwork }) p.setWakeMode(C.WAKE_MODE_NETWORK)
+            val what = if (local.size == 1) "\u201C${local[0].title}\u201D" else "${local.size} songs"
+            EventLog.log("Music", (if (next) "Play next: " else "Added to the queue: ") + what)
             publish()
             saveResume()
             prefetchNext()
@@ -730,7 +740,7 @@ object MusicPlayer {
         val cur = p.currentMediaItemIndex
         if (index !in queue.indices || index == cur || index >= p.mediaItemCount) return@safely
         if (p.shuffleModeEnabled) {
-            placeInPlayOrder(p, index, toNext)
+            placeInPlayOrder(p, listOf(index), toNext)
         } else {
             // moveMediaItem's target is the place after the move: right after the song playing, or the end.
             val target = if (toNext) (if (index < cur) cur else cur + 1) else queue.size - 1
@@ -745,7 +755,7 @@ object MusicPlayer {
     }
 
     /** The queue indexes in the order the player plays them with shuffle on (its shuffle order). */
-    private fun shuffledOrder(p: ExoPlayer): MutableList<Int> {
+    private fun shuffledOrder(p: ExoPlayer): List<Int> {
         val tl = p.currentTimeline
         val out = ArrayList<Int>()
         if (tl.isEmpty) return out
@@ -758,21 +768,15 @@ object MusicPlayer {
     }
 
     /**
-     * With shuffle on: puts queue [index] right after the song playing ([afterCurrent]) or last in the play order, keeping the rest of
-     * the shuffled order as it was. Media3 plays in the shuffle order it is given ([ShuffleOrder.DefaultShuffleOrder] with explicit
-     * indexes), so the song really plays next.
+     * With shuffle on: puts the songs at queue [indexes] right after the song playing ([afterCurrent]) or last in the play order, as a
+     * block in the order given, keeping the rest of the shuffled order as it was ([QueueOrder.place]). Media3 plays in the shuffle order
+     * it is given ([ShuffleOrder.DefaultShuffleOrder] with explicit indexes), so the songs really play there.
      */
-    private fun placeInPlayOrder(p: ExoPlayer, index: Int, afterCurrent: Boolean) {
+    private fun placeInPlayOrder(p: ExoPlayer, indexes: List<Int>, afterCurrent: Boolean) {
         val order = shuffledOrder(p)
-        if (order.size != p.mediaItemCount || index !in order) return
-        order.removeAll { it == index }
-        if (afterCurrent) {
-            val cur = order.indexOf(p.currentMediaItemIndex)
-            order.add((cur + 1).coerceIn(0, order.size), index)
-        } else {
-            order.add(index)
-        }
-        p.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), System.nanoTime()))
+        if (order.size != p.mediaItemCount) return
+        val placed = QueueOrder.place(order, indexes, p.currentMediaItemIndex, afterCurrent)
+        p.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(placed.toIntArray(), System.nanoTime()))
     }
 
     /**

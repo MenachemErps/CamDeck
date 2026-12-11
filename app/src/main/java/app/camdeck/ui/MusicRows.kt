@@ -107,7 +107,30 @@ internal fun MpTrackRow(
     }
 }
 
-/** An album with its tracks. Tap the row to open it and choose a song; the Play button plays it from the start. Opening works during the lock too. */
+/**
+ * The \u22EE menu of an album or folder row: Play next and Add to queue for all of its songs, in their own order
+ * ([MusicPlayer.enqueueAll]). Not shown when none of its songs can be queued (Zemer albums: Zemer keeps its own queue).
+ */
+@Composable
+internal fun MpEnqueueMenu(tracks: List<MusicPlayer.Track>, enabled: Boolean) {
+    if (!MusicPlayer.canEnqueueAny(tracks)) return
+    val cs = MaterialTheme.colorScheme
+    Box {
+        var open by remember { mutableStateOf(false) }
+        IconButton(onClick = { open = true; AppState.touch() }, enabled = enabled) {
+            Text("\u22EE", color = cs.onSurfaceVariant, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Play next") }, onClick = { open = false; MusicPlayer.enqueueAll(tracks, next = true) })
+            DropdownMenuItem(text = { Text("Add to queue") }, onClick = { open = false; MusicPlayer.enqueueAll(tracks, next = false) })
+        }
+    }
+}
+
+/**
+ * An album with its tracks. Tap the row to open it and choose a song; the Play button plays it from the start; the \u22EE menu has
+ * Play next and Add to queue for the whole album. Opening works during the lock too.
+ */
 @Composable
 internal fun MpAlbumRow(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpen: () -> Unit, onPlay: () -> Unit) {
     val cs = MaterialTheme.colorScheme
@@ -127,6 +150,7 @@ internal fun MpAlbumRow(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpe
             )
         }
         TextButton(onClick = onPlay, enabled = canPlay) { Text("Play") }
+        MpEnqueueMenu(tracks, enabled = canPlay)
         Text("\u203A", color = cs.onSurfaceVariant, fontSize = 22.sp, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
     }
 }
