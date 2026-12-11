@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.time.Duration
@@ -34,10 +35,14 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  *
  * Brightness: a switch rule can only turn on or off. So after every OFF (and right now) CamDeck sets the level the next ON should
  * have while the light is off (100% when that ON has no level), and an ON with a level also sets it if the light was already on.
+ *
+ * Only network failures (no answer, refused, timed out) mark a switch as unreachable and start a search for its new address. Any
+ * other failure is reported as an error and logged, so a bug never turns into a network scan on every sync.
  */
 object RuleSync {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile private var presetJob: Job? = null
+    private val presetLock = Any()
+    private var presetJob: Job? = null
     private const val ROUNDS = 3
     private const val DEVICE_BUDGET_MS = 120_000L
     private val WHEN = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a", Locale.US)
@@ -98,7 +103,6 @@ object RuleSync {
         }
         notes += comp.unresolved
         notes += bk.cannot
-        notes += "If the same lights also have Smart Actions in the Tapo / Kasa app, turn those off so they don't fire as well."
         val bad = reports.values.count { !it.ok }
         val at = DateTimeFormatter.ofPattern("EEE h:mm a", Locale.US).format(LocalDateTime.now())
         val summary = if (bad == 0) {
@@ -161,6 +165,9 @@ object RuleSync {
             }
             if (d.add.isNotEmpty()) problems += "${d.add.size} rule(s) didn't read back from the switch the way they were written."
             if (d.deleteIds.isNotEmpty()) problems += "${d.deleteIds.size} old CamDeck rule(s) are still on the switch."
+            if (want.isNotEmpty()) {
+                notes += "If ${dev.name} also has a Smart Action in the Tapo / Kasa app, turn that one off so it doesn't fire as well."
+            }
             val ok = problems.isEmpty()
             val msg = when {
                 !ok -> problems.joinToString(" ")
@@ -173,8 +180,14 @@ object RuleSync {
         } catch (e: TpLinkException) {
             val gone = e.code == TpLinkClient.ERR_HTTP
             DeviceReport(dev.id, false, if (gone) "Couldn't reach it at ${dev.ip}." else (e.message ?: "Error"), planned, unreachable = gone)
-        } catch (e: Exception) {
+        } catch (e: IOException) {
             DeviceReport(dev.id, false, "Couldn't reach it at ${dev.ip}: ${e.message ?: e.javaClass.simpleName}", planned, unreachable = true)
+        } catch (e: Exception) {
+            EventLog.log("Lights", "${dev.name}: unexpected ${e.javaClass.simpleName}: ${e.message}")
+            DeviceReport(
+                dev.id, false,
+                "Something went wrong while talking to it (${e.message ?: e.javaClass.simpleName}); it will be tried again.", planned
+            )
         }
     }
 
@@ -199,13 +212,15 @@ object RuleSync {
     }
 
     fun cancelPresets() {
-        presetJob?.cancel()
-        presetJob = null
+        synchronized(presetLock) {
+            presetJob?.cancel()
+            presetJob = null
+        }
     }
 
     /** After a restart during Shabbos (when nothing is written) the brightness changes still need to run. */
     fun ensurePresets(cfg: LightConfig, planner: LightPlanner) {
-        if (presetJob?.isActive == true) return
+        if (synchronized(presetLock) { presetJob?.isActive == true }) return
         val rules = LightStore.rules.value.filter { it.enabled && it.actions.isNotEmpty() }
         if (rules.isEmpty()) return
         val ldt = LocalDateTime.now()
@@ -215,24 +230,28 @@ object RuleSync {
     }
 
     private fun schedulePresets(events: List<RuleEvent>) {
-        presetJob?.cancel()
         val acts = presetPlan(events, LocalDateTime.now())
-        presetJob = scope.launch {
-            for (a in acts) {
-                val wait = Duration.between(LocalDateTime.now(), a.at).toMillis()
-                if (wait > 0) delay(wait)
-                val cfg = LightStore.config.value
-                if (!cfg.enabled || !LightStore.rulesMode.value) return@launch
-                val dev = cfg.devices.firstOrNull { it.id == a.deviceId } ?: continue
-                for (attempt in 0..BACKOFF.size) {
-                    try {
-                        apply(dev.ip, a)
-                        break
-                    } catch (e: Exception) {
-                        if (attempt == BACKOFF.size) {
-                            LightStore.appendLog("${dev.name}: couldn't set the brightness to ${a.level}% (${e.message ?: e.javaClass.simpleName})")
-                        } else {
-                            delay(BACKOFF[attempt])
+        synchronized(presetLock) {
+            presetJob?.cancel()
+            presetJob = scope.launch {
+                for (a in acts) {
+                    val wait = Duration.between(LocalDateTime.now(), a.at).toMillis()
+                    if (wait > 0) delay(wait)
+                    val cfg = LightStore.config.value
+                    if (!cfg.enabled || !LightStore.rulesMode.value) return@launch
+                    val dev = cfg.devices.firstOrNull { it.id == a.deviceId } ?: continue
+                    for (attempt in 0..BACKOFF.size) {
+                        try {
+                            applyAct(dev.ip, a)
+                            break
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (attempt == BACKOFF.size) {
+                                LightStore.appendLog("${dev.name}: couldn't set the brightness to ${a.level}% (${e.message ?: e.javaClass.simpleName})")
+                            } else {
+                                delay(BACKOFF[attempt])
+                            }
                         }
                     }
                 }
@@ -240,7 +259,7 @@ object RuleSync {
         }
     }
 
-    private fun apply(ip: String, a: Act) {
+    private fun applyAct(ip: String, a: Act) {
         val c = LegacyKasaClient(ip)
         if (a.whileOn) {
             val info = c.sysinfo()
@@ -288,6 +307,6 @@ object RuleSync {
         }
     }
 
-    /** MAC -> current IP of the legacy switches found now (used when a switch moved). */
+    /** MAC -> current IP of the legacy switches found now (used when a switch moved). Blocking; called from the sync thread. */
     fun findLegacy(): Map<String, String> = runBlocking { scan { }.associate { it.id to it.ip } }
 }
