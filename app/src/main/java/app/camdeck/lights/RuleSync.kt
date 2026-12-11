@@ -32,7 +32,8 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  * Writing: the orders of the next 7 days become one-time rules on each switch, plus the weekly backup rules; stale and spent CamDeck
  * rules are deleted; rules made in another app are never touched. After writing, the switch is read back and the difference applied
  * again, at most [ROUNDS] times, so a lost answer never leads to a blind repeat. Before every write the switch must still be on
- * CamDeck's list, so removing a switch while a sync runs never leaves new CamDeck rules behind on it.
+ * CamDeck's list, so removing a switch while a sync runs never leaves new CamDeck rules behind on it. With no rules at all the
+ * switches are still synced, against an empty plan, so deleting the last rule also takes its orders off the switches.
  *
  * Brightness: a switch rule can only turn on or off. So after every OFF (and right now) CamDeck sets the level the next ON should
  * have while the light is off (100% when that ON has no level), and an ON with a level also sets it if the light was already on.
@@ -56,13 +57,10 @@ object RuleSync {
         val now = System.currentTimeMillis()
         val all = LightStore.rules.value
         val rules = all.filter { it.enabled && it.actions.isNotEmpty() }
-        if (rules.isEmpty()) {
-            cancelPresets()
-            return SyncReport(now, false, "No light rules yet. Add one under Rules.")
-        }
-        if (!planner.hasLocation && rules.any { it.time.base != TimeBase.CLOCK }) {
+        if (rules.isNotEmpty() && !planner.hasLocation && rules.any { it.time.base != TimeBase.CLOCK }) {
             return SyncReport(now, false, "Set your town in Settings \u2192 Weather, so CamDeck can work out the zmanim.")
         }
+        if (rules.isEmpty()) cancelPresets()
         val ldt = LocalDateTime.now()
         val ids = cfg.devices.map { it.id }.toSet()
         val comp = RuleCompiler.compile(rules, PlannerCalendar(planner), ldt, ldt.plusDays(7))
@@ -98,7 +96,7 @@ object RuleSync {
             if (r.stoppedForLock) stopped = true
             reports[dev.id] = r
         }
-        schedulePresets(events)
+        if (rules.isNotEmpty()) schedulePresets(events)
 
         val notes = ArrayList<String>()
         comp.clashes.forEach { c ->
@@ -109,13 +107,13 @@ object RuleSync {
         notes += bk.cannot
         val bad = reports.values.count { !it.ok }
         val at = DateTimeFormatter.ofPattern("EEE h:mm a", Locale.US).format(LocalDateTime.now())
-        val summary = if (bad == 0) {
-            "Checked \u2713 $at: the rules for the next 7 days were read back from all ${reports.size} switches and match."
-        } else {
-            "$bad of ${reports.size} switches need attention ($at)."
+        val summary = when {
+            bad != 0 -> "$bad of ${reports.size} switches need attention ($at)."
+            rules.isEmpty() -> "No light rules yet ($at): no CamDeck rules are left on the ${reports.size} switches. Add one under Rules."
+            else -> "Checked \u2713 $at: the rules for the next 7 days were read back from all ${reports.size} switches and match."
         }
         EventLog.log("Lights", summary)
-        return SyncReport(System.currentTimeMillis(), bad == 0, summary, reports, real = true, notes = notes)
+        return SyncReport(System.currentTimeMillis(), bad == 0 && rules.isNotEmpty(), summary, reports, real = true, notes = notes)
     }
 
     private fun describe(e: RuleEvent, ruleNames: Map<String, String>): String {
