@@ -6,7 +6,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 /*
- * Light rules in the style of Tapo's Smart Actions, plus Shabbos and Yom Tov. TESTING PHASE: nothing in the app uses this yet.
+ * Light rules in the style of Tapo's Smart Actions, plus Shabbos and Yom Tov. Testing phase: used by [RuleSync] when rules mode is on.
  *
  * A rule is: which switches, what to do to each (on at a level, or off), and when. "When" is a scope (which days) and a time:
  *  - every week on chosen days (optionally not on Shabbos / Yom Tov), or once on a date;
@@ -218,6 +218,9 @@ object RuleCompiler {
      * in [BackupPlan.cannot]: tzeis, sunrise (not measured yet), candle lighting on Shabbos itself (that is after tzeis), Yom Tov and
      * one-off dates (not weekly), and "skip". A backup rule always fires, also on a Shabbos a one-day rule skips, and only turns on or
      * off: the level is whatever the switch was last set to.
+     *
+     * A weekly rule marked "not on Shabbos / Yom Tov" keeps Saturday out of the switch's copy. The switch can't tell when it is Yom Tov,
+     * so that is listed in [BackupPlan.cannot].
      */
     fun backups(rules: List<SmartRule>, candleMinutes: Int): BackupPlan {
         val out = ArrayList<BackupRule>()
@@ -228,7 +231,16 @@ object RuleCompiler {
             val days: Set<DayOfWeek>
             var eve = false
             when (val s = r.scope) {
-                is RuleScope.Weekly -> days = s.days
+                is RuleScope.Weekly -> {
+                    days = if (s.exceptHoly) s.days - DayOfWeek.SATURDAY else s.days
+                    if (days.isEmpty()) {
+                        cannot += "$label: it never runs on Shabbos, so there is no day left for the switch's own copy."
+                        continue
+                    }
+                    if (s.exceptHoly) {
+                        cannot += "$label: the copy in the switch leaves out Shabbos, but the switch can't tell when it's Yom Tov, so on a weekday Yom Tov it still runs."
+                    }
+                }
                 is RuleScope.AllShabbos -> {
                     eve = s.part == DayPart.EVE
                     days = setOf(if (eve) DayOfWeek.FRIDAY else DayOfWeek.SATURDAY)
