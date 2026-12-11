@@ -350,16 +350,25 @@ private fun MpTileProgress(durationMs: Long, sleepText: String, compact: Boolean
 
 // ------------------------------------------------------------------ the big player
 
+/** The tabs of the big player. Rip CDs is shown only while it is switched on in Settings \u2192 Paused features. */
+private enum class MpTab(val label: String) {
+    LIBRARY("Library"), QUEUE("Up next"), ZEMER("Zemer"), RIP("Rip CDs"), BLUETOOTH("Bluetooth")
+}
+
 /**
- * Full-screen player. Landscape: now playing on the left, Library / Up next / Zemer / Rip CDs / Bluetooth on the right. Portrait: a compact
- * now-playing strip above the tabs. The settings of the music player, Zemer and the ripper are in Settings (behind the Settings PIN), not here.
+ * Full-screen player. Landscape: now playing on the left, the tabs ([MpTab]) on the right. Portrait: a compact now-playing strip above
+ * the tabs. The settings of the music player, Zemer and the ripper are in Settings (behind the Settings PIN), not here.
  * Closing it (or a few minutes without a touch) locks the PIN-protected Zemer tab again.
  */
 @Composable
 fun MusicDialog(onDismiss: () -> Unit) {
     rememberMusicReady()
     ReturnWhenIdle(Prefs.current.homeReturnSec, minSeconds = 300) { onDismiss() }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(MpTab.LIBRARY) }
+    val ripOn = rememberRipCdsOn()
+    val tabs = remember(ripOn) { MpTab.entries.filter { it != MpTab.RIP || ripOn } }
+    // A tab that was switched off while it was open falls back to the Library.
+    val shown = if (tab in tabs) tab else MpTab.LIBRARY
     val nowSt by MusicPlayer.state.collectAsState()
     val tint = rememberArtTint(nowSt.current)
     val zemerUnlocked by ZemerLock.unlocked.collectAsState()
@@ -374,7 +383,7 @@ fun MusicDialog(onDismiss: () -> Unit) {
     }
     // Go to album / artist / folder in the now-playing pane: show the Library, which opens the place (see MusicNav).
     val navRequest by MusicNav.request.collectAsState()
-    LaunchedEffect(navRequest) { if (navRequest != null) tab = 0 }
+    LaunchedEffect(navRequest) { if (navRequest != null) tab = MpTab.LIBRARY }
     DisposableEffect(Unit) {
         onDispose {
             ZemerLock.lock()
@@ -404,16 +413,16 @@ fun MusicDialog(onDismiss: () -> Unit) {
                     )
                     Spacer(Modifier.width(20.dp))
                     Column(Modifier.weight(1f).fillMaxHeight()) {
-                        MpHeader(tab, { tab = it }, onDismiss)
+                        MpHeader(tabs, shown, { tab = it }, onDismiss)
                         Spacer(Modifier.height(8.dp))
-                        MpTabBody(tab, Modifier.weight(1f).fillMaxWidth())
+                        MpTabBody(shown, Modifier.weight(1f).fillMaxWidth())
                     }
                 }
             } else {
                 Column(Modifier.fillMaxSize().padding(16.dp)) {
-                    MpHeader(tab, { tab = it }, onDismiss)
+                    MpHeader(tabs, shown, { tab = it }, onDismiss)
                     MpNowPlaying(false, 64.dp, Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                    MpTabBody(tab, Modifier.weight(1f).fillMaxWidth())
+                    MpTabBody(shown, Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }
@@ -421,11 +430,11 @@ fun MusicDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun MpHeader(tab: Int, onTab: (Int) -> Unit, onClose: () -> Unit) {
+private fun MpHeader(tabs: List<MpTab>, tab: MpTab, onTab: (MpTab) -> Unit, onClose: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TabRow(selectedTabIndex = tab.coerceIn(0, 4), modifier = Modifier.weight(1f), containerColor = Color.Transparent) {
-            listOf("Library", "Up next", "Zemer", "Rip CDs", "Bluetooth").forEachIndexed { i, label ->
-                Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(label) })
+        TabRow(selectedTabIndex = tabs.indexOf(tab).coerceAtLeast(0), modifier = Modifier.weight(1f), containerColor = Color.Transparent) {
+            tabs.forEach { t ->
+                Tab(selected = tab == t, onClick = { onTab(t) }, text = { Text(t.label) })
             }
         }
         IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Close") }
@@ -433,13 +442,13 @@ private fun MpHeader(tab: Int, onTab: (Int) -> Unit, onClose: () -> Unit) {
 }
 
 @Composable
-private fun MpTabBody(tab: Int, modifier: Modifier) {
+private fun MpTabBody(tab: MpTab, modifier: Modifier) {
     when (tab) {
-        0 -> MpLibrary(modifier)
-        1 -> MpQueue(modifier)
-        2 -> ZemerBrowser(modifier)
-        3 -> RipPanel(modifier)
-        else -> MpBluetooth(modifier)
+        MpTab.LIBRARY -> MpLibrary(modifier)
+        MpTab.QUEUE -> MpQueue(modifier)
+        MpTab.ZEMER -> ZemerBrowser(modifier)
+        MpTab.RIP -> RipPanel(modifier)
+        MpTab.BLUETOOTH -> MpBluetooth(modifier)
     }
 }
 

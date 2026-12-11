@@ -63,21 +63,22 @@ private enum class Section(val title: String, val icon: ImageVector) {
     AI("AI & API keys", Icons.Filled.Build),
     WEATHER("Weather", Icons.Filled.LocationOn),
     MUSIC("Music", Icons.Filled.PlayArrow),
-    RIP("Rip CDs", Icons.Filled.Share),
     PHOTOS("Photos", Icons.Filled.FavoriteBorder),
     WIDGETS("Widgets", Icons.Filled.List),
     KIOSK("Always on", Icons.Filled.Lock),
     UPDATES("Updates", Icons.Filled.Refresh),
     DIAGNOSTICS("Diagnostics", Icons.Filled.Warning),
     BACKUP("Backup", Icons.Filled.Share),
+    // Unfinished features (Rip CDs for now), hidden everywhere else until switched on here. See PausedFeatures.kt.
+    PAUSED("Paused features", Icons.Filled.Settings),
     ABOUT("About", Icons.Filled.Info),
 }
 
 private val sectionGroups = listOf(
     "Display" to listOf(Section.LAYOUT, Section.CAMERAS, Section.CLOCK, Section.COLORS, Section.WIDGETS),
     "Daily information" to listOf(Section.CALENDAR, Section.ZMANIM, Section.WEATHER),
-    "Media & AI" to listOf(Section.MUSIC, Section.RIP, Section.PHOTOS, Section.AI),
-    "Device & maintenance" to listOf(Section.KIOSK, Section.UPDATES, Section.BACKUP, Section.DIAGNOSTICS, Section.ABOUT),
+    "Media & AI" to listOf(Section.MUSIC, Section.PHOTOS, Section.AI),
+    "Device & maintenance" to listOf(Section.KIOSK, Section.UPDATES, Section.BACKUP, Section.DIAGNOSTICS, Section.PAUSED, Section.ABOUT),
 )
 private val placementOptions = Placement.entries.map { it to it.label }
 
@@ -135,13 +136,13 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                         Section.AI -> AiSettingsSection(settings)
                         Section.WEATHER -> WeatherSection(activity, settings)
                         Section.MUSIC -> MusicSettings()
-                        Section.RIP -> RipSettings()
                         Section.PHOTOS -> ImmichSettings()
                         Section.WIDGETS -> WidgetsSection(activity, settings)
                         Section.KIOSK -> KioskSection(activity, settings)
                         Section.UPDATES -> UpdatesSection(activity, settings)
                         Section.DIAGNOSTICS -> DiagnosticsSection(activity)
                         Section.BACKUP -> BackupSection(activity, settings)
+                        Section.PAUSED -> PausedFeaturesSection()
                         Section.ABOUT -> AboutSection()
                     }
                     Spacer(Modifier.height(40.dp))
