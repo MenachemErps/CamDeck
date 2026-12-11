@@ -54,6 +54,7 @@ object UpdateManager {
         data class Error(val message: String) : State()
     }
 
+    private const val APK_NAME = "camdeck-update.apk"
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -151,23 +152,29 @@ object UpdateManager {
             // An available release may be stale after a repository setting change or another update.
             EventLog.log("Update", "Downloading ${rel.tag} from $repo" + if (background) " (in the background, paced)" else "")
             val file = download(context, s, rel, background)
-            _state.value = State.Installing("Installing ${rel.tag}…")
+            _state.value = State.Installing("Installing ${rel.tag}\u2026")
             install(context, file)
         } catch (e: Exception) {
             EventLog.log("Update", "Update failed: ${e.message}")
             _state.value = State.Error(e.message ?: "Update failed")
-        } finally { busy.set(false) }
+        } finally {
+            // Either the APK is already copied into the install session or the attempt failed
+            // (possibly half-way through the download): the ~30 MB file isn't needed any more.
+            try { File(context.cacheDir, APK_NAME).delete() } catch (_: Exception) {}
+            busy.set(false)
+        }
     }
 
     private fun download(context: Context, s: AppSettings, rel: Release, paced: Boolean): File {
-        val out = File(context.cacheDir, "camdeck-update.apk")
+        val out = File(context.cacheDir, APK_NAME)
         _state.value = State.Downloading(rel, 0f)
         var c: HttpURLConnection
         if (s.updateToken.isNotBlank()) {
             c = open(rel.assetApiUrl, s.updateToken, "application/octet-stream", false)
             if (c.responseCode in 300..399) {
-                val location = c.getHeaderField("Location") ?: throw IOException("Download redirect had no location")
+                val location = c.getHeaderField("Location")
                 c.disconnect()
+                if (location == null) throw IOException("Download redirect had no location")
                 c = open(location, "", "application/octet-stream", true)
             }
         } else c = open(rel.downloadUrl, "", "application/octet-stream", true)
@@ -195,6 +202,8 @@ object UpdateManager {
                     }
                 }
             }
+            // A connection cut part-way can end the stream early without an error.
+            if (total > 0 && done != total) throw IOException("Download was cut off ($done of $total bytes)")
         } finally { c.disconnect() }
         if (out.length() < 100_000) throw IOException("Downloaded file is too small to be an APK")
         val info = context.packageManager.getPackageArchiveInfo(out.absolutePath, 0)
@@ -212,20 +221,35 @@ object UpdateManager {
 
     private fun install(context: Context, file: File) {
         val installer = context.packageManager.packageInstaller
+        // Sessions left open by an earlier attempt that died part-way (the app was killed while
+        // writing) count against Android's per-app limit; once it is reached, no update can start.
+        try {
+            installer.mySessions.forEach { old ->
+                try { installer.abandonSession(old.sessionId) } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {
+        }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(context.packageName)
         if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         val sessionId = installer.createSession(params)
-        installer.openSession(sessionId).use { session ->
-            session.openWrite("camdeck.apk", 0, file.length()).use { out ->
-                file.inputStream().use { it.copyTo(out) }
-                session.fsync(out)
+        var committed = false
+        try {
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("camdeck.apk", 0, file.length()).use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                    session.fsync(out)
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val pending = PendingIntent.getBroadcast(context, 7701, Intent(context, UpdateReceiver::class.java), flags)
+                AppState.suppressAutoReturn(10 * 60_000L)
+                session.commit(pending.intentSender)
+                committed = true
             }
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-            val pending = PendingIntent.getBroadcast(context, 7701, Intent(context, UpdateReceiver::class.java), flags)
-            AppState.suppressAutoReturn(10 * 60_000L)
-            session.commit(pending.intentSender)
+        } finally {
+            // A session that failed before commit would otherwise stay open for good.
+            if (!committed) try { installer.abandonSession(sessionId) } catch (_: Exception) {}
         }
         EventLog.log("Update", "Install session committed")
     }
@@ -241,9 +265,17 @@ class UpdateReceiver : BroadcastReceiver() {
                 if (confirm != null) {
                     AppState.suppressAutoReturn(10 * 60_000L)
                     confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    try { context.startActivity(confirm) }
-                    catch (e: Exception) { EventLog.log("Update", "Could not show install prompt: ${e.message}") }
-                    UpdateManager.setState(UpdateManager.State.Installing("Tap Update on the Android prompt to finish."))
+                    try {
+                        context.startActivity(confirm)
+                        UpdateManager.setState(UpdateManager.State.Installing("Tap Update on the Android prompt to finish."))
+                    } catch (e: Exception) {
+                        EventLog.log("Update", "Could not show install prompt: ${e.message}")
+                        UpdateManager.setState(UpdateManager.State.Error("Android's install prompt couldn't be shown. Try Update again."))
+                    }
+                } else {
+                    // Without the prompt nothing more will happen; don't leave the screen on "Installing".
+                    EventLog.log("Update", "Android asked to confirm the update but sent no prompt")
+                    UpdateManager.setState(UpdateManager.State.Error("Android asked to confirm the update but sent no prompt. Try Update again."))
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
