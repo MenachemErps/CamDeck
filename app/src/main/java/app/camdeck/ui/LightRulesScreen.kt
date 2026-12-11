@@ -76,7 +76,8 @@ import java.util.UUID
 
 /*
  * The lighting screen in rules mode: the legacy (port 9999) switches, the rules (Smart-Action style, plus Shabbos and Yom Tov) and
- * what they will do in the coming weeks.
+ * what they will do in the coming weeks. Only switches marked [LightDevice.legacy] are shown and used here; Kasa-account switches
+ * stay with the older plan screen.
  */
 
 private enum class RKind(val label: String) {
@@ -191,7 +192,7 @@ private fun mergeLegacy(old: List<LightDevice>, found: List<LightDevice>): List<
 }
 
 @Composable
-internal fun LegacySwitchesSection(cfg: LightConfig) {
+internal fun LegacySwitchesSection(cfg: LightConfig, others: Int = 0) {
     val scope = rememberCoroutineScope()
     val busy by LightSync.busy.collectAsState()
     var note by remember { mutableStateOf("") }
@@ -206,6 +207,12 @@ internal fun LegacySwitchesSection(cfg: LightConfig) {
             "Finds Kasa switches that answer on the local port 9999 (no account needed). If one is missing, add it by its IP address. " +
                 "Give each switch a fixed address in your router; if one moves anyway, CamDeck looks it up by its MAC address."
         )
+        if (others > 0) {
+            RHint(
+                "$others switch(es) from the Kasa-account screen aren't used here; they stay with the older plan. Any of them that " +
+                    "answers on port 9999 moves here at the next \"Write and check now\"."
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(enabled = !scanning, onClick = {
                 val chosen = if (netDraft.isBlank()) "" else LightSubnet.parse(netDraft)
@@ -658,7 +665,9 @@ internal fun LightingDialog(onDismiss: () -> Unit) {
 
 @Composable
 private fun RulesLightingDialog(onDismiss: () -> Unit) {
-    val cfg by LightStore.config.collectAsState()
+    val fullCfg by LightStore.config.collectAsState()
+    val cfg = fullCfg.copy(devices = fullCfg.devices.filter { it.legacy })
+    val others = fullCfg.devices.size - cfg.devices.size
     val report by LightSync.report.collectAsState()
     val busy by LightSync.busy.collectAsState()
     val log by LightStore.log.collectAsState()
@@ -710,11 +719,12 @@ private fun RulesLightingDialog(onDismiss: () -> Unit) {
                         }
                         OutlinedButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = {
                             note = "Removing\u2026"
+                            val targets = cfg.devices
                             scope.launch {
                                 LightStore.update { it.copy(enabled = false) }
                                 RuleSync.cancelPresets()
                                 val lines = ArrayList<String>()
-                                for (d in cfg.devices) {
+                                for (d in targets) {
                                     lines += try { LegacyTools.clearDevice(d) } catch (e: Exception) { "${d.name}: ${e.message ?: "failed"}" }
                                 }
                                 note = lines.joinToString("\n")
@@ -724,7 +734,7 @@ private fun RulesLightingDialog(onDismiss: () -> Unit) {
                     if (note.isNotBlank()) RHint(note)
                 }
                 LightModeSection(true)
-                LegacySwitchesSection(cfg)
+                LegacySwitchesSection(cfg, others)
                 LightRulesSection(cfg)
                 LightRulesPreviewSection(cfg)
                 RCard("History") {
