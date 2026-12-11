@@ -36,9 +36,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,8 +52,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -100,19 +95,26 @@ import app.camdeck.AppState
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Placement
 import app.camdeck.data.Prefs
+import app.camdeck.music.ArtDiskCache
 import app.camdeck.music.BluetoothAudio
 import app.camdeck.music.MusicPlayer
 import app.camdeck.music.ShabbosGuard
 import app.camdeck.zemer.ZemerLock
 import app.camdeck.zemer.ZemerPrefs
 import app.camdeck.zemer.ZemerRemote
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.compose.ui.geometry.Size as GSize
+
+// The music tile, the big player, Bluetooth and settings. Elsewhere: the Library tab in MusicLibrary.kt, its rows in MusicRows.kt,
+// Up next in MusicQueue.kt, the Home grid in MusicHome.kt, the folder browser in MusicBrowser.kt and MusicFolders.kt, and
+// Go to album / artist / folder in MusicNav.kt.
 
 // ------------------------------------------------------------------ small helpers
 
@@ -165,12 +167,12 @@ private fun MpIcon(g: MpGlyph, color: Color, modifier: Modifier = Modifier.size(
 }
 
 @Composable
-private fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Modifier) {
+internal fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(64, 640)
     val artV by MusicPlayer.artVersion.collectAsState()
     val bmp by produceState<Bitmap?>(null, track?.id, px, artV) {
-        value = if (track == null) null else MusicPlayer.art(context, track, px)
+        value = if (track == null) null else coverBitmap(context, track, px)
     }
     val cs = MaterialTheme.colorScheme
     Box(
@@ -181,6 +183,20 @@ private fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Modi
         if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else MpIcon(MpGlyph.NOTE, cs.onPrimaryContainer, Modifier.size(size * 0.5f))
     }
+}
+
+/**
+ * The cover of [track] at about [px] pixels. For Zemer and network music (which need a connection) the cover is read from the tablet's
+ * own copy first ([ArtDiskCache]); when there is none yet it is fetched once at the largest saved size, saved, and scaled down for this
+ * request. So covers survive a restart and still show with no internet. Music on the tablet itself is read as before.
+ */
+private suspend fun coverBitmap(context: Context, track: MusicPlayer.Track, px: Int): Bitmap? {
+    val cacheable = (track.isZemer || track.isNetwork) && track.albumId != 0L
+    if (!cacheable) return MusicPlayer.art(context, track, px)
+    withContext(Dispatchers.IO) { ArtDiskCache.load(context, track.albumId, px) }?.let { return it }
+    val fresh = MusicPlayer.art(context, track, ArtDiskCache.MAX_PX) ?: return null
+    withContext(Dispatchers.IO) { ArtDiskCache.save(context, track.albumId, fresh) }
+    return withContext(Dispatchers.IO) { ArtDiskCache.fitTo(fresh, px) }
 }
 
 @Composable
@@ -201,7 +217,7 @@ private fun rememberMusicReady() {
     remember { MusicPlayer.init(context); true }
 }
 
-private fun mpTime(ms: Long): String {
+internal fun mpTime(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
     else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
@@ -239,7 +255,7 @@ private fun LockBanner(until: LocalDateTime, modifier: Modifier = Modifier) {
 }
 
 /** "Artist \u00B7 Album", with a globe in front for tracks on a network share. */
-private fun trackSub(t: MusicPlayer.Track): String =
+internal fun trackSub(t: MusicPlayer.Track): String =
     (if (t.isNetwork) "\uD83C\uDF10 " else "") + listOf(t.artist, t.album).filter { it.isNotBlank() }.distinct().joinToString(" \u00B7 ")
 
 // ------------------------------------------------------------------ the tile
@@ -334,16 +350,25 @@ private fun MpTileProgress(durationMs: Long, sleepText: String, compact: Boolean
 
 // ------------------------------------------------------------------ the big player
 
+/** The tabs of the big player. Rip CDs is shown only while it is switched on in Settings \u2192 Paused features. */
+private enum class MpTab(val label: String) {
+    LIBRARY("Library"), QUEUE("Up next"), ZEMER("Zemer"), RIP("Rip CDs"), BLUETOOTH("Bluetooth")
+}
+
 /**
- * Full-screen player. Landscape: now playing on the left, Library / Up next / Zemer / Rip CDs / Bluetooth on the right. Portrait: a compact
- * now-playing strip above the tabs. The settings of the music player, Zemer and the ripper are in Settings (behind the Settings PIN), not here.
+ * Full-screen player. Landscape: now playing on the left, the tabs ([MpTab]) on the right. Portrait: a compact now-playing strip above
+ * the tabs. The settings of the music player, Zemer and the ripper are in Settings (behind the Settings PIN), not here.
  * Closing it (or a few minutes without a touch) locks the PIN-protected Zemer tab again.
  */
 @Composable
 fun MusicDialog(onDismiss: () -> Unit) {
     rememberMusicReady()
     ReturnWhenIdle(Prefs.current.homeReturnSec, minSeconds = 300) { onDismiss() }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(MpTab.LIBRARY) }
+    val ripOn = rememberRipCdsOn()
+    val tabs = remember(ripOn) { MpTab.entries.filter { it != MpTab.RIP || ripOn } }
+    // A tab that was switched off while it was open falls back to the Library.
+    val shown = if (tab in tabs) tab else MpTab.LIBRARY
     val nowSt by MusicPlayer.state.collectAsState()
     val tint = rememberArtTint(nowSt.current)
     val zemerUnlocked by ZemerLock.unlocked.collectAsState()
@@ -356,6 +381,9 @@ fun MusicDialog(onDismiss: () -> Unit) {
             }
         }
     }
+    // Go to album / artist / folder in the now-playing pane: show the Library, which opens the place (see MusicNav).
+    val navRequest by MusicNav.request.collectAsState()
+    LaunchedEffect(navRequest) { if (navRequest != null) tab = MpTab.LIBRARY }
     DisposableEffect(Unit) {
         onDispose {
             ZemerLock.lock()
@@ -385,16 +413,16 @@ fun MusicDialog(onDismiss: () -> Unit) {
                     )
                     Spacer(Modifier.width(20.dp))
                     Column(Modifier.weight(1f).fillMaxHeight()) {
-                        MpHeader(tab, { tab = it }, onDismiss)
+                        MpHeader(tabs, shown, { tab = it }, onDismiss)
                         Spacer(Modifier.height(8.dp))
-                        MpTabBody(tab, Modifier.weight(1f).fillMaxWidth())
+                        MpTabBody(shown, Modifier.weight(1f).fillMaxWidth())
                     }
                 }
             } else {
                 Column(Modifier.fillMaxSize().padding(16.dp)) {
-                    MpHeader(tab, { tab = it }, onDismiss)
+                    MpHeader(tabs, shown, { tab = it }, onDismiss)
                     MpNowPlaying(false, 64.dp, Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                    MpTabBody(tab, Modifier.weight(1f).fillMaxWidth())
+                    MpTabBody(shown, Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }
@@ -402,11 +430,11 @@ fun MusicDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun MpHeader(tab: Int, onTab: (Int) -> Unit, onClose: () -> Unit) {
+private fun MpHeader(tabs: List<MpTab>, tab: MpTab, onTab: (MpTab) -> Unit, onClose: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TabRow(selectedTabIndex = tab.coerceIn(0, 4), modifier = Modifier.weight(1f), containerColor = Color.Transparent) {
-            listOf("Library", "Up next", "Zemer", "Rip CDs", "Bluetooth").forEachIndexed { i, label ->
-                Tab(selected = tab == i, onClick = { onTab(i) }, text = { Text(label) })
+        TabRow(selectedTabIndex = tabs.indexOf(tab).coerceAtLeast(0), modifier = Modifier.weight(1f), containerColor = Color.Transparent) {
+            tabs.forEach { t ->
+                Tab(selected = tab == t, onClick = { onTab(t) }, text = { Text(t.label) })
             }
         }
         IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Close") }
@@ -414,13 +442,13 @@ private fun MpHeader(tab: Int, onTab: (Int) -> Unit, onClose: () -> Unit) {
 }
 
 @Composable
-private fun MpTabBody(tab: Int, modifier: Modifier) {
+private fun MpTabBody(tab: MpTab, modifier: Modifier) {
     when (tab) {
-        0 -> MpLibrary(modifier)
-        1 -> MpQueue(modifier)
-        2 -> ZemerBrowser(modifier)
-        3 -> RipPanel(modifier)
-        else -> MpBluetooth(modifier)
+        MpTab.LIBRARY -> MpLibrary(modifier)
+        MpTab.QUEUE -> MpQueue(modifier)
+        MpTab.ZEMER -> ZemerBrowser(modifier)
+        MpTab.RIP -> RipPanel(modifier)
+        MpTab.BLUETOOTH -> MpBluetooth(modifier)
     }
 }
 
@@ -445,6 +473,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
             )
             Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (cur != null) MpGoToLinks(cur, center = true, modifier = Modifier.padding(top = 2.dp))
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 MpArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
@@ -452,6 +481,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 Column(Modifier.weight(1f)) {
                     Text(Bidi.ltrLine(title), color = cs.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (cur != null) MpGoToLinks(cur, center = false)
                 }
             }
         }
@@ -556,230 +586,6 @@ private fun MpVolume() {
             steps = (max - 1).coerceAtLeast(0),
             modifier = Modifier.weight(1f)
         )
-    }
-}
-
-// ------------------------------------------------------------------ library
-
-private enum class LibMode(val label: String) { FOLDERS("Folders"), ARTISTS("Artists"), SONGS("Songs"), ALBUMS("Albums") }
-
-/**
- * Music saved on the tablet, on the network shares set up in Settings \u2192 Music, and the songs of the artists approved in Zemer.
- * Opens in the folder browser: "This tablet", "Zemer" and each network share at the top, then their
- * folders, the way they're organised on disk. Artists, Songs and Albums are flat lists. Typing in Search
- * always shows matching songs from everywhere. A tapped song plays on through its list; Play all, Shuffle, an album and an
- * artist play the whole list from its beginning.
- */
-@Composable
-private fun MpLibrary(modifier: Modifier) {
-    val context = LocalContext.current
-    var permTick by remember { mutableIntStateOf(0) }
-    var reload by remember { mutableIntStateOf(0) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permTick++; reload++ }
-    val granted = remember(permTick) { MusicPlayer.hasAudioPermission(context) }
-    val lib by MusicPlayer.library.collectAsState()
-    val libStatus by MusicPlayer.libraryStatus.collectAsState()
-    val loading by MusicPlayer.loading.collectAsState()
-    val st by MusicPlayer.state.collectAsState()
-    val locked = st.lockUntil != null
-    val currentId = st.current?.id
-    val playingNow = st.playing
-    LaunchedEffect(reload) {
-        if (!MusicPlayer.libraryLoaded || reload > 0) MusicPlayer.loadLibrary(context, force = reload > 0)
-    }
-    var query by rememberSaveable { mutableStateOf("") }
-    var modeName by rememberSaveable { mutableStateOf(LibMode.FOLDERS.name) }
-    val mode = LibMode.entries.firstOrNull { it.name == modeName } ?: LibMode.FOLDERS
-    var path by rememberSaveable { mutableStateOf("") }
-    val cs = MaterialTheme.colorScheme
-
-    val searching = query.isNotBlank()
-    // Lower-cased once per library, not once per track on every key press.
-    val searchText = remember(lib) { lib.map { "${it.title}\n${it.artist}\n${it.album}\n${it.folder}".lowercase() } }
-    val filtered = remember(lib, searchText, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) lib else lib.filterIndexed { i, _ -> q in searchText[i] }
-    }
-    // A folder that no longer exists (after Refresh or removing a share): back to the top.
-    val view = remember(lib, path) { folderView(lib, path) }
-    LaunchedEffect(view, path) { if (path.isNotEmpty() && view.folders.isEmpty() && view.tracks.isEmpty() && lib.isNotEmpty()) path = "" }
-    val albums = remember(filtered) {
-        filtered.groupBy { it.albumId }.values
-            .map { g -> g.sortedWith(compareBy<MusicPlayer.Track> { trackOrder(it) }.thenBy { it.title.lowercase() }) }
-            .sortedBy { it.first().album.lowercase() }
-    }
-    val artists = remember(filtered) {
-        filtered.groupBy { it.artist.trim().ifBlank { "Unknown artist" } }.values
-            .map { g -> g.sortedBy { it.title.lowercase() } }
-            .sortedBy { it.first().artist.trim().ifBlank { "Unknown artist" }.lowercase() }
-    }
-    // What "Play all" / "Shuffle" play: the open folder (and everything below it), or the list shown.
-    val playable = remember(lib, filtered, mode, path, searching) {
-        if (mode == LibMode.FOLDERS && !searching) tracksUnder(lib, path) else filtered
-    }
-
-    Column(modifier) {
-        if (!granted) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Allow CamDeck to see music saved on this tablet.", color = cs.onSecondaryContainer, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { launcher.launch(MusicPlayer.audioPermission()) }) { Text("Allow") }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                query, { query = it; AppState.touch() }, label = { Text("Search everything") }, singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            LibMode.entries.forEach { m ->
-                Spacer(Modifier.width(6.dp))
-                FilterChip(selected = mode == m && !searching, onClick = { modeName = m.name; query = "" }, label = { Text(m.label) })
-            }
-        }
-        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            val folderMode = mode == LibMode.FOLDERS && !searching
-            Button(
-                onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(playable, 0, whole = true) },
-                enabled = !locked && playable.isNotEmpty()
-            ) { Text(if (folderMode && path.isNotEmpty()) "Play folder" else "Play all") }
-            OutlinedButton(
-                onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(playable, playable.indices.random(), whole = true) },
-                enabled = !locked && playable.isNotEmpty()
-            ) { Text("Shuffle") }
-            TextButton(onClick = { reload++ }, enabled = !loading) { Text(if (loading) "Loading\u2026" else "Refresh") }
-            Text("${playable.size} tracks", color = cs.onSurfaceVariant, fontSize = 12.sp)
-        }
-        if (locked) Hint("Locked for Shabbos / Yom Tov: you can look through the library, but nothing can be played until it ends.")
-        if (libStatus.isNotBlank() && libStatus != "Loading\u2026") Text(libStatus, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
-        if (lib.isEmpty() && !loading) {
-            Text(
-                "No music yet. Copy audio files into the tablet's Music folder (USB cable, Google Drive or My Files), " +
-                    "or add a network share in Settings \u2192 Music, then tap Refresh.",
-                color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp)
-            )
-        }
-        if (mode == LibMode.FOLDERS && !searching && lib.isNotEmpty()) {
-            MusicBreadcrumb(path) { path = it; AppState.touch() }
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                searching || mode == LibMode.SONGS -> {
-                    itemsIndexed(filtered, key = { i, t -> "s${t.id}_$i" }) { i, t ->
-                        val cur = currentId == t.id
-                        MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(filtered, i) }
-                    }
-                }
-                mode == LibMode.ARTISTS -> {
-                    itemsIndexed(artists, key = { i, g -> "r${g.first().artist}_$i" }) { _, g ->
-                        MpArtistRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
-                    }
-                }
-                mode == LibMode.ALBUMS -> {
-                    itemsIndexed(albums, key = { i, g -> "a${g.first().albumId}_$i" }) { _, g ->
-                        MpAlbumRow(g, enabled = !locked) { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) }
-                    }
-                }
-                else -> {
-                    if (path.isNotEmpty()) {
-                        item(key = "up") {
-                            MusicUpRow { path = pathSegments(path).dropLast(1).joinToString("/"); AppState.touch() }
-                        }
-                    }
-                    items(view.folders, key = { "f" + it.path }) { f ->
-                        MusicFolderRow(f) { path = f.path; AppState.touch() }
-                    }
-                    itemsIndexed(view.tracks, key = { i, t -> "t${t.id}_$i" }) { i, t ->
-                        val cur = currentId == t.id
-                        MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(view.tracks, i) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * One track in a list. Everything it shows comes in as parameters, so a row only redraws when
- * its own track becomes (or stops being) the one playing. Before, every row also listened to
- * the player and redrew twice a second while music played.
- */
-@Composable
-private fun MpTrackRow(t: MusicPlayer.Track, current: Boolean, enabled: Boolean, playing: Boolean, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (current) cs.secondaryContainer else Color.Transparent)
-            .clickable(enabled = enabled) { onClick() }
-            .alpha(if (enabled) 1f else 0.5f)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        MpArt(t, 44.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                Bidi.ltrLine(t.title), color = if (current) cs.onSecondaryContainer else cs.onSurface, fontSize = 15.sp,
-                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                Bidi.ltrLine(trackSub(t)),
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        if (current && playing) EqBars(cs.primary)
-        else if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun MpAlbumRow(tracks: List<MusicPlayer.Track>, enabled: Boolean, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    val first = tracks.first()
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled) { onClick() }
-            .alpha(if (enabled) 1f else 0.5f).padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        MpArt(first, 56.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(Bidi.ltrLine(first.album.ifBlank { "Unknown album" }), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
-            Text(
-                Bidi.ltrLine((if (first.isNetwork) "\uD83C\uDF10 " else "") + "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (enabled) Text("Play", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
-/** An artist with all of their tracks (from the tablet, the shares and Zemer together). Tap to play them. */
-@Composable
-private fun MpArtistRow(tracks: List<MusicPlayer.Track>, enabled: Boolean, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    val first = tracks.first()
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled) { onClick() }
-            .alpha(if (enabled) 1f else 0.5f).padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        MpArt(first, 56.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(Bidi.ltrLine(first.artist.trim().ifBlank { "Unknown artist" }), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}",
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (enabled) Text("Play", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -936,42 +742,11 @@ fun MusicSettings() {
     NetShareSettings()
 }
 
-// ------------------------------------------------------------------ up next, now-playing touches
-
-/** The Up next tab: the track playing, then what follows in play order (shuffle included). Tap one to jump to it. Zemer songs too: it is Zemer's own queue. */
-@Composable
-private fun MpQueue(modifier: Modifier) {
-    val st by MusicPlayer.state.collectAsState()
-    val cs = MaterialTheme.colorScheme
-    val locked = st.lockUntil != null
-    val next = remember(st.current, st.shuffle, st.repeat, st.queueSize) { MusicPlayer.upNext(200) }
-    Column(modifier) {
-        val cur = st.current
-        if (cur == null) {
-            Text("Nothing is playing. Pick something in the Library tab.", color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp))
-            return@Column
-        }
-        Text("Now playing", color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
-        MpTrackRow(cur, true, enabled = true, playing = st.playing) {}
-        Text(
-            when {
-                next.isNotEmpty() -> "Up next \u00B7 ${next.size}${if (next.size >= 200) "+" else ""} " + if (next.size == 1) "track" else "tracks"
-                st.repeat == MusicPlayer.Repeat.ALL -> "Up next: the queue starts again"
-                else -> "Nothing after this track"
-            },
-            color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp)
-        )
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            itemsIndexed(next, key = { i, (qi, _) -> "q${qi}_$i" }) { _, (qi, t) ->
-                MpTrackRow(t, false, enabled = !locked, playing = false) { MusicPlayer.jumpTo(qi) }
-            }
-        }
-    }
-}
+// ------------------------------------------------------------------ now-playing touches
 
 /** Three bouncing bars, like other players show on the track that is playing. Drawn by the app, so it looks the same on every Android version. */
 @Composable
-private fun EqBars(color: Color) {
+internal fun EqBars(color: Color) {
     val tr = rememberInfiniteTransition(label = "eq")
     val a by tr.animateFloat(0.3f, 1f, infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse), label = "a")
     val b by tr.animateFloat(1f, 0.35f, infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse), label = "b")

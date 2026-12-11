@@ -56,9 +56,11 @@ Some AI upload tools replace web-address host names with a placeholder. This is 
 | `ui/EventEditor.kt`, `ui/InviteScan.kt` | Event editor (review before save), scanner UI |
 | `info/ImmichMemories.kt`, `ui/ImmichViews.kt` | Immich photo list (memories or Hebrew-date mode), overnight preload, viewer and Photos settings; encrypted key |
 | `ui/MusicBrowser.kt`, `music/MusicCache.kt` | Folder navigation and on-device network music cache |
+| `lights/` | Shabbos lighting (testing phase): legacy port-9999 Kasa client (`LegacyKasa.kt`), Smart-Action-style rules and compiler (`SmartRules.kt`), what each switch should hold (`LegacyPlan.kt`), sync (`LightSync.kt` → `RuleSync.kt`), zmanim and the write lock (`LightPlanner.kt`), storage (`LightStore.kt`). The older Kasa-account path (`TpLinkClient.kt`) stays for rules mode off. See `docs/lights.md` |
+| `ui/KasaTile.kt`, `ui/LightRulesScreen.kt` | Lighting tile, rules screen, rule editor, switch Test dialog, 3-week preview |
 | `util/` | `EventLog` (Diagnostics), `NetUtil`, `NetworkMonitor`, `NetBudget`, `SunCalc` |
 
-Docs: `docs/photos-by-hebrew-date.md` (how the Hebrew-date search, the preload and the colors work) and `docs/tablet-ui-acceptance.md` (the on-device checklist).
+Docs: `docs/photos-by-hebrew-date.md` (how the Hebrew-date search, the preload and the colors work), `docs/lights.md` (the lighting rules and how they reach the switches) and `docs/tablet-ui-acceptance.md` (the on-device checklist).
 
 ## UI audit: what changed and why
 
@@ -99,6 +101,7 @@ Docs: `docs/photos-by-hebrew-date.md` (how the Hebrew-date search, the preload a
 - Pop-ups use `ReturnWhenIdle` so the camera is not left covered. Home screen edit mode saves and leaves on inactivity.
 - A new built-in card needs a key, title, icon and sizes in `HomeLayout`, and a branch in `TileContent` (`ui/HomeGrid.kt`). If it loads data in `Dashboard`, also load it when its key is in `gridKeys`. Widget keys are `w<widgetId>`.
 - Preserve the tile tree across edit mode (`key(tile.key)`, always-present scroll container) to avoid restarting camera players. Verify playback on the actual device rather than inferring continuity from Compose structure.
+- Lighting: CamDeck only ever touches switch rules whose name starts with `camdeck:`. Never write to a switch during `LightPlanner.locked` (from an hour before candle lighting until after Shabbos / Yom Tov). Lighting logic that can be pure (`RuleCompiler`, `LegacyPlan`, `LegacyRules`, `RuleSync.presetPlan`) stays pure and unit-tested with a fake `HolyCalendar`.
 - User-facing text is plain English, short, and says where to find things ("Settings → Zmanim").
 - Don't claim a UI change works because it compiled. Say "built, not seen on the tablet" until it has been.
 
@@ -107,3 +110,5 @@ Docs: `docs/photos-by-hebrew-date.md` (how the Hebrew-date search, the preload a
 The broader Light-mode and typography review is not closed. Follow the [Samsung tablet acceptance checklist](docs/tablet-ui-acceptance.md) for widget resize/reboot, camera continuity, clipping at maximum text size, clock rollover, and forecast, calendar, invitation and Photos interactions in both themes and orientations. A passing APK build does not close these checks.
 
 Specifically not yet seen on a tablet from the Dec 9 work: the spacing and size of the Fact/Vort buttons in the Hebrew block; the new vector icons; the Zmanim grid's text-fit estimates (including six Shabbos times in the small card); the weather tile's tier choice on the real tile height; the gear over the weather tile; the Colors screen and its contrast at low strength, on Light and Dark; the Hebrew-date photo search against a live Immich server; and an actual overnight preload (check Diagnostics for "Preloaded N of N full-size pictures" the next morning). Still open from earlier: the edit pencil overlaps the calendar tile's corner, and the hourly forecast row shows a cut-off item at its right edge.
+
+Lighting (rules mode) has never run against a real switch from the tablet: the HS220 hardware tests in the handoff (internet unplugged, power cut, weekly and sunset rules firing) and one real rule end to end are still open, as is checking the Yom Tov preview in a leap year.

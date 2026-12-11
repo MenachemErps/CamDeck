@@ -15,6 +15,7 @@ import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -83,20 +84,39 @@ data class NetShare(
  * both, so while a slow or unreachable server was connecting (up to 20 s) the screen froze if it
  * opened Settings → Music or saved a share at the same moment, and Android could close the app as
  * "not responding". Closing a connection now happens in the background.
+ *
+ * Scanning:
+ *  - a subfolder the account can't open (or that vanished mid-scan) is skipped instead of failing the whole share;
+ *  - NAS housekeeping folders (Synology @eaDir and #recycle, QNAP @Recycle, Windows recycle bins) are not searched, so
+ *    deleted songs and thumbnails don't show up as music;
+ *  - a connection that went stale while idle is dropped and the share is scanned once more with a fresh login;
+ *  - up to [MAX_FILES] songs per share, [MAX_DEPTH] folders deep (before: 5,000 and 8, silently). When a share has more, [notice]
+ *    says so, so a folder that looks short on the tablet is explained.
+ *
+ * Songs are listed by their tags once they have been read ([NetTags]), like other music players, and keep their file name for the
+ * PC-style folder view.
  */
 object NetShares {
     private const val KEY_ALIAS = "camdeck_smb"
-    private const val MAX_FILES = 5000
-    private const val MAX_DEPTH = 8
+    private const val MAX_FILES = 20_000
+    private const val MAX_DEPTH = 12
     val AUDIO = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "mka")
+
+    /** NAS housekeeping folders: recycle bins and thumbnail stores, never music to list. Compared lowercase. */
+    private val SKIP_DIRS = setOf("@eadir", "#recycle", "@recycle", "#snapshot", "@tmp", "system volume information", "\$recycle.bin")
 
     private val _shares = MutableStateFlow<List<NetShare>>(emptyList())
     val shares: StateFlow<List<NetShare>> = _shares
     private val _status = MutableStateFlow("")
+    /** Shares that failed in the last scan (empty when all answered). A failed scan isn't saved. */
     val status: StateFlow<String> = _status
+    private val _notice = MutableStateFlow("")
+    /** Shares that answered but had more songs than are listed (the scan is still saved). */
+    val notice: StateFlow<String> = _notice
     @Volatile private var loaded = false
     private val listLock = Any()
     private val connLock = Any()
+    private val keyLock = Any()
 
     // ------------------------------------------------------------ saved list
 
@@ -120,14 +140,23 @@ object NetShares {
         Prefs.putCache("smb_shares", JSONArray().apply { list.forEach { put(it.toJson()) } }.toString())
     }
 
-    /** [password] null or empty keeps the saved one. */
+    /**
+     * [password] null or empty keeps the saved one. If the Keystore can't encrypt the password (a rare device fault),
+     * the share is still saved and [status] says the password must be entered again; before, that error crashed the app.
+     */
     fun save(s: NetShare, password: CharArray?) {
         load()
         val clean = s.copy(host = NetShare.cleanHost(s.host), share = NetShare.cleanPath(s.share), folder = NetShare.cleanPath(s.folder), user = s.user.trim(), domain = s.domain.trim())
         synchronized(listLock) {
             if (password != null && password.isNotEmpty()) {
-                Prefs.putCache("smbpw_${clean.id}", encrypt(password))
-                password.fill('\u0000')
+                try {
+                    Prefs.putCache("smbpw_${clean.id}", encrypt(password))
+                } catch (e: Exception) {
+                    EventLog.log("Music", "Couldn't store the password for ${clean.label}: ${e.javaClass.simpleName}")
+                    _status.value = "${clean.label}: the password couldn't be stored securely on this tablet. Enter it again."
+                } finally {
+                    password.fill('\u0000')
+                }
             }
             persist(_shares.value.filter { it.id != clean.id } + clean)
         }
@@ -148,18 +177,22 @@ object NetShares {
 
     // ------------------------------------------------------------ password encryption (Android Keystore)
 
+    /** Locked so two threads can't both find no key and each make one (the second would replace the first). */
     private fun key(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        g.init(
-            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build()
-        )
-        return g.generateKey()
+        synchronized(keyLock) {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+            if (existing != null) return existing
+            val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            g.init(
+                KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            return g.generateKey()
+        }
     }
 
     private fun encrypt(pw: CharArray): String {
@@ -301,7 +334,7 @@ object NetShares {
         }
     }
 
-    /** Browser folder for a share: "🌐 Name" plus the path below the share's starting folder. */
+    /** Browser folder for a share: "\uD83C\uDF10 Name" plus the path below the share's starting folder. */
     private fun browserFolder(s: NetShare, dir: String): String {
         val root = "\uD83C\uDF10 " + s.label.replace('/', ' ')
         val rel = (if (s.folder.isNotEmpty() && dir.startsWith(s.folder, ignoreCase = true)) dir.substring(s.folder.length) else dir)
@@ -309,58 +342,138 @@ object NetShares {
         return if (rel.isEmpty()) root else "$root/$rel"
     }
 
-    private fun trackFor(s: NetShare, path: String, dir: String, name: String): MusicPlayer.Track {
+    private fun remoteOf(s: NetShare, path: String): String {
         val b = Uri.Builder().scheme("smb").authority(s.id)
         path.split('\\').filter { it.isNotEmpty() }.forEach { b.appendPath(it) }
-        val album = dir.substringAfterLast('\\').ifBlank { s.label }
+        return b.build().toString()
+    }
+
+    /**
+     * One network song. With its tags ([NetTags]) it is listed the way other music players do it: title, artist, album artist, album,
+     * track number and length from the file, and the songs of one album together (by album artist and album; without an album artist,
+     * by album within its folder). Without tags (not read yet, or the file has none) it is as before: the file name, the share's
+     * name as the artist, and the folder as the album (and the same album id as before, so its cover and pin stay).
+     */
+    private fun trackFor(s: NetShare, path: String, dir: String, name: String, remote: String, tags: NetTags.Tags?): MusicPlayer.Track {
+        val folderAlbum = dir.substringAfterLast('\\').ifBlank { s.label }
+        val t = tags?.takeIf { it.hasAny }
+        val tagAlbum = t?.album?.trim().orEmpty()
+        val albumArtist = t?.albumArtist?.trim().orEmpty()
+        val albumKey = when {
+            tagAlbum.isEmpty() -> s.id + "|" + dir
+            albumArtist.isNotEmpty() -> s.id + "|aa|" + albumArtist.lowercase() + "|" + tagAlbum.lowercase()
+            else -> s.id + "|" + dir + "|al|" + tagAlbum.lowercase()
+        }
         return MusicPlayer.Track(
             id = -(abs((s.id + "|" + path).hashCode().toLong()) + 1),
-            title = name.substringBeforeLast('.'),
-            artist = s.label,
-            album = album,
-            albumId = -(abs((s.id + "|" + dir).hashCode().toLong()) + 1),
-            durationMs = 0L,
-            remote = b.build().toString(),
+            title = t?.title?.trim()?.ifBlank { null } ?: name.substringBeforeLast('.'),
+            artist = t?.artist?.trim()?.ifBlank { null } ?: albumArtist.ifBlank { s.label },
+            album = tagAlbum.ifBlank { folderAlbum },
+            albumId = -(abs(albumKey.hashCode().toLong()) + 1),
+            durationMs = t?.durationMs ?: 0L,
+            remote = remote,
             folder = browserFolder(s, dir),
+            trackNo = t?.trackNo ?: 0,
+            albumArtist = albumArtist,
+            file = name,
         )
     }
 
-    private fun walk(disk: DiskShare, s: NetShare, dir: String, depth: Int, out: MutableList<MusicPlayer.Track>) {
+    private fun walk(
+        disk: DiskShare, s: NetShare, dir: String, depth: Int, out: MutableList<MusicPlayer.Track>, unread: MutableList<NetTags.Pending>,
+    ) {
         if (depth > MAX_DEPTH || out.size >= MAX_FILES) return
         val dirFlag = FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value
         val hiddenFlag = FileAttributes.FILE_ATTRIBUTE_HIDDEN.value
-        for (f in disk.list(dir)) {
+        val entries = try {
+            disk.list(dir)
+        } catch (e: Exception) {
+            // The starting folder must open, or the share really failed. Below it, one locked or vanished folder is skipped.
+            if (depth > 0 && SmbDataSource.isFileProblem(e)) {
+                EventLog.log("Music", "Network share ${s.label}: skipped a folder it can't open")
+                return
+            }
+            throw e
+        }
+        for (f in entries) {
             val name = f.fileName
             if (name == "." || name == ".." || name.startsWith(".") || name.startsWith("$")) continue
             if (f.fileAttributes and hiddenFlag != 0L) continue
             val path = if (dir.isEmpty()) name else "$dir\\$name"
             if (f.fileAttributes and dirFlag != 0L) {
-                walk(disk, s, path, depth + 1, out)
+                if (name.lowercase() in SKIP_DIRS) continue
+                walk(disk, s, path, depth + 1, out, unread)
             } else if (name.substringAfterLast('.', "").lowercase() in AUDIO) {
-                out += trackFor(s, path, dir, name)
+                val remote = remoteOf(s, path)
+                val size = f.endOfFile
+                val modified = try { f.lastWriteTime.toEpochMillis() } catch (_: Exception) { 0L }
+                val tags = NetTags.lookup(remote, size, modified)
+                if (tags == null) unread += NetTags.Pending(remote, s.id, path, size, modified)
+                out += trackFor(s, path, dir, name, remote, tags)
             }
             if (out.size >= MAX_FILES) return
         }
     }
 
-    /** Audio files on every saved share. Errors are reported in [status] and don't stop the other shares. */
+    /** Failures a fresh connection can't fix (wrong details, removed share), so a rescan isn't worth it. */
+    private fun isPermanent(e: Exception): Boolean {
+        val m = friendly(e)
+        return m.startsWith("Wrong username") || m.startsWith("No password") || m.startsWith("That network share was removed") ||
+            m.startsWith("The server has no share") || m.startsWith("This account isn't allowed") || m.startsWith("A username is needed") ||
+            m.startsWith("Server and share name")
+    }
+
+    /**
+     * Audio files on every saved share, with the tags read so far. Songs whose tags aren't known yet are read in the background
+     * afterwards ([NetTags.queue]). Errors are reported in [status] and don't stop the other shares.
+     *
+     * A share whose scan fails is tried once more on a fresh connection: a connection that still looks open can have been
+     * logged off by the server while the tablet was idle, and before, that made the whole share vanish from the library until
+     * the next rescan.
+     */
     suspend fun scanAll(): List<MusicPlayer.Track> = withContext(Dispatchers.IO) {
         load()
+        NetTags.load(MusicCache.context)
         val all = ArrayList<MusicPlayer.Track>()
         val problems = ArrayList<String>()
+        val notes = ArrayList<String>()
+        val unread = ArrayList<NetTags.Pending>()
         for (s in _shares.value) {
-            val found = ArrayList<MusicPlayer.Track>()
-            try {
-                walk(disk(s.id), s, s.folder, 0, found)
-                EventLog.log("Music", "Network share ${s.label}: ${found.size} tracks")
-            } catch (e: Exception) {
-                invalidate(s.id)
-                problems += "${s.label}: ${e.message ?: friendly(e)}"
-                EventLog.log("Music", "Network share ${s.label} failed: ${e.javaClass.simpleName}")
+            ensureActive()
+            var found = ArrayList<MusicPlayer.Track>()
+            var pending = ArrayList<NetTags.Pending>()
+            var failure: Exception? = null
+            for (attempt in 0..1) {
+                found = ArrayList()
+                pending = ArrayList()
+                failure = null
+                try {
+                    walk(disk(s.id), s, s.folder, 0, found, pending)
+                    break
+                } catch (e: Exception) {
+                    failure = e
+                    invalidate(s.id)
+                    if (isPermanent(e)) break
+                    ensureActive()
+                }
             }
+            val err = failure
+            if (err == null) {
+                EventLog.log("Music", "Network share ${s.label}: ${found.size} tracks")
+                if (found.size >= MAX_FILES) {
+                    notes += "${s.label}: only the first ${"%,d".format(MAX_FILES)} songs are listed. Choose a smaller starting folder in Settings \u2192 Music to see the rest."
+                }
+            } else {
+                problems += "${s.label}: ${err.message ?: friendly(err)}"
+                EventLog.log("Music", "Network share ${s.label} failed: ${err.javaClass.simpleName}")
+            }
+            // Whatever was found before a failure is still listed, as before.
             all += found
+            unread += pending
         }
         _status.value = problems.joinToString("\n")
+        _notice.value = notes.joinToString("\n")
+        NetTags.queue(MusicCache.context, unread)
         all
     }
 }

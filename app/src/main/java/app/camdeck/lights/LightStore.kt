@@ -18,8 +18,12 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** One Kasa switch CamDeck manages. [id] is its MAC address, which doesn't change when its IP does. */
-data class LightDevice(val id: String, val ip: String, val name: String, val model: String)
+/**
+ * One Kasa switch CamDeck manages. [id] is its MAC address, which doesn't change when its IP does. [legacy]: it answers on the local
+ * port 9999 (added from the rules screen, or found to answer there), so rules mode uses it; otherwise it belongs to the older
+ * Kasa-account plan.
+ */
+data class LightDevice(val id: String, val ip: String, val name: String, val model: String, val legacy: Boolean = false)
 
 /** Which plan a holy day uses. A day that is both Shabbos and Yom Tov uses the Yom Tov plan. */
 enum class Occasion(val label: String) {
@@ -75,24 +79,38 @@ enum class PasswordState { NONE, OK, UNREADABLE }
  * The Kasa password is encrypted with a key that only this app on this tablet can use (Android
  * Keystore). The "owned" lists remember which schedule rules on each switch CamDeck wrote, so it
  * never touches the ones made in the Kasa app.
+ *
+ * The light rules ([rules], Smart-Action style) are used when [rulesMode] is on (the default): they run on the legacy (port 9999)
+ * switches ([LightDevice.legacy]) through [RuleSync]. The older step plan ([LightConfig.steps]) is used only when it is off.
  */
 object LightStore {
     private const val FILE = "camdeck_lights"
     private const val LOG_LINES = 300
-    private var sp: SharedPreferences? = null
+    // Read from the sync thread and the screen; set once in init().
+    @Volatile private var sp: SharedPreferences? = null
     private val _config = MutableStateFlow(LightConfig())
     val config: StateFlow<LightConfig> = _config
     private val _log = MutableStateFlow<List<String>>(emptyList())
     val log: StateFlow<List<String>> = _log
+    private val _rules = MutableStateFlow<List<SmartRule>>(emptyList())
+    val rules: StateFlow<List<SmartRule>> = _rules
+    private val _rulesMode = MutableStateFlow(true)
+    val rulesMode: StateFlow<Boolean> = _rulesMode
 
     @Synchronized
     fun init(context: Context) {
         if (sp != null) return
         val p = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
         sp = p
+        val raw = p.getString("config", null)
+        var damaged = false
         _config.value = try {
-            parse(JSONObject(p.getString("config", null) ?: "{}"))
+            parse(JSONObject(raw ?: "{}"))
         } catch (_: Exception) {
+            // Keep the unreadable copy: the next change here would otherwise overwrite the only
+            // record of the switches and the plan.
+            damaged = true
+            if (raw != null) p.edit().putString("config_damaged", raw).apply()
             LightConfig()
         }
         _log.value = try {
@@ -101,6 +119,23 @@ object LightStore {
         } catch (_: Exception) {
             emptyList()
         }
+        if (damaged) {
+            appendLog(
+                "The saved lighting settings couldn't be read, so they start empty (a copy was kept). " +
+                    "Rules CamDeck already wrote stay on the switches; add the switches again to manage them."
+            )
+        }
+        _rulesMode.value = p.getBoolean("rules_mode", true)
+        val rawRules = p.getString("smart_rules", null)
+        val loaded = SmartRuleJson.decode(rawRules)
+        _rules.value = loaded.rules
+        if (loaded.skipped != 0 && rawRules != null) {
+            p.edit().putString("smart_rules_damaged", rawRules).apply()
+            appendLog(
+                if (loaded.skipped < 0) "The saved light rules couldn't be read, so they start empty (a copy was kept)."
+                else "${loaded.skipped} saved light rule(s) couldn't be read and were left out (a copy was kept)."
+            )
+        }
     }
 
     @Synchronized
@@ -108,6 +143,20 @@ object LightStore {
         val n = f(_config.value)
         _config.value = n
         sp?.edit()?.putString("config", toJson(n).toString())?.apply()
+    }
+
+    // ------------------------------------------------------------------ light rules
+
+    @Synchronized
+    fun updateRules(f: (List<SmartRule>) -> List<SmartRule>) {
+        val n = f(_rules.value)
+        _rules.value = n
+        sp?.edit()?.putString("smart_rules", SmartRuleJson.encode(n).toString())?.apply()
+    }
+
+    fun setRulesMode(v: Boolean) {
+        _rulesMode.value = v
+        sp?.edit()?.putBoolean("rules_mode", v)?.apply()
     }
 
     // ------------------------------------------------------------------ password
@@ -119,8 +168,23 @@ object LightStore {
 
     fun password(): String = sp?.getString("pw", null)?.let { SecretBox.open(it) } ?: ""
     fun hasPassword(): Boolean = passwordState() == PasswordState.OK
-    fun setPassword(p: String) {
-        sp?.edit()?.putString("pw", SecretBox.seal(p))?.apply()
+
+    /** False when the password couldn't be encrypted or written (the tablet's key store failed); nothing changes then. */
+    fun setPassword(p: String): Boolean = try {
+        val sealed = SecretBox.seal(p)
+        sp?.edit()?.putString("pw", sealed)?.commit() == true
+    } catch (_: Exception) {
+        false
+    }
+
+    // ------------------------------------------------------------------ where to search
+
+    /** The network the switch search looks at ("192.168.20"), or "" for the network this tablet is on. */
+    fun scanSubnet(): String = sp?.getString("scan_subnet", null)?.let { LightSubnet.parse(it) } ?: ""
+
+    /** [prefix] from [LightSubnet.parse], or "" to go back to the tablet's own network. */
+    fun setScanSubnet(prefix: String) {
+        sp?.edit()?.putString("scan_subnet", prefix)?.apply()
     }
 
     // ------------------------------------------------------------------ rules on the switches
@@ -183,7 +247,7 @@ object LightStore {
     private fun toJson(c: LightConfig): JSONObject {
         val devices = JSONArray()
         c.devices.forEach { d ->
-            devices.put(JSONObject().put("id", d.id).put("ip", d.ip).put("name", d.name).put("model", d.model))
+            devices.put(JSONObject().put("id", d.id).put("ip", d.ip).put("name", d.name).put("model", d.model).put("legacy", d.legacy))
         }
         val steps = JSONArray()
         c.steps.forEach { s ->
@@ -202,7 +266,9 @@ object LightStore {
         o.optJSONArray("devices")?.let { a ->
             for (i in 0 until a.length()) {
                 val d = a.optJSONObject(i) ?: continue
-                devices += LightDevice(d.optString("id"), d.optString("ip"), d.optString("name"), d.optString("model"))
+                devices += LightDevice(
+                    d.optString("id"), d.optString("ip"), d.optString("name"), d.optString("model"), d.optBoolean("legacy", false),
+                )
             }
         }
         val steps = ArrayList<LightStep>()

@@ -74,6 +74,10 @@ import javax.crypto.spec.GCMParameterSpec
  * [NIGHT_END] o'clock, once per list, while nobody is looking and the cameras are settled, so opening
  * the photos in the morning does not wait for the network. Anything not in the current list is
  * deleted from the tablet as soon as the list changes, so the folder holds one day's pictures at most.
+ *
+ * Stability: [refresh] never throws (it runs in the photo card's loop, where an error would close the app); [saveKey]
+ * reports a Keystore failure instead of throwing out of the Save button; a picture too big for the memory left is
+ * skipped instead of closing the app.
  */
 object ImmichMemories {
     data class Photo(
@@ -145,6 +149,7 @@ object ImmichMemories {
     val keyTick: StateFlow<Int> = _keyTick
     private val lock = Mutex()
     private val preloadLock = Mutex()
+    private val keyLock = Any()
     private var restored = false
 
     private val mem = object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
@@ -166,12 +171,22 @@ object ImmichMemories {
 
     fun configured(): Boolean = ExtraPrefs.current.immichUrl.isNotBlank() && hasKey()
 
-    fun saveKey(key: String) {
+    /**
+     * Encrypts and saves the API key. Returns false when the tablet's key store couldn't encrypt it (a rare device fault):
+     * the key is then not saved, and the screen says so. Before, that error was thrown out of the Save button and closed the app.
+     */
+    fun saveKey(key: String): Boolean {
         val k = key.trim()
-        if (k.isEmpty()) return
-        Prefs.putCache(SECRET_KEY, encrypt(k))
-        _keyTick.value = _keyTick.value + 1
-        EventLog.log("Photos", "Immich API key saved")
+        if (k.isEmpty()) return true
+        return try {
+            Prefs.putCache(SECRET_KEY, encrypt(k))
+            _keyTick.value = _keyTick.value + 1
+            EventLog.log("Photos", "Immich API key saved")
+            true
+        } catch (e: Exception) {
+            EventLog.log("Photos", "Couldn't store the Immich API key: ${e.javaClass.simpleName}")
+            false
+        }
     }
 
     fun forget() {
@@ -185,18 +200,21 @@ object ImmichMemories {
         EventLog.log("Photos", "Immich API key removed")
     }
 
+    /** Locked so two threads can't both find no key and each make one (the second would replace the first, and the saved API key could no longer be read). */
     private fun secretKey(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        g.init(
-            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build()
-        )
-        return g.generateKey()
+        synchronized(keyLock) {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+            val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            g.init(
+                KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            return g.generateKey()
+        }
     }
 
     private fun encrypt(s: String): String {
@@ -440,10 +458,26 @@ object ImmichMemories {
      * Downloads the list when it is due, then (only between [NIGHT_START] and [NIGHT_END] o'clock, or when [force] is
      * set) saves the full-size pictures on the tablet. Without a due list and outside the night window this does no
      * network work at all.
+     *
+     * Never throws (except to cancel): it runs in the photo card's loop, where an unexpected error (working out the Hebrew
+     * date, the settings store) would have closed the app.
      */
     suspend fun refresh(context: Context, force: Boolean = false) {
-        refreshList(context, force)
-        preloadPreviews(context, anyTime = force)
+        try {
+            refreshList(context, force)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Photos", "Photo refresh error: ${e.javaClass.simpleName}: ${e.message}")
+            _state.value = _state.value.copy(loading = false)
+        }
+        try {
+            preloadPreviews(context, anyTime = force)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Photos", "Photo preload error: ${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     private fun inNightWindow(): Boolean = LocalTime.now().hour in NIGHT_START..NIGHT_END
@@ -452,6 +486,9 @@ object ImmichMemories {
      * Downloads the list when it is due, otherwise only the saved list is shown (no network at all).
      * Memories mode: a new day, 6 hours old, a different server or range, or [force]. Hebrew-date
      * mode: a different Hebrew date (it changes once a day), different settings, 24 hours old, or [force].
+     *
+     * Once the new list is shown it stays: a failure afterwards (saving it, cleaning the folder, a thumbnail) is only logged.
+     * Before, such a failure put the old list back on screen with an error.
      */
     private suspend fun refreshList(context: Context, force: Boolean) {
         lock.withLock {
@@ -479,15 +516,29 @@ object ImmichMemories {
             // A scheduled refresh waits for the cameras to settle; Refresh in Settings goes now.
             if (!force) NetBudget.awaitQuiet()
             _state.value = cur.copy(loading = true)
-            try {
-                val list = withContext(Dispatchers.IO) {
+            val list = try {
+                withContext(Dispatchers.IO) {
                     if (target != null) downloadHebrew(base, key, target, today, x.immichHebYears, x.immichHebPerYear, s)
                     else download(base, key, today, week)
                 }
-                val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew)
-                _state.value = next
+            } catch (e: CancellationException) {
+                _state.value = _state.value.copy(loading = false)
+                throw e
+            } catch (e: Exception) {
+                EventLog.log("Photos", "Immich photos failed: ${e.javaClass.simpleName}")
+                val why = if (hebrew && e is HttpException && e.code == 403) NEEDS_READ else friendly(e)
+                _state.value = cur.copy(loading = false, status = why + if (cur.photos.isNotEmpty()) " Showing the last saved photos." else "")
+                return
+            }
+            val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew)
+            _state.value = next
+            try {
                 persist(next, sig)
-                EventLog.log("Photos", "Immich photos: ${list.size} for " + if (hebrew) "the Hebrew date" else if (week) "the last 7 days" else "today")
+            } catch (e: Exception) {
+                EventLog.log("Photos", "Couldn't save the photo list: ${e.javaClass.simpleName}")
+            }
+            EventLog.log("Photos", "Immich photos: ${list.size} for " + if (hebrew) "the Hebrew date" else if (week) "the last 7 days" else "today")
+            try {
                 withContext(Dispatchers.IO) {
                     // The previous list's pictures go now, so the folder never holds more than the current list.
                     prune(context, list)
@@ -499,12 +550,9 @@ object ImmichMemories {
                     }
                 }
             } catch (e: CancellationException) {
-                _state.value = _state.value.copy(loading = false)
                 throw e
             } catch (e: Exception) {
-                EventLog.log("Photos", "Immich photos failed: ${e.javaClass.simpleName}")
-                val why = if (hebrew && e is HttpException && e.code == 403) NEEDS_READ else friendly(e)
-                _state.value = cur.copy(loading = false, status = why + if (cur.photos.isNotEmpty()) " Showing the last saved photos." else "")
+                EventLog.log("Photos", "Saving photo thumbnails failed: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -733,8 +781,14 @@ object ImmichMemories {
         val bytes = getBytes("$base/api/assets/$id/thumbnail?size=" + if (big) "preview" else "thumbnail", key, 25 * 1024 * 1024)
         // A name of its own, so the overnight preload and a picture opened at the same moment never write the same temporary file.
         val tmp = File(f.parentFile, f.name + "." + System.nanoTime() + ".tmp")
-        tmp.writeBytes(bytes)
-        if (!tmp.renameTo(f)) tmp.delete()
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(f)) tmp.delete()
+        } catch (e: Exception) {
+            // Storage full or the folder was cleared: no half-written file is left behind.
+            tmp.delete()
+            throw e
+        }
         return f
     }
 
@@ -804,16 +858,27 @@ object ImmichMemories {
         }
     }
 
+    /**
+     * The picture in [f], scaled down to about [maxPx], or null. A picture the tablet hasn't the memory for is skipped (the
+     * memory cache is emptied so the next one fits) instead of closing the app: OutOfMemoryError isn't an Exception, so the
+     * callers' error handling didn't catch it.
+     */
     private fun decode(f: File, maxPx: Int): Bitmap? {
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(f.path, o)
-        if (o.outWidth <= 0 || o.outHeight <= 0) {
-            f.delete()   // a broken download; fetched again next time
-            return null
+        return try {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.path, o)
+            if (o.outWidth <= 0 || o.outHeight <= 0) {
+                f.delete()   // a broken download; fetched again next time
+                return null
+            }
+            var sample = 1
+            while (o.outWidth / (sample * 2) >= maxPx && o.outHeight / (sample * 2) >= maxPx) sample *= 2
+            BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (e: OutOfMemoryError) {
+            mem.evictAll()
+            EventLog.log("Photos", "Not enough memory to show a picture; skipped")
+            null
         }
-        var sample = 1
-        while (o.outWidth / (sample * 2) >= maxPx && o.outHeight / (sample * 2) >= maxPx) sample *= 2
-        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     fun clearPictures(context: Context) {

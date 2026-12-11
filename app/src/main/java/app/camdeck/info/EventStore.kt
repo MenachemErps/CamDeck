@@ -13,6 +13,7 @@ import app.camdeck.data.CustomEvent
 import app.camdeck.data.Prefs
 import app.camdeck.data.Repeat
 import app.camdeck.util.EventLog
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,7 +32,11 @@ import java.util.TimeZone
 object EventStore {
     const val RED = 0xFFE53935.toInt()
     private const val ACCOUNT = "CamDeck"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Safety net: an unexpected error in a background calendar copy/delete/sync job is logged instead of closing the app.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
+        _status.value = "Calendar sync failed. It will try again."
+        EventLog.log("Events", "Background calendar task failed: ${e.javaClass.simpleName}")
+    })
     private val mutex = Mutex()
     private val _status = MutableStateFlow("")
     val status: StateFlow<String> = _status
@@ -48,7 +53,12 @@ object EventStore {
         var d = from
         var guard = 0
         while (!d.isAfter(to) && guard < 800) {
-            s.customEvents.forEach { if (it.occursOn(d)) out += d to it }
+            s.customEvents.forEach { ev ->
+                // One damaged saved event (from an old backup, say) is skipped; it must not stop the calendar
+                // list, the month view and the clock reminders from loading.
+                val hit = try { ev.occursOn(d) } catch (_: Exception) { false }
+                if (hit) out += d to ev
+            }
             d = d.plusDays(1)
             guard++
         }

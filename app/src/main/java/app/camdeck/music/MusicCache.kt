@@ -30,6 +30,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.EnumSet
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Network music saved on the tablet, so a track is pulled from the share once instead of every
@@ -42,11 +43,20 @@ import java.util.EnumSet
  *    runs at the shared background pace ([NetBudget.bulk]), slowing to a trickle whenever a
  *    camera starts or freezes. Before, it pulled the whole file at full Wi-Fi speed, which could
  *    make the live video stutter for several seconds at every track change.
- *  - Album art for network tracks: the picture inside the file (read from the cached copy, or
- *    from the player while it plays) or a cover.jpg / folder.jpg in the same folder on the share,
- *    each looked up once and saved.
+ *  - Album art for network tracks, the way music players find it: a picture in the album's folder
+ *    (cover / folder / front / album art by name first, otherwise the largest picture there), else
+ *    the picture inside the song itself, read from the share without downloading the whole song
+ *    ([NetTags.embeddedPicture]). Before, only a picture named cover / folder / front / album was
+ *    looked for, so albums whose cover is inside the files (most of them) showed no cover until a
+ *    song had been played. Looked up once per folder and saved.
  *  - Oldest-played copies are removed above the size set in Settings → Music (1 GB by default,
  *    never more than a quarter of the free space). 0 turns the cache off.
+ *
+ * Stability:
+ *  - A half-downloaded track (".part") left behind when the app was closed or crashed mid-download is deleted at the next start.
+ *    Before, these were skipped by the size trim and by Clear, so they used storage for good.
+ *  - Each cover save writes its own temporary file. Before, the player and a finished download could save the same song's cover
+ *    at the same moment into one temporary file and leave a broken picture.
  *
  * Everything here is read-only towards the share; files are only written in the app's own
  * cache folder.
@@ -60,10 +70,37 @@ object MusicCache {
     /** At most two folder-art lookups at once; after a network failure, none for 5 minutes. */
     private val artGate = Semaphore(2)
     @Volatile private var artFailAt = 0L
+    private val tmpIds = AtomicInteger()
 
     fun init(context: Context) {
-        if (appContext == null) appContext = context.applicationContext
+        if (appContext != null) return
+        val app = context.applicationContext
+        appContext = app
+        // Once, after the update that reads network tags: forget the saved list of network songs (it was made without tags), so
+        // the shares are listed again and their tags read.
+        try {
+            val marker = File(app.filesDir, "music_net_tags.v1")
+            if (!marker.exists()) {
+                File(app.filesDir, "music_network_index.json").delete()
+                marker.writeText("")
+            }
+        } catch (_: Exception) {
+        }
+        // Leftovers of downloads and cover saves cut off by a crash or a restart, cleaned before any writer can start: writers
+        // need the folder this run creates, and the first play is seconds away, while this takes milliseconds. A part file of a
+        // writer that did start anyway is simply lost (that copy is not saved); playback is not affected.
+        val now = System.currentTimeMillis()
+        scope.launch {
+            try {
+                root()?.listFiles()?.filter { it.name.endsWith(".part") && it.lastModified() < now }?.forEach { it.delete() }
+                artDir()?.listFiles()?.filter { it.name.endsWith(".tmp") && it.lastModified() < now }?.forEach { it.delete() }
+            } catch (_: Exception) {
+            }
+        }
     }
+
+    /** The app, for the other music helpers ([NetTags]); null before [init]. */
+    val context: Context? get() = appContext
 
     private fun root(): File? = appContext?.let { File(it.cacheDir, "music").apply { mkdirs() } }
     private fun artDir(): File? = appContext?.let { File(it.cacheDir, "music_art").apply { mkdirs() } }
@@ -251,6 +288,7 @@ object MusicCache {
     /** Saves a picture (any format Android can read), scaled down to 640 px, as JPEG. */
     fun saveArt(name: String, bytes: ByteArray): Boolean {
         val f = artFile(name) ?: return false
+        var tmp: File? = null
         return try {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
@@ -258,11 +296,19 @@ object MusicCache {
             var s = 1
             while (o.outWidth / (s * 2) >= 640 && o.outHeight / (s * 2) >= 640) s *= 2
             val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s }) ?: return false
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            FileOutputStream(tmp).use { b.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-            tmp.renameTo(f)
+            val t = File(f.parentFile, f.name + "." + tmpIds.incrementAndGet() + ".tmp")
+            tmp = t
+            val ok = FileOutputStream(t).use { b.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            if (ok && t.length() > 0 && t.renameTo(f)) {
+                tmp = null
+                true
+            } else {
+                false
+            }
         } catch (_: Exception) {
             false
+        } finally {
+            try { tmp?.delete() } catch (_: Exception) {}
         }
     }
 
@@ -288,10 +334,12 @@ object MusicCache {
     }
 
     private val COVER = Regex("^(cover|folder|front|album|albumart)[^.]*\\.(jpe?g|png|webp)$", RegexOption.IGNORE_CASE)
+    private val PICTURE = Regex("^[^.].*\\.(jpe?g|png|webp)$", RegexOption.IGNORE_CASE)
     private val ORDER = listOf("cover", "folder", "front", "albumart", "album")
 
     /**
-     * Looks once for a cover picture next to the track on the share (cover.jpg, folder.jpg …).
+     * Looks once for the album's cover: a picture next to the track on the share (cover.jpg,
+     * folder.jpg \u2026, or the largest picture there), else the picture inside the track itself.
      * Found or not, the answer is remembered (a missing one is checked again after 3 days), so
      * scrolling a long list never sends more than one request per folder.
      * Returns true when new art was saved.
@@ -300,7 +348,8 @@ object MusicCache {
         val uri = t.uri
         val fk = "f" + folderKeyOf(uri)
         if (artFile(fk)?.exists() == true) return@withContext false
-        val none = artDir()?.let { File(it, "$fk.none") } ?: return@withContext false
+        // ".none2": "no cover" answers from before pictures inside songs were read (".none") are asked again.
+        val none = artDir()?.let { File(it, "$fk.none2") } ?: return@withContext false
         if (none.exists() && System.currentTimeMillis() - none.lastModified() < 3 * 86_400_000L) return@withContext false
         if (System.currentTimeMillis() - artFailAt < 5 * 60_000L) return@withContext false
         synchronized(folderLookups) { if (!folderLookups.add(fk)) return@withContext false }
@@ -316,17 +365,26 @@ object MusicCache {
         }
     }
 
+    private fun noCover(none: File) {
+        none.writeText("")
+        none.setLastModified(System.currentTimeMillis())
+    }
+
     private fun folderArtFromShare(uri: Uri, fk: String, none: File): Boolean {
         val id = uri.authority ?: return false
         val dir = uri.pathSegments.dropLast(1).joinToString("\\")
         val disk = NetShares.disk(id)
-        val pick = disk.list(dir)
-            .filter { COVER.matches(it.fileName) && it.endOfFile in 1..(8L * 1024 * 1024) }
+        val pictures = disk.list(dir).filter { PICTURE.matches(it.fileName) && it.endOfFile in 1..(8L * 1024 * 1024) }
+        // A cover by its usual name first; otherwise any picture in the folder (the largest: usually the front cover).
+        val pick = pictures.filter { COVER.matches(it.fileName) }
             .minByOrNull { f -> ORDER.indexOfFirst { f.fileName.lowercase().startsWith(it) }.let { if (it < 0) 99 else it } }
+            ?: pictures.maxByOrNull { it.endOfFile }
         if (pick == null) {
-            none.writeText("")
-            none.setLastModified(System.currentTimeMillis())
-            return false
+            // No picture in the folder: the picture inside the song (most music keeps its cover there).
+            val track = uri.pathSegments.joinToString("\\")
+            val ok = NetTags.embeddedPicture(disk, track)?.let { saveArt(fk, it) } == true
+            if (!ok) noCover(none)
+            return ok
         }
         val path = if (dir.isEmpty()) pick.fileName else dir + "\\" + pick.fileName
         val f = disk.openFile(
@@ -351,10 +409,7 @@ object MusicCache {
             try { f.close() } catch (_: Exception) {}
         }
         val ok = bytes != null && saveArt(fk, bytes)
-        if (!ok) {
-            none.writeText("")
-            none.setLastModified(System.currentTimeMillis())
-        }
+        if (!ok) noCover(none)
         return ok
     }
 }

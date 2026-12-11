@@ -113,6 +113,10 @@ private fun ClockEventBlock(s: AppSettings, clock: GridClockContent, modifier: M
  * other on the wide clock ([stackIcons]), side by side on the narrow one. The block's height comes from its content (the
  * two stacked 28 dp icons, 2 dp apart, plus 5 dp above and below), so it never needs to measure itself: the row it sits in
  * is sized by its children's minimum heights, which does not work with BoxWithConstraints.
+ *
+ * The holiday / parsha entries are chips ([ClockExtraChips]) where the block has room. When it shares the row with the
+ * event block ([tight]) it is only about 60-85 dp wide for text: a chip's padding would cost about one whole item, so
+ * there the entries stay one line of text that ends in "…".
  */
 @Composable
 private fun ClockHebrewBlock(s: AppSettings, clock: GridClockContent, modifier: Modifier, tight: Boolean, stackIcons: Boolean) {
@@ -127,9 +131,15 @@ private fun ClockHebrewBlock(s: AppSettings, clock: GridClockContent, modifier: 
             Column(Modifier.weight(1f), horizontalAlignment = side, verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
                 Text(clock.hebrew, fontSize = ((if (tight) 16f else 18f) * ClockText.HEBREW.scale(sizes)).sp, fontWeight = FontWeight.SemiBold,
                     style = Bidi.style(clock.hebrew), textAlign = align, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (s.clockShowParsha && clock.extras.isNotEmpty()) Text(Bidi.join(clock.extras, "  \u00B7  ", rtl = hebrewLetters),
-                    fontSize = ((if (tight) 12f else 13f) * ClockText.PARSHA.scale(sizes)).sp, textAlign = align,
-                    maxLines = if (tight) 1 else 2, overflow = TextOverflow.Ellipsis)
+                if (s.clockShowParsha && clock.extraItems.isNotEmpty()) {
+                    val lineSize = ((if (tight) 12f else 13f) * ClockText.PARSHA.scale(sizes)).sp
+                    if (tight) {
+                        Text(Bidi.join(clock.extras, "  \u00B7  ", rtl = hebrewLetters), fontSize = lineSize, textAlign = align,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        ClockExtraChips(clock.extraItems, tint.ink, lineSize, rtl = hebrewLetters, maxLines = 2, showDots = true)
+                    }
+                }
             }
             GridClockTorahAction(clock, stacked = stackIcons)
         }
