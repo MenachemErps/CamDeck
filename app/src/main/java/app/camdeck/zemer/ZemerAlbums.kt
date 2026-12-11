@@ -99,6 +99,20 @@ class AlbumMemory(private val max: Int = 6000) {
         }
         while (map.size > max) map.remove(map.keys.first())
     }
+
+    /**
+     * Reads a saved copy in UNDER what is already here: the saved songs count as seen longer ago, and a song already here keeps its
+     * album and stays newest. Used when songs were learned before the saved copy could be read, so neither side is lost.
+     */
+    @Synchronized fun loadUnder(o: JSONObject) {
+        val here = LinkedHashMap(map)
+        fromJson(o)
+        for ((k, v) in here) {
+            map.remove(k)
+            map[k] = v
+        }
+        while (map.size > max) map.remove(map.keys.first())
+    }
 }
 
 /**
@@ -107,6 +121,10 @@ class AlbumMemory(private val max: Int = 6000) {
  * [learnAll] is called on the main thread (from the player's queue listener). Writing the whole list to storage there made the screen
  * stutter whenever something new was learned, so the write now happens a couple of seconds later on a background thread, and only
  * once for a burst of changes.
+ *
+ * Songs can be learned before the saved copy could be read (storage not ready at startup). The saved copy is then read in under them,
+ * and nothing is saved before it was read. Before, the first save wrote the few songs just learned over the whole saved copy (up to
+ * 6000 albums), or reading the saved copy later threw away what had just been learned.
  */
 object ZemerAlbums {
     private const val KEY = "zemer_albums"
@@ -126,7 +144,7 @@ object ZemerAlbums {
             if (loaded) return
             loaded = true
             try {
-                Prefs.getCache(KEY)?.let { memory.fromJson(JSONObject(it)) }
+                Prefs.getCache(KEY)?.let { memory.loadUnder(JSONObject(it)) }
             } catch (_: Exception) {
             }
             _version.value = _version.value + 1
@@ -153,7 +171,9 @@ object ZemerAlbums {
             saveJob = scope.launch {
                 delay(SAVE_AFTER_MS)
                 try {
-                    if (Prefs.ready) Prefs.putCache(KEY, memory.toJson().toString())
+                    // Read the saved copy in first if that hasn't happened yet, so this never writes over it with a partial memory.
+                    load()
+                    if (loaded && Prefs.ready) Prefs.putCache(KEY, memory.toJson().toString())
                 } catch (_: Exception) {
                 }
             }
