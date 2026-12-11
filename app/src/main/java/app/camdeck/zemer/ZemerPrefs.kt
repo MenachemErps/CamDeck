@@ -92,6 +92,9 @@ data class ZemerConfig(
  *
  * A change always takes effect at once. If writing it to storage fails (storage full, a file error), that is logged and the change
  * still applies until the app restarts; before, the error came straight out of the button that made the change and closed the app.
+ *
+ * A change made before the saved settings could be read (storage not ready yet) is refused and logged. Before, it was applied to the
+ * defaults and saved, which wiped the saved PIN and approved list, and so the Zemer lock.
  */
 object ZemerPrefs {
     private const val KEY = "zemer_cfg"
@@ -114,8 +117,13 @@ object ZemerPrefs {
         return _config.value
     }
 
-    fun update(f: (ZemerConfig) -> ZemerConfig) {
+    /** Applies and saves [f]. False when the saved settings haven't been read yet: then nothing is changed. */
+    fun update(f: (ZemerConfig) -> ZemerConfig): Boolean {
         load()
+        if (!loaded) {
+            EventLog.log("Zemer", "A Zemer setting was changed before the saved settings were read; ignored so the PIN and list aren't replaced")
+            return false
+        }
         synchronized(this) {
             val next = f(_config.value)
             try {
@@ -125,27 +133,35 @@ object ZemerPrefs {
             }
             _config.value = next
         }
+        return true
     }
 
-    /** False when [pin] isn't 4 to 8 digits. */
+    /** False when [pin] isn't 4 to 8 digits, or when the settings couldn't be changed yet. */
     fun setPin(pin: String): Boolean {
         if (!PinHash.validPin(pin)) return false
         val salt = PinHash.newSalt()
         val hash = PinHash.hash(pin, salt)
-        update { it.copy(pinSalt = salt, pinHash = hash, pinLength = pin.length) }
-        return true
+        return update { it.copy(pinSalt = salt, pinHash = hash, pinLength = pin.length) }
     }
 
-    fun clearPin() = update { it.copy(pinSalt = "", pinHash = "", pinLength = 0) }
+    fun clearPin() {
+        update { it.copy(pinSalt = "", pinHash = "", pinLength = 0) }
+    }
 
     fun checkPin(pin: String): Boolean {
         val c = current()
         return c.hasPin && PinHash.verify(pin, c.pinSalt, c.pinHash)
     }
 
-    fun approve(a: ZemerArtist) = update { it.withApproved(a) }
+    fun approve(a: ZemerArtist) {
+        update { it.withApproved(a) }
+    }
 
-    fun unapprove(id: String) = update { it.withoutId(id) }
+    fun unapprove(id: String) {
+        update { it.withoutId(id) }
+    }
 
-    fun unapproveName(name: String) = update { it.withoutName(name) }
+    fun unapproveName(name: String) {
+        update { it.withoutName(name) }
+    }
 }
