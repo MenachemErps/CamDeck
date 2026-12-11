@@ -50,7 +50,10 @@ class TpLinkClient(val host: String, private val email: String, private val pass
         /** A write was sent but no answer came back: it may or may not have been applied. */
         const val ERR_AMBIGUOUS = -90004
 
-        /** Codes after which a fresh handshake usually fixes things (the request was not carried out). */
+        /**
+         * Codes after which a fresh handshake usually fixes things. The switch's own codes mean the request was not
+         * carried out. [ERR_HTTP] doesn't prove that once the request was sent, so [call] retries it only for reads.
+         */
         private val SESSION_CODES = setOf(9999, 1002, 1003, -1012, ERR_HTTP)
         private const val SESSION_MS = 20 * 60_000L
 
@@ -97,10 +100,10 @@ class TpLinkClient(val host: String, private val email: String, private val pass
 
     /**
      * Sends one request ("get_device_info", "add_schedule_rule", ...) and returns its "result".
-     * With [retry] = false (used for changes), a lost or unreadable answer is not retried: it is
+     * With [retry] = false (used for changes), a lost, unreadable, or HTTP-error answer is not retried: it is
      * reported as [ERR_AMBIGUOUS] so the caller can read the switch back and see whether it was
-     * applied, instead of maybe applying it twice. A request the switch refused because the session
-     * expired is still retried, since it was not carried out. Only ever throws [TpLinkException].
+     * applied, instead of maybe applying it twice. A request the switch refused with its own
+     * session-expired code is still retried, since it was not carried out. Only ever throws [TpLinkException].
      */
     @Synchronized
     fun call(method: String, params: JSONObject? = null, retry: Boolean = true): JSONObject {
@@ -119,6 +122,9 @@ class TpLinkClient(val host: String, private val email: String, private val pass
             } catch (e: TpLinkException) {
                 if (e.code !in SESSION_CODES) throw e
                 reset()
+                // An HTTP error, empty answer, or cut-short answer after sending doesn't show the switch skipped the change
+                // (unlike its own session-expired codes). Resending could save a rule twice, so the caller reads back instead.
+                if (sent && !retry && e.code == ERR_HTTP) throw TpLinkException(errorText(ERR_AMBIGUOUS) + " (${e.message})", ERR_AMBIGUOUS)
                 last = e
             } catch (e: IOException) {
                 reset()
