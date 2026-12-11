@@ -15,6 +15,7 @@ Single-activity Android app (Kotlin, Jetpack Compose, Material 3), package `app.
 - Never commit a keystore or a password. Signing comes only from secrets.
 - Report branch/commit, CI status, release tag and tablet test status separately. Resolve a release tag to its commit before saying an APK contains a fix. PR #61 merged as `2943177`; `v1.0.141` points to that merge. (Earlier: PR #51 merged as `763012d`, `v1.0.112`.)
 - Release numbers are not one per PR: a failed run publishes nothing and the next successful one takes the next number (run 139 failed, so PR #58's changes first shipped in `v1.0.140`). Check the release list, not the run number.
+- The PR check is a single job named `apk`. Its result alone doesn't show which unit tests ran; open the run's log before saying a new test passed.
 
 ## Web addresses in source files
 
@@ -39,7 +40,7 @@ Some AI upload tools replace web-address host names with a placeholder. This is 
 | `info/JewishCalendar.kt` | Hebrew date (`HebrewDate`: parts, `civilDate`, `monthIn`, `label`), Hebcal month data (`HebcalMonth`) |
 | `info/WeatherRepository.kt` | Weather from NWS / Google / Open-Meteo |
 | `info/CalendarRepository.kt`, `info/EventStore.kt` | Tablet calendars and CamDeck's own events, calendar copies |
-| `info/InviteScanner.kt`, `info/InviteDates.kt` | Invitation photo → AI → event fields; Hebrew dates parsed locally |
+| `info/InviteScanner.kt`, `info/InviteDates.kt` | Invitation photo → AI → event fields; Hebrew dates parsed locally; family-name titles (`familiesTitle`, `cleanFamily`) |
 | `info/TorahBits.kt` | Fact of the day and Friday vort (AI), daily limits, saved answers |
 | `player/` | libVLC (one shared `VlcEngine`) / ExoPlayer wrappers, stall detection, LIVE / NOT LIVE |
 | `kiosk/` | Device-owner receivers, keep-alive service, watchdog, `CrashGuard` |
@@ -87,6 +88,21 @@ Docs: `docs/photos-by-hebrew-date.md` (how the Hebrew-date search, the preload a
 - **Overnight preload and cleanup.** `ImmichMemories.refresh` is `refreshList` then `preloadPreviews`. Thumbnails are saved when a list is built. Full-size pictures are downloaded only between `NIGHT_START` (2) and `NIGHT_END` (5) o'clock, or immediately for a forced refresh, once per list (marker `immich_preloaded` keyed on the list's `updatedAt`), one at a time behind `NetBudget.awaitQuiet`, and stop early if the list changes. `prune` deletes everything not in the new list straight away, plus stale `.tmp` files, and keeps the folder under 300 MB. The preload runs from the Photos card's 30-minute loop, so it only runs while that card is on the home screen. Known gap: the list for the next Hebrew date is built when the date changes (at shkiah), so those pictures are fetched on first view, not overnight.
 - **Build step names.** `restore-urls.py` is the first step (`urls`); a failure there skips java, sdk, gradle, build, upload and release, which is easy to mistake for a compile error. Read the step outcomes first.
 
+## Dec 10–11: lighting rules, invitation titles, bug review
+
+Work merged to `main` in this stretch, by PR. CI passed on each before merging. **None of it has been run on the tablet or against a real switch.** Release tags for these merges were not resolved; check the release list before saying an APK has a given fix.
+
+- **#149–#155, lighting rewrite (HS220, port 9999).** Rules are wired from the rules screen through `LightSync` into `RuleSync`. Each switch gets the next 7 days as one-time rules plus weekly backup rules (`LegacyPlan.want`), written, read back and re-diffed up to `ROUNDS` times; stale or spent `camdeck:` rules are deleted, other apps' rules are never touched. Brightness is preset while the light is off (`presetPlan`, `litRetryUntil`). The Kasa-account and Tapo setup is kept for rules mode off.
+- **#156, legacy flag.** `LightDevice.legacy` (persisted) marks port-9999 switches; rules mode uses only those. Older entries are probed once on port 9999 per sync (`markLegacy`) and marked when they answer, so a Kasa-account / Tapo device never triggers a network scan.
+- **#160, #161, sync fixes.** The photographed `schedule.add_rule` error -12 ("rule is conflict": the switch already holds a rule at that weekday/minute) no longer stops the rest of that switch's sync; the refused time is reported (`refusalText`, `ERR_CONFLICT`). Also: removing a switch during a sync (`guard()` checks the list before every write), sync vs "Remove CamDeck's rules" (`exclusive`), brightness retries (`BACKOFF`), the same switch listed twice (`distinctSwitches`, by MAC or IP), the Test dialog, and the reminder to turn off a matching Tapo / Kasa Smart Action.
+- **#162, cleanup.** Removed the dead `SmartLightModel.kt` and its test; fixed the `SmartRuleJson.kt` comment; updated `docs/lights.md`; removing every rule now tells the user it also turns off "Keep the switches up to date" instead of doing it silently.
+- **#163, near-immediate orders and clock drift.** An order due within `SOON_SEC` (90 s) of a sync is carried out by CamDeck directly (`splitSoon`, `runDirect`) instead of written as a rule, except inside the Shabbos / Yom Tov window. `clockProblem` gives a specific message for a switch clock about an hour off (time zone / daylight saving).
+- **#164, invitation titles: both sides' family names only.** The AI prompt now asks for `families` (family name only, groom's side first, no משפחת / Family / titles, never invented). `InviteScanner.familiesTitle` builds `חתונה: כהן - לוי` / `Wedding: Cohen - Levi`; the same name twice shows once; it falls back to the honorees' `last_name`, then to the model's own title. Full names go into the notes. The existing setting `AppSettings.inviteLastFirst` (default true) now means "family names only" (label in `InviteScannerOptions`); the key was kept so saved settings carry over. Its comment in `Models.kt` still describes the old full-name format and should be updated. Tests: `InviteFamiliesTitleTest`.
+- **#165, direct-order fixes from reviewing #163.** (1) A sync starting just after a direct order's time cancelled the old job, and the new plan (which starts at "now") no longer listed the order, so it was lost. `carryOver` now keeps due-but-not-done orders (at most `CARRY_MAX_MIN` = 10 minutes late, rule still enabled, switch still listed); `directPending` tracks them under `presetLock`. (2) Retries (up to about 85 s) could run after Shabbos / Yom Tov began; every attempt now checks `planner.locked` and drops the order with a log line. `cancelPresets` clears the pending list. Tests: `RuleSyncCarryOverTest`.
+- **Open drafts.** #158 (CameraX 1.7.0) and #159 (libVLC 3.7.8) are test builds kept up to date with `main`; both build. Merge only after camera playback is checked on the tablet.
+
+Known review leads not yet done: the rest of the lighting code beyond `RuleSync`'s direct orders, and invitation date handling (`InviteDates`, the evening rule, year guessing).
+
 ## Conventions
 
 - Keep settings in their owning model: `AppSettings` via `Prefs.update`, and newer UI preferences in `Extras` via `ExtraPrefs.update`. Give new values defaults and preserve JSON compatibility; use `Prefs.migrate` for renamed values where applicable.
@@ -101,7 +117,8 @@ Docs: `docs/photos-by-hebrew-date.md` (how the Hebrew-date search, the preload a
 - Pop-ups use `ReturnWhenIdle` so the camera is not left covered. Home screen edit mode saves and leaves on inactivity.
 - A new built-in card needs a key, title, icon and sizes in `HomeLayout`, and a branch in `TileContent` (`ui/HomeGrid.kt`). If it loads data in `Dashboard`, also load it when its key is in `gridKeys`. Widget keys are `w<widgetId>`.
 - Preserve the tile tree across edit mode (`key(tile.key)`, always-present scroll container) to avoid restarting camera players. Verify playback on the actual device rather than inferring continuity from Compose structure.
-- Lighting: CamDeck only ever touches switch rules whose name starts with `camdeck:`. Never write to a switch during `LightPlanner.locked` (from an hour before candle lighting until after Shabbos / Yom Tov). Lighting logic that can be pure (`RuleCompiler`, `LegacyPlan`, `LegacyRules`, `RuleSync.presetPlan`) stays pure and unit-tested with a fake `HolyCalendar`.
+- Lighting: CamDeck only ever touches switch rules whose name starts with `camdeck:`. Never write to a switch, and never switch a light directly, during `LightPlanner.locked` (from an hour before candle lighting until after Shabbos / Yom Tov); check it again right before each write or attempt, not only when planning. A switch refusal is reported per rule and must not stop that switch's other rules; only a lost connection ends its turn, and only network failures start a search for a moved switch. Lighting logic that can be pure (`RuleCompiler`, `LegacyPlan`, `LegacyRules`, `RuleSync.presetPlan`, `litRetryUntil`, `splitSoon`, `carryOver`, `distinctSwitches`, `macKey`, `clockProblem`) stays pure and unit-tested with a fake `HolyCalendar`.
+- Invitation scanner: the AI only copies text; it never converts Hebrew dates or invents a missing field (null instead). Title building and other post-processing live in `InviteScanner` as pure functions with tests.
 - User-facing text is plain English, short, and says where to find things ("Settings → Zmanim").
 - Don't claim a UI change works because it compiled. Say "built, not seen on the tablet" until it has been.
 
@@ -111,4 +128,8 @@ The broader Light-mode and typography review is not closed. Follow the [Samsung 
 
 Specifically not yet seen on a tablet from the Dec 9 work: the spacing and size of the Fact/Vort buttons in the Hebrew block; the new vector icons; the Zmanim grid's text-fit estimates (including six Shabbos times in the small card); the weather tile's tier choice on the real tile height; the gear over the weather tile; the Colors screen and its contrast at low strength, on Light and Dark; the Hebrew-date photo search against a live Immich server; and an actual overnight preload (check Diagnostics for "Preloaded N of N full-size pictures" the next morning). Still open from earlier: the edit pencil overlaps the calendar tile's corner, and the hourly forecast row shows a cut-off item at its right edge.
 
-Lighting (rules mode) has never run against a real switch from the tablet: the HS220 hardware tests in the handoff (internet unplugged, power cut, weekly and sunset rules firing) and one real rule end to end are still open, as is checking the Yom Tov preview in a leap year.
+Lighting (rules mode) has never run against a real switch from the tablet: the HS220 hardware tests in the handoff (internet unplugged, power cut, weekly and sunset rules firing, brightness coming up at the preset level) and one real rule end to end are still open, as is checking the Yom Tov preview in a leap year. From Dec 10–11 also check: a rule set 1–2 minutes ahead is switched by CamDeck directly (lights log: "turned on by CamDeck"); the error -12 case reports the refused time and still writes the switch's other rules; a switch clock an hour off shows the time-zone message.
+
+Invitation titles (#164): scan a real Hebrew wedding invitation and check the title has both families, groom's side first, with the full names in the notes; also a bar mitzvah (one family) and a card where both sides share a name.
+
+Camera library updates #158 and #159 need playback checked on the tablet before they're merged.
