@@ -14,17 +14,20 @@ import java.time.LocalDateTime
 
 /*
  * The old local Kasa protocol ("legacy" / IOT family), spoken by HS220 hardware 1.x, 2.x and, as measured on this household's
- * switches, hardware 3.0 with firmware 1.0.10 and 1.0.11. TCP (and UDP for discovery) port 9999, no login. TESTING PHASE: nothing in
- * the app uses this yet; the Shabbos lighting feature still uses TpLinkClient (AES/KLAP) only.
+ * switches, hardware 3.0 with firmware 1.0.10 and 1.0.11. TCP (and UDP for discovery) port 9999, no login. Used in rules mode (testing
+ * phase) by [RuleSync], [LegacyPlan] and [LegacyTools]; the Kasa-account path ([LightSync] with rules mode off) uses TpLinkClient
+ * (AES/KLAP) instead.
  *
- * What was measured on the real switches (hs220_probe.py / hs220_dimtest.py, Dec 10-11 2026), and is relied on here:
+ * What was measured on the real switches (hs220_probe.py / hs220_dimtest.py, Dec 10-11 2026, and the tablet on Dec 11), and is relied
+ * on here:
  *  - rules can be read, added and deleted; editing only works with every dropped field filled in, so callers should add the new
  *    rule and then delete the old one instead of editing;
  *  - one-time rules fire by themselves within seconds, and stay in the list afterwards with enable 0;
  *  - a rule cannot carry a brightness: only on (sact 1) or off (sact 0);
- *  - setting the brightness while the light is off does not turn it on, and a plain scheduled ON then comes up at that level.
+ *  - setting the brightness while the light is off does not turn it on, and a plain scheduled ON then comes up at that level;
+ *  - the switch refuses a rule at the same weekday and minute as one it already holds (error -12, "rule is conflict").
  * Not yet measured: firing with the internet unplugged, rules surviving a power cut, the rule capacity, future-dated one-time rules,
- * weekly and sunset rules actually firing, and daylight saving time.
+ * weekly and sunset rules actually firing, a one-time rule whose minute has already started, and daylight saving time.
  */
 
 /** The framing and XOR "autokey" obfuscation of the legacy protocol. Pure, so it is unit-tested. */
@@ -152,7 +155,7 @@ object LegacyRules {
  *  - [TpLinkClient.ERR_HTTP]: no connection or no answer to a read;
  *  - [TpLinkClient.ERR_AMBIGUOUS]: a change was sent and its answer was lost or unreadable, so it may or may not have been done.
  *    Read the switch back instead of sending it again (sending an add twice would make two rules);
- *  - the switch's own err_code (for example -3, invalid argument) when it refused a command.
+ *  - the switch's own err_code (for example -3, invalid argument, or -12, a rule already at that time) when it refused a command.
  */
 class LegacyKasaClient(val host: String, private val port: Int = PORT, private val timeoutMs: Int = 5_000) {
 
