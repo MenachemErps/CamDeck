@@ -42,6 +42,10 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  * switches are still synced, against an empty plan, so deleting the last rule also takes its orders off the switches. Writing and
  * [LegacyTools.clearDevice] take turns ([exclusive]), so "Remove CamDeck's rules" never races a sync.
  *
+ * An order due within [SOON_SEC] seconds of the sync is not written as a rule (by the time it is on the switch its minute may have
+ * started, and whether the switch still runs it then isn't measured): CamDeck switches the light itself at that time ([splitSoon]).
+ * Not in the Shabbos / Yom Tov window, where it is written as a rule like any other.
+ *
  * A rule the switch refuses (a time it already holds, [ERR_CONFLICT]; a full rule list; a bad value) is reported by its time and the
  * switch's other rules are still written. Only a lost connection ends the switch's turn.
  *
@@ -60,11 +64,13 @@ object RuleSync {
     private val presetLock = Any()
     private val writeLock = Any()
     private var presetJob: Job? = null
+    private var directJob: Job? = null
     private const val ROUNDS = 3
     private const val DEVICE_BUDGET_MS = 120_000L
     private const val PRESET_GAP_MIN = 2L
     private const val LIT_POLL_MS = 120_000L
     private const val LIT_GIVE_UP_HOURS = 12L
+    internal const val SOON_SEC = 90L
     /** The switch's answer to a rule that fires at the same time as one it already holds ("rule is conflict"). */
     private const val ERR_CONFLICT = -12
     private val WHEN = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a", Locale.US)
@@ -74,6 +80,19 @@ object RuleSync {
     fun <T> exclusive(block: () -> T): T = synchronized(writeLock) { block() }
 
     fun run(cfg: LightConfig, planner: LightPlanner): SyncReport = exclusive { runLocked(cfg, planner) }
+
+    /**
+     * [events] split into the orders CamDeck carries out itself (due by [now] + [SOON_SEC], outside the Shabbos / Yom Tov window) and
+     * those written to the switches (pure, unit-tested).
+     */
+    internal fun splitSoon(
+        events: List<RuleEvent>,
+        now: LocalDateTime,
+        locked: (LocalDateTime) -> Boolean,
+    ): Pair<List<RuleEvent>, List<RuleEvent>> {
+        val limit = now.plusSeconds(SOON_SEC)
+        return events.partition { !it.at.isAfter(limit) && !locked(it.at) }
+    }
 
     private fun runLocked(cfg: LightConfig, planner: LightPlanner): SyncReport {
         val now = System.currentTimeMillis()
@@ -93,8 +112,9 @@ object RuleSync {
         val ids = devices.map { it.id }.toSet()
         val comp = RuleCompiler.compile(rules, PlannerCalendar(planner), ldt, ldt.plusDays(7))
         val events = comp.events.filter { it.deviceId in ids }
+        val (soon, later) = splitSoon(events, ldt) { planner.locked(it) }
         val bk = RuleCompiler.backups(rules, Prefs.current.candleMinutes)
-        val want = LegacyPlan.want(events, bk.rules.filter { it.deviceId in ids }, ldt.toLocalDate())
+        val want = LegacyPlan.want(later, bk.rules.filter { it.deviceId in ids }, ldt.toLocalDate())
         val ruleNames = all.associate { it.id to it.name }
         val devNames = devices.associate { it.id to it.name }
 
@@ -125,9 +145,14 @@ object RuleSync {
             reports[dev.id] = r
         }
         if (rules.isNotEmpty()) schedulePresets(events)
+        runDirect(soon)
 
         val notes = ArrayList<String>()
         notes += dupNotes
+        soon.forEach { e ->
+            notes += "${devNames[e.deviceId] ?: e.deviceId}: ${describe(e, ruleNames)} is less than ${SOON_SEC / 60 + 1} minutes away, " +
+                "so CamDeck switches it itself instead of writing it to the switch."
+        }
         comp.clashes.forEach { c ->
             val names = c.ruleIds.map { ruleNames[it]?.ifBlank { null } ?: "unnamed" }.joinToString("\", \"", "\"", "\"")
             notes += "${devNames[c.deviceId] ?: c.deviceId}: rules $names give different orders at ${c.at.format(WHEN)}. The more specific one is used."
@@ -205,6 +230,16 @@ object RuleSync {
         }
     }
 
+    /** What's wrong with a switch clock [driftMin] minutes away from the tablet's, or null when it's close enough (pure, unit-tested). */
+    internal fun clockProblem(driftMin: Long): String? = when {
+        driftMin <= 3 -> null
+        driftMin in 55..65 ->
+            "This switch's clock is an hour off, usually its time zone or daylight-saving setting, so its rules would fire an hour " +
+                "early or late. Set Location and Time for it in the Kasa app."
+        else -> "This switch's clock is $driftMin min off, so its rules would fire at the wrong time. It sets its clock from the " +
+            "internet; check that it's online."
+    }
+
     private fun syncDevice(dev: LightDevice, want: List<JSONObject>, planned: List<String>, planner: LightPlanner): DeviceReport {
         val t0 = System.currentTimeMillis()
         fun guard() {
@@ -217,8 +252,7 @@ object RuleSync {
             val problems = ArrayList<String>()
             val notes = ArrayList<String>()
             try {
-                val drift = abs(Duration.between(c.clock(), LocalDateTime.now()).toMinutes())
-                if (drift > 3) problems += "This switch's clock is $drift min off, so its rules would fire at the wrong time."
+                clockProblem(abs(Duration.between(c.clock(), LocalDateTime.now()).toMinutes()))?.let { problems += it }
             } catch (e: TpLinkException) {
                 if (e.code == TpLinkClient.ERR_HTTP) throw e
                 notes += "Couldn't read this switch's clock."
@@ -286,7 +320,8 @@ object RuleSync {
             val ok = problems.isEmpty()
             val msg = when {
                 !ok -> problems.joinToString(" ")
-                want.isEmpty() -> "Nothing planned for it in the next 7 days; checked."
+                want.isEmpty() && planned.isEmpty() -> "Nothing planned for it in the next 7 days; checked."
+                want.isEmpty() -> "Checked; its next order is done by CamDeck directly (see below)."
                 else -> "\u2713 ${want.size} rule(s) on the switch, read back and matching."
             }
             DeviceReport(dev.id, ok, msg, planned, notes, have.list.size, 0)
@@ -309,6 +344,48 @@ object RuleSync {
     /** Deletes one rule; a lost answer is left to the read-back that follows. */
     private fun deleteQuiet(c: LegacyKasaClient, id: String) {
         try { c.deleteRule(id) } catch (e: TpLinkException) { if (e.code != TpLinkClient.ERR_AMBIGUOUS) throw e }
+    }
+
+    // ------------------------------------------------------------------ orders done directly
+
+    /**
+     * Carries out [orders] (from [splitSoon]) at their time: the level first, then on, so the light comes straight up at it. Replaced
+     * by the next sync's list; an order done twice does no harm (on is on).
+     */
+    private fun runDirect(orders: List<RuleEvent>) {
+        synchronized(presetLock) {
+            directJob?.cancel()
+            directJob = null
+            if (orders.isEmpty()) return
+            directJob = scope.launch {
+                for (e in orders.sortedBy { it.at }) {
+                    val wait = Duration.between(LocalDateTime.now(), e.at).toMillis()
+                    if (wait > 0) delay(wait)
+                    val dev = presetDevice(e.deviceId) ?: continue
+                    for (attempt in 0..BACKOFF.size) {
+                        try {
+                            val c = LegacyKasaClient(dev.ip)
+                            if (e.on) {
+                                e.brightness?.let { c.setBrightness(it) }
+                                c.setOn(true)
+                            } else {
+                                c.setOn(false)
+                            }
+                            LightStore.appendLog("${dev.name}: turned ${if (e.on) "on" else "off"} by CamDeck (due too soon for a switch rule)")
+                            break
+                        } catch (x: kotlinx.coroutines.CancellationException) {
+                            throw x
+                        } catch (x: Exception) {
+                            if (attempt == BACKOFF.size) {
+                                LightStore.appendLog("${dev.name}: couldn't turn it ${if (e.on) "on" else "off"} (${x.message ?: x.javaClass.simpleName})")
+                            } else {
+                                delay(BACKOFF[attempt])
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ brightness
@@ -347,6 +424,8 @@ object RuleSync {
         synchronized(presetLock) {
             presetJob?.cancel()
             presetJob = null
+            directJob?.cancel()
+            directJob = null
         }
     }
 
