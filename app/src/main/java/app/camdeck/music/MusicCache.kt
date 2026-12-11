@@ -30,6 +30,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.EnumSet
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Network music saved on the tablet, so a track is pulled from the share once instead of every
@@ -51,6 +52,12 @@ import java.util.EnumSet
  *  - Oldest-played copies are removed above the size set in Settings → Music (1 GB by default,
  *    never more than a quarter of the free space). 0 turns the cache off.
  *
+ * Stability:
+ *  - A half-downloaded track (".part") left behind when the app was closed or crashed mid-download is deleted at the next start.
+ *    Before, these were skipped by the size trim and by Clear, so they used storage for good.
+ *  - Each cover save writes its own temporary file. Before, the player and a finished download could save the same song's cover
+ *    at the same moment into one temporary file and leave a broken picture.
+ *
  * Everything here is read-only towards the share; files are only written in the app's own
  * cache folder.
  */
@@ -63,6 +70,7 @@ object MusicCache {
     /** At most two folder-art lookups at once; after a network failure, none for 5 minutes. */
     private val artGate = Semaphore(2)
     @Volatile private var artFailAt = 0L
+    private val tmpIds = AtomicInteger()
 
     fun init(context: Context) {
         if (appContext != null) return
@@ -77,6 +85,17 @@ object MusicCache {
                 marker.writeText("")
             }
         } catch (_: Exception) {
+        }
+        // Leftovers of downloads and cover saves cut off by a crash or a restart, cleaned before any writer can start: writers
+        // need the folder this run creates, and the first play is seconds away, while this takes milliseconds. A part file of a
+        // writer that did start anyway is simply lost (that copy is not saved); playback is not affected.
+        val now = System.currentTimeMillis()
+        scope.launch {
+            try {
+                root()?.listFiles()?.filter { it.name.endsWith(".part") && it.lastModified() < now }?.forEach { it.delete() }
+                artDir()?.listFiles()?.filter { it.name.endsWith(".tmp") && it.lastModified() < now }?.forEach { it.delete() }
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -269,6 +288,7 @@ object MusicCache {
     /** Saves a picture (any format Android can read), scaled down to 640 px, as JPEG. */
     fun saveArt(name: String, bytes: ByteArray): Boolean {
         val f = artFile(name) ?: return false
+        var tmp: File? = null
         return try {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
@@ -276,11 +296,19 @@ object MusicCache {
             var s = 1
             while (o.outWidth / (s * 2) >= 640 && o.outHeight / (s * 2) >= 640) s *= 2
             val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s }) ?: return false
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            FileOutputStream(tmp).use { b.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-            tmp.renameTo(f)
+            val t = File(f.parentFile, f.name + "." + tmpIds.incrementAndGet() + ".tmp")
+            tmp = t
+            val ok = FileOutputStream(t).use { b.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            if (ok && t.length() > 0 && t.renameTo(f)) {
+                tmp = null
+                true
+            } else {
+                false
+            }
         } catch (_: Exception) {
             false
+        } finally {
+            try { tmp?.delete() } catch (_: Exception) {}
         }
     }
 
