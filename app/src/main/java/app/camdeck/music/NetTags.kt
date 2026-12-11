@@ -12,6 +12,7 @@ import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.share.DiskShare
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -81,6 +82,8 @@ internal class SmbMediaSource(
  *    file meant no song after it ever got its tags.
  *  - A connection that went stale is renewed once before the reading stops for this round.
  *  - Songs queued just as the reader was finishing are no longer left waiting for the next scan.
+ *  - An unexpected error in the background reader (for example while the library reloads) is written to Settings \u2192
+ *    Diagnostics instead of closing the app, and the next scan starts a new reader.
  */
 object NetTags {
     data class Tags(
@@ -108,7 +111,10 @@ object NetTags {
 
     private val cache = ConcurrentHashMap<String, Entry>()
     @Volatile private var loaded = false
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val errors = CoroutineExceptionHandler { _, e ->
+        EventLog.log("Music", "Tag reader error: ${e.javaClass.simpleName}: ${e.message}")
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + errors)
     private val pending = LinkedHashMap<String, Pending>()
     /** The running reader; only read or changed while holding [pending]. */
     private var job: Job? = null
@@ -254,10 +260,19 @@ object NetTags {
         }
     }
 
-    /** Shows the new tags: the shares' folders are listed again (the tags come from the tablet, so this is quick). */
+    /**
+     * Shows the new tags: the shares' folders are listed again (the tags come from the tablet, so this is quick). A failure here only
+     * means the new tags show at the next reload; the reading goes on.
+     */
     private suspend fun reload(ctx: Context) {
-        withTimeoutOrNull(10 * 60_000L) { MusicPlayer.loading.first { !it } }
-        withContext(Dispatchers.Main) { MusicPlayer.loadLibrary(ctx, force = true) }
+        try {
+            withTimeoutOrNull(10 * 60_000L) { MusicPlayer.loading.first { !it } }
+            withContext(Dispatchers.Main) { MusicPlayer.loadLibrary(ctx, force = true) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Music", "Couldn't reload the library after reading tags: ${e.javaClass.simpleName}")
+        }
     }
 
     private fun openRead(disk: DiskShare, path: String): com.hierynomus.smbj.share.File = disk.openFile(

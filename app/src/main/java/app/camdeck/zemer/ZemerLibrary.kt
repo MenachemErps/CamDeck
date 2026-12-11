@@ -4,6 +4,7 @@ import app.camdeck.data.Prefs
 import app.camdeck.music.MusicPlayer
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,6 +56,13 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  * The list is kept on the tablet, so the artists still show when Zemer isn't running (tapping one connects to Zemer first). It is synced
  * when CamDeck connects to Zemer, when the approved list changes, every 15 minutes while connected, and on [refreshNow]. Un-approving an
  * artist, or switching Zemer off, removes its songs at once.
+ *
+ * Stability:
+ *  - The list is changed from more than one background job (the sync, the filing of newly learned albums, un-approving). Each change
+ *    is now one atomic step on the newest list. Before, the filing job could read the list, the sync or an un-approve could replace it,
+ *    and the filing job then wrote back its older copy: fresh sync results were lost, and the songs of an artist just un-approved
+ *    could come back until the next sync.
+ *  - An unexpected error in one of these jobs is written to Settings \u2192 Diagnostics. Before, it closed the app.
  */
 object ZemerLibrary {
     private const val KEY = "zemer_lib3"
@@ -76,7 +85,10 @@ object ZemerLibrary {
     val sync: StateFlow<ZemerSync> = _sync
     private val kick = MutableStateFlow(0)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val errors = CoroutineExceptionHandler { _, e ->
+        EventLog.log("Zemer", "Background error: ${e.javaClass.simpleName}: ${e.message}")
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + errors)
     @Volatile private var started = false
 
     /** Container -> when its albums were last read. Only the sync (one coroutine at a time) uses it. */
@@ -93,7 +105,7 @@ object ZemerLibrary {
 
     /** Syncs again now (the Sync button). */
     fun refreshNow() {
-        kick.value = kick.value + 1
+        kick.update { it + 1 }
     }
 
     /** Safe to call often; only the first call does anything. */
@@ -123,8 +135,10 @@ object ZemerLibrary {
                         return@collectLatest
                     }
                     val prefixes = approved.map { artistFolder(it.name) }
-                    val kept = _tracks.value.filter { t -> prefixes.any { t.folder == it || t.folder.startsWith("$it/") } }
-                    if (kept.size != _tracks.value.size) _tracks.value = kept
+                    _tracks.update { cur ->
+                        val kept = cur.filter { t -> prefixes.any { t.folder == it || t.folder.startsWith("$it/") } }
+                        if (kept.size == cur.size) cur else kept
+                    }
                     if (link == ZemerRemote.Link.CONNECTED) {
                         try {
                             refresh(approved)
@@ -142,21 +156,34 @@ object ZemerLibrary {
                     }
                 }
         }
-        // Albums learned while a song plays (or by a probe) move songs out of "Other songs" at once.
+        // Albums learned while a song plays (or by a probe) move songs out of "Other songs" at once. Done as one atomic step on the
+        // newest list, so a sync or an un-approve that lands meanwhile is never overwritten with an older copy.
         scope.launch {
             ZemerAlbums.version.collectLatest {
-                val cur = _tracks.value
-                val next = tidy(cur)
-                if (next != cur) {
-                    _tracks.value = next
-                    save(next, _sync.value.at)
+                try {
+                    var changed = false
+                    val next = _tracks.updateAndGet { cur ->
+                        val t = tidy(cur)
+                        changed = t != cur
+                        if (changed) t else cur
+                    }
+                    if (changed) save(next, _sync.value.at)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    EventLog.log("Zemer", "Couldn't file the learned albums: ${e.javaClass.simpleName}")
                 }
             }
         }
         scope.launch {
             while (true) {
                 delay(EVERY_MS)
-                if (ZemerRemote.state.value.link == ZemerRemote.Link.CONNECTED && ZemerPrefs.current().enabled) refreshNow()
+                try {
+                    if (ZemerRemote.state.value.link == ZemerRemote.Link.CONNECTED && ZemerPrefs.current().enabled) refreshNow()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -450,8 +477,8 @@ object ZemerLibrary {
         val o = JSONObject(raw)
         val a = o.optJSONArray("t") ?: return
         val list = tidy((0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::trackOf) })
-        if (_tracks.value.isEmpty()) _tracks.value = list
-        if (_sync.value.at == 0L) _sync.value = ZemerSync(false, o.optLong("at"), list.size, "")
+        _tracks.update { cur -> if (cur.isEmpty()) list else cur }
+        _sync.update { cur -> if (cur.at == 0L) ZemerSync(false, o.optLong("at"), list.size, "") else cur }
     }
 
     private fun save(list: List<MusicPlayer.Track>, at: Long) {
