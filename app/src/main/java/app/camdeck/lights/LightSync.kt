@@ -602,14 +602,13 @@ object LightSync {
     }
 
     /**
-     * Looks for Kasa / Tapo devices on the tablet's Wi-Fi: every address in its /24 network with
-     * port 80 open is asked what it is. The password is only used with a device that first
-     * answers TP-Link's handshake.
+     * Looks for Kasa / Tapo devices: every address in the chosen /24 network (see
+     * [LightStore.scanSubnet]; the tablet's own when none is chosen) with port 80 open is asked what
+     * it is. The password is only used with a device that first answers TP-Link's handshake.
      */
     suspend fun scan(progress: (String) -> Unit): List<LightDevice> = withContext(Dispatchers.IO) {
         val cfg = LightStore.config.value
         if (cfg.email.isBlank() || !LightStore.hasPassword()) throw TpLinkException("Enter the Kasa email and password first.")
-        progress("Looking around the network \u2026")
         val found = scanFor(cfg.email, LightStore.password()) { msg -> progress(msg) }
         found.first.ifEmpty {
             if (found.second > 0) throw TpLinkException("Found ${found.second} TP-Link device(s), but they didn't accept the Kasa email or password.")
@@ -617,13 +616,21 @@ object LightSync {
         }
     }
 
+    /** The first three numbers of the network this tablet is on ("192.168.1"), or null when it has none. */
+    fun ownSubnet(): String? = subnetPrefix()
+
     private suspend fun scanFor(email: String, pw: String, progress: (String) -> Unit): Pair<List<LightDevice>, Int> = withContext(Dispatchers.IO) {
-        val prefix = subnetPrefix() ?: throw TpLinkException("The tablet doesn't seem to be on Wi-Fi.")
+        val own = subnetPrefix()
+        val prefix = LightStore.scanSubnet().ifBlank { own }
+            ?: throw TpLinkException("The tablet doesn't seem to be on Wi-Fi. To search anyway, type the network the switches are on (for example 192.168.1.x).")
+        // Another network is reached through the router, so its answers can take a little longer.
+        val timeout = if (prefix == own) 400 else 800
+        progress("Looking around $prefix.x \u2026")
         val gate = Semaphore(48)
         val open = (1..254).map { i ->
-            async { gate.withPermit { val ip = "$prefix.$i"; if (portOpen(ip)) ip else null } }
+            async { gate.withPermit { val ip = "$prefix.$i"; if (portOpen(ip, timeout)) ip else null } }
         }.awaitAll().filterNotNull()
-        progress("Asking ${open.size} devices what they are \u2026")
+        progress("Asking ${open.size} devices on $prefix.x what they are \u2026")
         val gate2 = Semaphore(6)
         var loginRefused = 0
         val found = open.map { ip ->
@@ -648,8 +655,8 @@ object LightSync {
         scanFor(email, pw) { }.first.associate { it.id to it.ip }
     }
 
-    private fun portOpen(ip: String): Boolean = try {
-        Socket().use { it.connect(InetSocketAddress(ip, 80), 400) }
+    private fun portOpen(ip: String, timeoutMs: Int): Boolean = try {
+        Socket().use { it.connect(InetSocketAddress(ip, 80), timeoutMs) }
         true
     } catch (_: Exception) {
         false
