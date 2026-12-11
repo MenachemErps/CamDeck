@@ -149,17 +149,22 @@ private fun folderSections(lib: List<MusicPlayer.Track>): List<FolderIndex.Secti
 /**
  * Music saved on the tablet, on the network shares set up in Settings \u2192 Music, and the songs of the artists approved in Zemer.
  * Opens on Home: every album from every source as one scrolling grid of cover tiles, with pinned albums and the albums opened or played
- * most recently on top (tap one to open the album and pick a song). Folders is the folder browser: "This tablet", "Zemer" and each
- * network share at the top, then their folders, the way they're organised on disk; "All folders" lists every folder that holds songs,
- * grouped by source, with its cover. Artists, Songs and Albums are flat lists, except that tapping an artist opens its albums and
- * singles, and tapping an album opens its songs; a tapped song plays on through the list it was tapped in.
+ * most recently on top (tap one to open the album and pick a song). Artists, Songs and Albums are flat lists, except that tapping an
+ * artist opens its albums and singles, and tapping an album opens its songs; a tapped song plays on through the list it was tapped in.
+ *
+ * Folders is a file browser. Its View menu (one small button, like the "View" and "Sort by" menus of a PC's file manager) chooses:
+ *  - Folders, like a PC (the default): "This tablet", each network share and Zemer at the top, then their real folders, folders first,
+ *    then the files in the folder by file name ("2" before "10"), each shown by its file name with the song's title and artist under
+ *    it. Nothing is grouped by artist or album. Zemer gives no files, so its songs stay filed as Zemer \u203A artist \u203A album;
+ *  - All folders with music: every folder that holds songs, grouped by source, with its cover (tap one to open it in the tree);
+ *  - the songs of a folder by file name or by track number.
  *
  * An album that is in several places (tablet, share, Zemer) is shown once ([AlbumMerge]) in Home, Albums, Artists and Songs, and
  * plays from the tablet when it is there. Folders always shows every file where it is.
  *
  * The top is kept small, so the list gets the room: one row with the five views and a search button (the search box only opens when
- * asked for, and replaces that row while it is open), and one row with Play all / Shuffle, Sort (Songs and Albums), All folders
- * (Folders) and the track count, with Refresh in its menu. Go to album / artist / folder are under the song in the now-playing pane
+ * asked for, and replaces that row while it is open), and one row with Play all / Shuffle, Sort (Songs and Albums) or View (Folders)
+ * and the track count, with Refresh in its menu. Go to album / artist / folder are under the song in the now-playing pane
  * and arrive here through [MusicNav].
  *
  * Artists are grouped by album artist, decided per album ([ArtistGroups]). The long lists (Songs, Albums, Artists) have an A-Z
@@ -192,6 +197,8 @@ internal fun MpLibrary(modifier: Modifier) {
     var path by rememberSaveable { mutableStateOf("") }
     // Folders: the tree (path) or the flat list of every folder.
     var allFolders by rememberSaveable { mutableStateOf(false) }
+    // Folders: a folder's songs by file name, like a PC (the default), or by track number.
+    var folderByName by rememberSaveable { mutableStateOf(true) }
     // Drill-down: tap an artist to see its albums and singles, tap an album to see its songs, tap a song to play it.
     // openArtist is the artist's ArtistGroups key.
     var openArtist by rememberSaveable { mutableStateOf<String?>(null) }
@@ -211,7 +218,7 @@ internal fun MpLibrary(modifier: Modifier) {
 
     val searching = query.isNotBlank()
     // Lower-cased once per library, not once per track on every key press.
-    val searchText = remember(lib) { lib.map { "${it.title}\n${it.artist}\n${it.albumArtist}\n${it.album}\n${it.folder}".lowercase() } }
+    val searchText = remember(lib) { lib.map { "${it.title}\n${it.artist}\n${it.albumArtist}\n${it.album}\n${it.folder}\n${it.file}".lowercase() } }
     val filtered = remember(lib, searchText, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) lib else lib.filterIndexed { i, _ -> q in searchText[i] }
@@ -231,7 +238,7 @@ internal fun MpLibrary(modifier: Modifier) {
     }
     val songs = remember(unique, sort) { sortSongs(unique, sort) }
     // A folder that no longer exists (after Refresh or removing a share): back to the top.
-    val view = remember(lib, path) { folderView(lib, path) }
+    val view = remember(lib, path, folderByName) { folderView(lib, path, byFile = folderByName) }
     LaunchedEffect(view, path) { if (path.isNotEmpty() && view.folders.isEmpty() && view.tracks.isEmpty() && lib.isNotEmpty()) path = "" }
     val showAllFolders = mode == LibMode.FOLDERS && allFolders && !searching
     val sections = remember(lib, showAllFolders) { if (showAllFolders) folderSections(lib) else emptyList() }
@@ -291,14 +298,14 @@ internal fun MpLibrary(modifier: Modifier) {
         }
     }
     // A new list starts at its top.
-    LaunchedEffect(modeName, openArtistKey, openAlbumId, path, sortName, allFolders) { listState.scrollToItem(0) }
+    LaunchedEffect(modeName, openArtistKey, openAlbumId, path, sortName, allFolders, folderByName) { listState.scrollToItem(0) }
     // What "Play all" / "Shuffle" play: the open album or artist, the open folder (and everything below it), or the list shown.
-    val playable = remember(lib, unique, songs, mode, path, searching, openAlbumTracks, artistTracks, showAllFolders) {
+    val playable = remember(lib, unique, songs, mode, path, searching, openAlbumTracks, artistTracks, showAllFolders, folderByName) {
         when {
             searching || mode == LibMode.SONGS -> songs
             openAlbumTracks != null -> openAlbumTracks
             artistTracks != null -> artistTracks
-            mode == LibMode.FOLDERS -> tracksUnder(lib, if (showAllFolders) "" else path)
+            mode == LibMode.FOLDERS -> tracksUnder(lib, if (showAllFolders) "" else path, byFile = folderByName && !showAllFolders)
             else -> unique
         }
     }
@@ -403,9 +410,33 @@ internal fun MpLibrary(modifier: Modifier) {
                     }
                 }
                 if (folderMode) {
-                    TextButton(
-                        onClick = { allFolders = !allFolders; AppState.touch() }, contentPadding = CompactButton, modifier = Modifier.height(36.dp)
-                    ) { Text(if (allFolders) "Show folder tree" else "All folders") }
+                    // One small View button, like the View / Sort by menu of a PC's file manager.
+                    Box {
+                        var viewOpen by remember { mutableStateOf(false) }
+                        TextButton(onClick = { viewOpen = true; AppState.touch() }, contentPadding = CompactButton, modifier = Modifier.height(36.dp)) {
+                            Text("View \u25BE")
+                        }
+                        DropdownMenu(expanded = viewOpen, onDismissRequest = { viewOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text((if (!allFolders) "\u2713 " else "") + "Folders, like a PC") },
+                                onClick = { viewOpen = false; allFolders = false },
+                            )
+                            DropdownMenuItem(
+                                text = { Text((if (allFolders) "\u2713 " else "") + "All folders with music") },
+                                onClick = { viewOpen = false; allFolders = true },
+                            )
+                            if (!allFolders) {
+                                DropdownMenuItem(
+                                    text = { Text((if (folderByName) "\u2713 " else "") + "Songs by file name") },
+                                    onClick = { viewOpen = false; folderByName = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text((if (!folderByName) "\u2713 " else "") + "Songs by track number") },
+                                    onClick = { viewOpen = false; folderByName = false },
+                                )
+                            }
+                        }
+                    }
                 }
                 Text(
                     if (loading) "Loading\u2026" else "${playable.size} tracks",
@@ -546,6 +577,7 @@ internal fun MpLibrary(modifier: Modifier) {
                         }
                     }
                     else -> {
+                        // The folder tree, like a PC: Up, the folders (in natural order), then the files of this folder.
                         if (path.isNotEmpty()) {
                             item(key = "up") {
                                 MusicUpRow { path = pathSegments(path).dropLast(1).joinToString("/"); AppState.touch() }
@@ -556,7 +588,9 @@ internal fun MpLibrary(modifier: Modifier) {
                         }
                         itemsIndexed(view.tracks, key = { i, t -> "t${t.id}_$i" }) { i, t ->
                             val cur = currentId == t.id
-                            MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow) { MusicPlayer.playQueue(view.tracks, i) }
+                            MpTrackRow(t, cur, enabled = !locked, playing = cur && playingNow, asFile = folderByName) {
+                                MusicPlayer.playQueue(view.tracks, i)
+                            }
                         }
                     }
                 }
