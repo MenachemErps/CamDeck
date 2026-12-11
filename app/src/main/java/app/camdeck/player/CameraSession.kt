@@ -9,6 +9,8 @@ import app.camdeck.util.EventLog
 import app.camdeck.util.NetBudget
 import app.camdeck.util.NetUtil
 import app.camdeck.util.NetworkMonitor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,6 +81,11 @@ data class VideoHealth(
  *  - after a few failed tries the camera stops holding back the rest of the app's network use, so a
  *    camera that is down for a long time doesn't stall the weather, zmanim or music.
  *
+ * Never crashes the app, never stops watching: an unexpected error inside one check is logged (once per kind, so a
+ * repeating one doesn't fill the log) and the loop carries on; an error while starting the player counts as a failed
+ * try and is retried. Before, one exception in the watchdog or the freshness check ended that loop for good (the
+ * camera then never reconnected after a freeze), and one thrown while starting the player crashed the whole app.
+ *
  * Threading: every field here is only touched on the main thread. Player callbacks are re-posted to
  * the main thread, and the players move their own blocking work off it.
  */
@@ -93,6 +100,7 @@ class CameraSession(
 
     private val url: String = NetUtil.effectiveUrl(rawUrl, camera.autoRtsp)
     private val appContext: Context = context.applicationContext
+    private val tag = "Cam:${camera.name}"
 
     /** This session's name in [NetBudget] (two sessions of one camera, main and sub stream, stay apart). */
     private val budgetKey = "${camera.id}#${System.identityHashCode(this)}"
@@ -108,8 +116,9 @@ class CameraSession(
     private val _health = MutableStateFlow(VideoHealth())
     val health: StateFlow<VideoHealth> = _health
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val tag = "Cam:${camera.name}"
+    /** Last resort: anything that still escapes a coroutine is logged instead of crashing the app. */
+    private val escaped = CoroutineExceptionHandler { _, e -> logOnce("Unexpected error", e) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + escaped)
     private var running = false
     private var released = false
     private var retryJob: Job? = null
@@ -122,6 +131,7 @@ class CameraSession(
     private var playingSince = 0L
     private var offlineSince = 0L
     private var invalidUrl = false
+    private var lastErrorLogged = ""
 
     /** True between player.play() and the next stop/retry. Player callbacks outside this window are stale. */
     private var awaitingPlayer = false
@@ -154,6 +164,25 @@ class CameraSession(
 
     private fun now() = SystemClock.elapsedRealtime()
 
+    /** Logs an unexpected error, but the same kind only once in a row, so a repeating one can't flood the log. */
+    private fun logOnce(where: String, e: Throwable) {
+        val key = "$where ${e.javaClass.simpleName}: ${e.message}"
+        if (key == lastErrorLogged) return
+        lastErrorLogged = key
+        EventLog.log(tag, key)
+    }
+
+    /** Runs one round of a loop; an error ends that round only, never the loop. */
+    private inline fun guarded(where: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logOnce(where, e)
+        }
+    }
+
     private fun setStatus(state: StreamState, message: String) {
         val prev = _status.value.state
         if (state == StreamState.OFFLINE && prev != StreamState.OFFLINE) offlineSince = now()
@@ -182,7 +211,7 @@ class CameraSession(
         connect()
         watchdogJob = scope.launch { watchdog() }
         freshnessJob = scope.launch { freshnessLoop() }
-        networkJob = scope.launch { NetworkMonitor.online.collect { onNetwork(it) } }
+        networkJob = scope.launch { NetworkMonitor.online.collect { guarded("Network change") { onNetwork(it) } } }
     }
 
     fun stop() {
@@ -193,7 +222,7 @@ class CameraSession(
         watchdogJob?.cancel()
         freshnessJob?.cancel()
         networkJob?.cancel()
-        player.stop()
+        try { player.stop() } catch (e: Exception) { logOnce("Stopping the player", e) }
         setStatus(StreamState.IDLE, "")
         _health.value = VideoHealth(softwareFallback = !hwDecode && camera.decoder == DecoderMode.AUTO)
         NetBudget.forget(budgetKey)
@@ -205,7 +234,7 @@ class CameraSession(
         stop()
         released = true
         scope.cancel()
-        player.release()
+        try { player.release() } catch (e: Exception) { logOnce("Releasing the player", e) }
         NetBudget.forget(budgetKey)
         NetBudget.releaseWifi(budgetKey)
     }
@@ -247,7 +276,13 @@ class CameraSession(
             connectStartedAt = now()
             resetFreshness()
             awaitingPlayer = true
-            player.play(url, hwDecode)
+            try {
+                player.play(url, hwDecode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                scheduleRetry("Couldn't start the player (${e.javaClass.simpleName})")
+            }
         }
     }
 
@@ -263,7 +298,7 @@ class CameraSession(
         if (!running) return
         retryJob?.cancel()
         awaitingPlayer = false
-        player.stop()
+        try { player.stop() } catch (e: Exception) { logOnce("Stopping the player", e) }
         if (!NetworkMonitor.online.value) {
             EventLog.log(tag, "$reason; network is down, waiting")
             setStatus(StreamState.OFFLINE, "Network is down. Waiting for Wi-Fi\u2026")
@@ -306,32 +341,36 @@ class CameraSession(
         while (scope.isActive) {
             delay(500)
             if (!running) continue
-            val t = now()
-            val frames = player.framesRendered()
-            if (frames > 0) frameCounterWorks = true
-            val bytes = player.bytesReceived()
-            if (bytes >= 0) bytesKnown = true
-            if (bytes >= 0 && bytes != lastBytes) {
-                lastBytes = bytes
-                lastBytesAt = t
-            }
-            val marker = player.progressMarker()
-            if (marker != lastMarker) {
-                lastMarker = marker
-                lastMarkerAt = t
-            }
-            val newPicture = if (frameCounterWorks) {
-                frames > 0 && frames != lastFrames
-            } else {
-                marker != Long.MIN_VALUE && lastMarkerAt == t && _status.value.state == StreamState.PLAYING
-            }
-            if (frameCounterWorks && frames >= 0) lastFrames = frames
-            if (newPicture && _status.value.state == StreamState.PLAYING) {
-                lastFrameAt = t
-                lastFrameWall = System.currentTimeMillis()
-            }
-            publishHealth(t)
+            guarded("Picture check") { checkFreshness() }
         }
+    }
+
+    private fun checkFreshness() {
+        val t = now()
+        val frames = player.framesRendered()
+        if (frames > 0) frameCounterWorks = true
+        val bytes = player.bytesReceived()
+        if (bytes >= 0) bytesKnown = true
+        if (bytes >= 0 && bytes != lastBytes) {
+            lastBytes = bytes
+            lastBytesAt = t
+        }
+        val marker = player.progressMarker()
+        if (marker != lastMarker) {
+            lastMarker = marker
+            lastMarkerAt = t
+        }
+        val newPicture = if (frameCounterWorks) {
+            frames > 0 && frames != lastFrames
+        } else {
+            marker != Long.MIN_VALUE && lastMarkerAt == t && _status.value.state == StreamState.PLAYING
+        }
+        if (frameCounterWorks && frames >= 0) lastFrames = frames
+        if (newPicture && _status.value.state == StreamState.PLAYING) {
+            lastFrameAt = t
+            lastFrameWall = System.currentTimeMillis()
+        }
+        publishHealth(t)
     }
 
     private fun publishHealth(t: Long) {
@@ -358,7 +397,7 @@ class CameraSession(
         EventLog.log(tag, why)
         attempts = 0
         awaitingPlayer = false
-        player.stop()
+        try { player.stop() } catch (e: Exception) { logOnce("Stopping the player", e) }
         connect()
     }
 
@@ -366,57 +405,61 @@ class CameraSession(
         while (scope.isActive) {
             delay(2_000)
             if (!running) continue
-            val t = now()
-            when (_status.value.state) {
-                StreamState.PLAYING -> {
-                    if (playingSince > 0 && t - playingSince > 30_000 && attempts != 0) attempts = 0
-                    // Two freezes a day apart aren't a failing decoder: forget old freezes after
-                    // 10 minutes of good video, so only freezes close together switch to software.
-                    if (decoderFreezes > 0 && hwDecode && playingSince > 0 && t - playingSince > 10 * 60_000L &&
-                        lastFrameAt > 0 && t - lastFrameAt < freezeWarnMs
-                    ) decoderFreezes = 0
-                    val noPictureYet = lastFrameAt == 0L
-                    val since = if (noPictureYet) playingSince else lastFrameAt
-                    val lag = if (_health.value.live && playingSince > 0 && t - playingSince > 20_000) player.behindLiveMs() else -1L
-                    val lagLimit = max(4_000L, camera.latencyMs * 2L + 3_000L)
-                    lagChecks = if (lag > lagLimit) lagChecks + 1 else 0
-                    if (since > 0 && t - since > stallTimeoutMs) {
-                        val flowing = lastBytes != Long.MIN_VALUE && t - lastBytesAt < 3_000
-                        val what = if (noPictureYet) "No picture" else "Picture frozen"
-                        val detail = if (flowing) " while data was still arriving" else ""
-                        noteFreeze(if (bytesKnown) flowing else NetworkMonitor.online.value)
-                        scheduleRetry("$what for ${(t - since) / 1000}s$detail")
-                    } else if (lagChecks >= 3 && t - lastCatchUpAt > 2 * 60_000L) {
-                        // Pictures keep coming but ever later (6 s of checks above the limit).
-                        lastCatchUpAt = t
-                        lagChecks = 0
-                        reconnectNow("Picture fell ${lag / 1000}s behind live; reconnecting to catch up")
-                    } else if (periodicRestartMs > 0 && playingSince > 0 && t - playingSince > periodicRestartMs) {
-                        reconnectNow("Scheduled refresh")
-                    }
+            guarded("Stream check") { checkStream() }
+        }
+    }
+
+    private fun checkStream() {
+        val t = now()
+        when (_status.value.state) {
+            StreamState.PLAYING -> {
+                if (playingSince > 0 && t - playingSince > 30_000 && attempts != 0) attempts = 0
+                // Two freezes a day apart aren't a failing decoder: forget old freezes after
+                // 10 minutes of good video, so only freezes close together switch to software.
+                if (decoderFreezes > 0 && hwDecode && playingSince > 0 && t - playingSince > 10 * 60_000L &&
+                    lastFrameAt > 0 && t - lastFrameAt < freezeWarnMs
+                ) decoderFreezes = 0
+                val noPictureYet = lastFrameAt == 0L
+                val since = if (noPictureYet) playingSince else lastFrameAt
+                val lag = if (_health.value.live && playingSince > 0 && t - playingSince > 20_000) player.behindLiveMs() else -1L
+                val lagLimit = max(4_000L, camera.latencyMs * 2L + 3_000L)
+                lagChecks = if (lag > lagLimit) lagChecks + 1 else 0
+                if (since > 0 && t - since > stallTimeoutMs) {
+                    val flowing = lastBytes != Long.MIN_VALUE && t - lastBytesAt < 3_000
+                    val what = if (noPictureYet) "No picture" else "Picture frozen"
+                    val detail = if (flowing) " while data was still arriving" else ""
+                    noteFreeze(if (bytesKnown) flowing else NetworkMonitor.online.value)
+                    scheduleRetry("$what for ${(t - since) / 1000}s$detail")
+                } else if (lagChecks >= 3 && t - lastCatchUpAt > 2 * 60_000L) {
+                    // Pictures keep coming but ever later (6 s of checks above the limit).
+                    lastCatchUpAt = t
+                    lagChecks = 0
+                    reconnectNow("Picture fell ${lag / 1000}s behind live; reconnecting to catch up")
+                } else if (periodicRestartMs > 0 && playingSince > 0 && t - playingSince > periodicRestartMs) {
+                    reconnectNow("Scheduled refresh")
                 }
-                StreamState.CONNECTING -> {
-                    if (connectStartedAt > 0 && t - connectStartedAt > max(stallTimeoutMs, 20_000L)) {
-                        scheduleRetry("Timed out opening the stream")
-                    }
-                }
-                StreamState.OFFLINE -> {
-                    if (!invalidUrl && offlineSince > 0) {
-                        val online = NetworkMonitor.online.value
-                        val wait = if (online) 30_000L else 60_000L
-                        if (t - offlineSince > wait) {
-                            EventLog.log(
-                                tag,
-                                if (online) "Still waiting although the network is up; trying again"
-                                else "Network still reported down; checking the camera anyway"
-                            )
-                            attempts = 0
-                            connect()
-                        }
-                    }
-                }
-                else -> {}
             }
+            StreamState.CONNECTING -> {
+                if (connectStartedAt > 0 && t - connectStartedAt > max(stallTimeoutMs, 20_000L)) {
+                    scheduleRetry("Timed out opening the stream")
+                }
+            }
+            StreamState.OFFLINE -> {
+                if (!invalidUrl && offlineSince > 0) {
+                    val online = NetworkMonitor.online.value
+                    val wait = if (online) 30_000L else 60_000L
+                    if (t - offlineSince > wait) {
+                        EventLog.log(
+                            tag,
+                            if (online) "Still waiting although the network is up; trying again"
+                            else "Network still reported down; checking the camera anyway"
+                        )
+                        attempts = 0
+                        connect()
+                    }
+                }
+            }
+            else -> {}
         }
     }
 
@@ -448,7 +491,7 @@ class CameraSession(
         } else if (!online && state != StreamState.PLAYING && state != StreamState.OFFLINE) {
             retryJob?.cancel()
             awaitingPlayer = false
-            player.stop()
+            try { player.stop() } catch (e: Exception) { logOnce("Stopping the player", e) }
             setStatus(StreamState.OFFLINE, "Network is down. Waiting for Wi-Fi\u2026")
         }
         // While PLAYING, a network drop shows up as a frozen picture (NOT LIVE) within seconds and
