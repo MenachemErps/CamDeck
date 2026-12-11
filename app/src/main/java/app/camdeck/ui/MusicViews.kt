@@ -113,7 +113,8 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.geometry.Size as GSize
 
 // The music tile, the big player, Bluetooth and settings. Elsewhere: the Library tab in MusicLibrary.kt, its rows in MusicRows.kt,
-// Up next in MusicQueue.kt, the Home grid in MusicHome.kt and the folder browser in MusicBrowser.kt.
+// Up next in MusicQueue.kt, the Home grid in MusicHome.kt, the folder browser in MusicBrowser.kt and MusicFolders.kt, and
+// Go to album / artist / folder in MusicNav.kt.
 
 // ------------------------------------------------------------------ small helpers
 
@@ -371,6 +372,9 @@ fun MusicDialog(onDismiss: () -> Unit) {
             }
         }
     }
+    // Go to album / artist / folder in the now-playing pane: show the Library, which opens the place (see MusicNav).
+    val navRequest by MusicNav.request.collectAsState()
+    LaunchedEffect(navRequest) { if (navRequest != null) tab = 0 }
     DisposableEffect(Unit) {
         onDispose {
             ZemerLock.lock()
@@ -460,6 +464,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
             )
             Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (cur != null) MpGoToLinks(cur, center = true, modifier = Modifier.padding(top = 2.dp))
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 MpArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
@@ -467,6 +472,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                 Column(Modifier.weight(1f)) {
                     Text(Bidi.ltrLine(title), color = cs.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (cur != null) MpGoToLinks(cur, center = false)
                 }
             }
         }
