@@ -28,6 +28,10 @@ import java.time.YearMonth
  *
  * The windows only change with the date, the settings or newly loaded Hebcal data, so they are
  * worked out once and reused (the player asks twice a second while music plays).
+ *
+ * The saved windows and what they were worked out from are kept together in one object. Before, they were two separate fields:
+ * when two threads worked them out at the same moment (for example just as new Hebcal data arrived), one thread's windows could
+ * end up stored under the other's inputs, and the older windows (possibly without a Yom Tov) were then reused until midnight.
  */
 object ShabbosGuard {
     data class Window(val start: LocalDateTime, val end: LocalDateTime, val estimated: Boolean)
@@ -44,8 +48,10 @@ object ShabbosGuard {
             o.candleMinutes == candleMinutes && o.extras == extras && o.data === data
     }
 
-    @Volatile private var cacheKey: CacheKey? = null
-    @Volatile private var cache: List<Window> = emptyList()
+    /** Windows together with the inputs they were worked out from; replaced as a whole, never field by field. */
+    private class Cached(val key: CacheKey, val windows: List<Window>)
+
+    @Volatile private var cached: Cached? = null
 
     fun windows(
         now: LocalDateTime = LocalDateTime.now(),
@@ -54,10 +60,10 @@ object ShabbosGuard {
     ): List<Window> {
         val data = HebcalMonth.data.value
         val key = CacheKey(now.toLocalDate(), s.weatherLat, s.weatherLon, s.candleMinutes, x, data)
-        if (key.same(cacheKey)) return cache
+        val c = cached
+        if (c != null && key.same(c.key)) return c.windows
         val w = compute(now, s, x, data)
-        cache = w
-        cacheKey = key
+        cached = Cached(key, w)
         return w
     }
 
