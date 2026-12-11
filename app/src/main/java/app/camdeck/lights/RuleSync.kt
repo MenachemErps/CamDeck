@@ -44,7 +44,9 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  *
  * An order due within [SOON_SEC] seconds of the sync is not written as a rule (by the time it is on the switch its minute may have
  * started, and whether the switch still runs it then isn't measured): CamDeck switches the light itself at that time ([splitSoon]).
- * Not in the Shabbos / Yom Tov window, where it is written as a rule like any other.
+ * Not in the Shabbos / Yom Tov window, where it is written as a rule like any other; and a direct order (or its retry) that would
+ * run inside that window is dropped. An order already due but not yet done when the next sync starts is kept ([carryOver]): that
+ * sync's plan starts from "now", so it no longer lists it.
  *
  * A rule the switch refuses (a time it already holds, [ERR_CONFLICT]; a full rule list; a bad value) is reported by its time and the
  * switch's other rules are still written. Only a lost connection ends the switch's turn.
@@ -65,12 +67,16 @@ object RuleSync {
     private val writeLock = Any()
     private var presetJob: Job? = null
     private var directJob: Job? = null
+    /** Direct orders handed to [directJob] and not yet done or given up. Guarded by [presetLock]. */
+    private var directPending: List<RuleEvent> = emptyList()
     private const val ROUNDS = 3
     private const val DEVICE_BUDGET_MS = 120_000L
     private const val PRESET_GAP_MIN = 2L
     private const val LIT_POLL_MS = 120_000L
     private const val LIT_GIVE_UP_HOURS = 12L
     internal const val SOON_SEC = 90L
+    /** A due direct order older than this is no longer carried into the next sync's list (it's too late to be useful). */
+    internal const val CARRY_MAX_MIN = 10L
     /** The switch's answer to a rule that fires at the same time as one it already holds ("rule is conflict"). */
     private const val ERR_CONFLICT = -12
     private val WHEN = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a", Locale.US)
@@ -92,6 +98,23 @@ object RuleSync {
     ): Pair<List<RuleEvent>, List<RuleEvent>> {
         val limit = now.plusSeconds(SOON_SEC)
         return events.partition { !it.at.isAfter(limit) && !locked(it.at) }
+    }
+
+    /**
+     * The direct orders for the new list: [fresh] plus those of the old list ([pending]) that are already due by [now], not older than
+     * [CARRY_MAX_MIN], and whose rule still exists ([live]). The new sync's plan starts at [now], so without this an order due a few
+     * seconds earlier (still waiting for its retry, or not reached yet) would be dropped and never done. Each order once, by time
+     * (pure, unit-tested).
+     */
+    internal fun carryOver(
+        pending: List<RuleEvent>,
+        fresh: List<RuleEvent>,
+        now: LocalDateTime,
+        live: (RuleEvent) -> Boolean,
+    ): List<RuleEvent> {
+        val oldest = now.minusMinutes(CARRY_MAX_MIN)
+        val kept = pending.filter { !it.at.isAfter(now) && !it.at.isBefore(oldest) && live(it) }
+        return (kept + fresh).distinctBy { Triple(it.deviceId, it.at, it.on) }.sortedBy { it.at }
     }
 
     private fun runLocked(cfg: LightConfig, planner: LightPlanner): SyncReport {
@@ -145,7 +168,8 @@ object RuleSync {
             reports[dev.id] = r
         }
         if (rules.isNotEmpty()) schedulePresets(events)
-        runDirect(soon)
+        val liveRules = rules.map { it.id }.toSet()
+        runDirect(soon, ldt, { it.ruleId in liveRules && it.deviceId in ids }) { planner.locked(it) }
 
         val notes = ArrayList<String>()
         notes += dupNotes
@@ -348,21 +372,43 @@ object RuleSync {
 
     // ------------------------------------------------------------------ orders done directly
 
+    private fun directDone(e: RuleEvent) {
+        synchronized(presetLock) { directPending = directPending - e }
+    }
+
     /**
-     * Carries out [orders] (from [splitSoon]) at their time: the level first, then on, so the light comes straight up at it. Replaced
-     * by the next sync's list; an order done twice does no harm (on is on).
+     * Carries out [fresh] (from [splitSoon]) and the old list's orders that are due but not done yet ([carryOver]) at their time: the
+     * level first, then on, so the light comes straight up at it. Replaces the previous list; an order done twice does no harm (on is
+     * on). Before every attempt, an order (or its retry) that now falls in the Shabbos / Yom Tov window ([locked]) is dropped.
      */
-    private fun runDirect(orders: List<RuleEvent>) {
+    private fun runDirect(
+        fresh: List<RuleEvent>,
+        now: LocalDateTime,
+        live: (RuleEvent) -> Boolean,
+        locked: (LocalDateTime) -> Boolean,
+    ) {
         synchronized(presetLock) {
             directJob?.cancel()
             directJob = null
+            val orders = carryOver(directPending, fresh, now, live)
+            directPending = orders
             if (orders.isEmpty()) return
             directJob = scope.launch {
-                for (e in orders.sortedBy { it.at }) {
+                order@ for (e in orders) {
                     val wait = Duration.between(LocalDateTime.now(), e.at).toMillis()
                     if (wait > 0) delay(wait)
-                    val dev = presetDevice(e.deviceId) ?: continue
+                    val dev = presetDevice(e.deviceId)
+                    if (dev == null) {
+                        directDone(e)
+                        continue
+                    }
+                    val what = if (e.on) "on" else "off"
                     for (attempt in 0..BACKOFF.size) {
+                        if (locked(LocalDateTime.now())) {
+                            LightStore.appendLog("${dev.name}: not turned $what by CamDeck, because Shabbos / Yom Tov has started")
+                            directDone(e)
+                            continue@order
+                        }
                         try {
                             val c = LegacyKasaClient(dev.ip)
                             if (e.on) {
@@ -371,18 +417,19 @@ object RuleSync {
                             } else {
                                 c.setOn(false)
                             }
-                            LightStore.appendLog("${dev.name}: turned ${if (e.on) "on" else "off"} by CamDeck (due too soon for a switch rule)")
+                            LightStore.appendLog("${dev.name}: turned $what by CamDeck (due too soon for a switch rule)")
                             break
                         } catch (x: kotlinx.coroutines.CancellationException) {
                             throw x
                         } catch (x: Exception) {
                             if (attempt == BACKOFF.size) {
-                                LightStore.appendLog("${dev.name}: couldn't turn it ${if (e.on) "on" else "off"} (${x.message ?: x.javaClass.simpleName})")
+                                LightStore.appendLog("${dev.name}: couldn't turn it $what (${x.message ?: x.javaClass.simpleName})")
                             } else {
                                 delay(BACKOFF[attempt])
                             }
                         }
                     }
+                    directDone(e)
                 }
             }
         }
@@ -426,6 +473,7 @@ object RuleSync {
             presetJob = null
             directJob?.cancel()
             directJob = null
+            directPending = emptyList()
         }
     }
 
