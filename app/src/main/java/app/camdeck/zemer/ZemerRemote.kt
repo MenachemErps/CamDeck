@@ -28,7 +28,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
-import java.time.DayOfWeek
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -105,8 +104,8 @@ object ZemerLock {
  * which switch to the main thread themselves.
  *
  * Stability: the player callback and the five-second check run on the main thread, where an uncaught error closes the app. Both are
- * now wrapped and log the error instead. If working out the Shabbos / Yom Tov lock itself fails, Friday afternoon and Saturday count
- * as locked (the same safe side as CamDeck's own player); before, that error came out of every control button and the callback.
+ * wrapped and log the error instead. The Shabbos / Yom Tov lock comes from [ShabbosGuard.blockedNow], which never throws and falls
+ * back to the plain Shabbos times itself when its full calculation fails, so it is safe to ask from every control button.
  */
 object ZemerRemote {
     const val PACKAGE = "com.jtech.zemer"
@@ -336,25 +335,6 @@ object ZemerRemote {
         return b.playWhenReady && (st == Player.STATE_READY || st == Player.STATE_BUFFERING)
     }
 
-    /**
-     * The Shabbos / Yom Tov lock in effect now, or null. If working it out fails, Friday from noon and Saturday count as locked (the
-     * same safe side as CamDeck's own player), and the failure is logged.
-     */
-    private fun lockNow(): ShabbosGuard.Window? = try {
-        ShabbosGuard.blockedNow()
-    } catch (e: Exception) {
-        EventLog.log("Zemer", "Shabbos check failed: " + e.javaClass.simpleName)
-        val now = LocalDateTime.now()
-        val dow = now.dayOfWeek
-        if (dow == DayOfWeek.FRIDAY && now.hour >= 12 || dow == DayOfWeek.SATURDAY) {
-            var fri = now.toLocalDate()
-            while (fri.dayOfWeek != DayOfWeek.FRIDAY) fri = fri.minusDays(1)
-            ShabbosGuard.Window(fri.atTime(12, 0), fri.plusDays(1).atTime(23, 59), true)
-        } else {
-            null
-        }
-    }
-
     private fun publish() {
         val b = browser
         val item = b?.currentMediaItem
@@ -430,7 +410,7 @@ object ZemerRemote {
             }
             return
         }
-        val lock = lockNow()
+        val lock = ShabbosGuard.blockedNow()
         if (lock != null) {
             clearChain()
             keepAllowed = null
@@ -471,7 +451,7 @@ object ZemerRemote {
     // ------------------------------------------------------------ controls (main thread). Each returns a message when it can't, else null.
 
     private fun shabbosMessage(): String? =
-        lockNow()?.let { "Music is locked for Shabbos / Yom Tov until " + whenText(it.end) + "." }
+        ShabbosGuard.blockedNow()?.let { "Music is locked for Shabbos / Yom Tov until " + whenText(it.end) + "." }
 
     private fun notConnected(): String {
         app?.let { ensureConnected(it) }
