@@ -34,6 +34,10 @@ import java.util.UUID
  *
  * Backup files sit in Download/CamDeck, where any file manager can open them, so they never hold
  * the Settings PIN or keys. Restoring keeps the tablet's current PIN and update settings.
+ *
+ * No automatic backup while the saved settings couldn't be read ([Prefs.loadFailed]): the app is then running on the
+ * defaults, and backing those up every day would, after [KEEP] days, have pruned every good backup, exactly the ones
+ * needed to restore. Backups resume once a backup is restored. "Back up now" in Settings still works if you ask for it.
  */
 object AutoBackup {
     private const val FOLDER = "CamDeck"
@@ -44,6 +48,7 @@ object AutoBackup {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     @Volatile private var started = false
+    @Volatile private var holdLogged = false
     private val _tick = MutableStateFlow(0)
     val tick: StateFlow<Int> = _tick
 
@@ -52,10 +57,23 @@ object AutoBackup {
     fun lastLine(): String = Prefs.getCache("autobackup_last").orEmpty()
     fun lastError(): String = Prefs.getCache("autobackup_err").orEmpty()
 
+    /** True while automatic backups must wait because the app is running on default settings. */
+    private fun holdForUnreadableSettings(): Boolean {
+        if (!Prefs.loadFailed) {
+            holdLogged = false
+            return false
+        }
+        if (!holdLogged) {
+            holdLogged = true
+            EventLog.log("Backup", "Automatic backup paused: saved settings couldn't be read, so backing up now would replace your good backups with the defaults. Restore a backup to resume.")
+        }
+        return true
+    }
+
     fun setFileBackup(context: Context, on: Boolean) {
         Prefs.putCache("autobackup_on", if (on) "1" else "0")
         _tick.value++
-        if (on) scope.launch { try { backupNow(context.applicationContext) } catch (_: Exception) {} }
+        if (on && !holdForUnreadableSettings()) scope.launch { try { backupNow(context.applicationContext) } catch (_: Exception) {} }
     }
 
     fun setCalendarSync(context: Context, on: Boolean) {
@@ -73,7 +91,7 @@ object AutoBackup {
             delay(60_000)
             while (true) {
                 try {
-                    if (fileBackupOn()) backupNow(app, force = false)
+                    if (fileBackupOn() && !holdForUnreadableSettings()) backupNow(app, force = false)
                     if (calendarSyncOn() && EventStore.canWrite(app) &&
                         Prefs.getCache("calsync_day") != LocalDate.now().toString()) {
                         // EventStore records the day only after a successful sync.
@@ -224,6 +242,8 @@ object AutoBackup {
                 eventsCalendarId = current.eventsCalendarId
             )
         }
+        // The settings in use are the user's again: the red warning goes away and automatic backups resume.
+        Prefs.clearLoadFailed()
         // Newer settings (older backups don't have them; then nothing changes).
         var extrasNote = ""
         root.optJSONObject("extras")?.let { ex ->
