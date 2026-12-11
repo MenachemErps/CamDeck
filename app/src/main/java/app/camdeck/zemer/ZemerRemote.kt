@@ -28,6 +28,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
+import java.time.DayOfWeek
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -102,6 +103,10 @@ object ZemerLock {
  * Everything here runs on the main thread: Media3 controllers may only be used from the thread they were built on, and throw
  * IllegalStateException anywhere else. Code that runs on another thread (the library sync) must go through the suspend functions below,
  * which switch to the main thread themselves.
+ *
+ * Stability: the player callback and the five-second check run on the main thread, where an uncaught error closes the app. Both are
+ * now wrapped and log the error instead. If working out the Shabbos / Yom Tov lock itself fails, Friday afternoon and Saturday count
+ * as locked (the same safe side as CamDeck's own player); before, that error came out of every control button and the callback.
  */
 object ZemerRemote {
     const val PACKAGE = "com.jtech.zemer"
@@ -288,14 +293,18 @@ object ZemerRemote {
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
-            // The albums are read whenever the queue, the song or the song's details change: Zemer fills in the details of the
-            // songs a little after it builds the queue, and a read taken only when the queue first changed missed them.
-            if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) {
-                harvest()
+            try {
+                if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
+                // The albums are read whenever the queue, the song or the song's details change: Zemer fills in the details of the
+                // songs a little after it builds the queue, and a read taken only when the queue first changed missed them.
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) {
+                    harvest()
+                }
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED)) retrim()
+                publish()
+            } catch (e: Exception) {
+                EventLog.log("Zemer", "Player update failed: " + e.javaClass.simpleName + ": " + e.message)
             }
-            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) retrim()
-            publish()
         }
     }
 
@@ -305,7 +314,11 @@ object ZemerRemote {
                 polling = false
                 return
             }
-            enforce()
+            try {
+                enforce()
+            } catch (e: Exception) {
+                EventLog.log("Zemer", "Check failed: " + e.javaClass.simpleName + ": " + e.message)
+            }
             main.postDelayed(this, 5_000L)
         }
     }
@@ -321,6 +334,25 @@ object ZemerRemote {
     private fun isActive(b: MediaBrowser): Boolean {
         val st = b.playbackState
         return b.playWhenReady && (st == Player.STATE_READY || st == Player.STATE_BUFFERING)
+    }
+
+    /**
+     * The Shabbos / Yom Tov lock in effect now, or null. If working it out fails, Friday from noon and Saturday count as locked (the
+     * same safe side as CamDeck's own player), and the failure is logged.
+     */
+    private fun lockNow(): ShabbosGuard.Window? = try {
+        ShabbosGuard.blockedNow()
+    } catch (e: Exception) {
+        EventLog.log("Zemer", "Shabbos check failed: " + e.javaClass.simpleName)
+        val now = LocalDateTime.now()
+        val dow = now.dayOfWeek
+        if (dow == DayOfWeek.FRIDAY && now.hour >= 12 || dow == DayOfWeek.SATURDAY) {
+            var fri = now.toLocalDate()
+            while (fri.dayOfWeek != DayOfWeek.FRIDAY) fri = fri.minusDays(1)
+            ShabbosGuard.Window(fri.atTime(12, 0), fri.plusDays(1).atTime(23, 59), true)
+        } else {
+            null
+        }
     }
 
     private fun publish() {
@@ -398,7 +430,7 @@ object ZemerRemote {
             }
             return
         }
-        val lock = ShabbosGuard.blockedNow()
+        val lock = lockNow()
         if (lock != null) {
             clearChain()
             keepAllowed = null
@@ -439,7 +471,7 @@ object ZemerRemote {
     // ------------------------------------------------------------ controls (main thread). Each returns a message when it can't, else null.
 
     private fun shabbosMessage(): String? =
-        ShabbosGuard.blockedNow()?.let { "Music is locked for Shabbos / Yom Tov until " + whenText(it.end) + "." }
+        lockNow()?.let { "Music is locked for Shabbos / Yom Tov until " + whenText(it.end) + "." }
 
     private fun notConnected(): String {
         app?.let { ensureConnected(it) }
@@ -696,7 +728,14 @@ object ZemerRemote {
         }
     }
 
-    private val trimStep = Runnable { trim() }
+    private val trimStep = Runnable {
+        try {
+            trim()
+        } catch (e: Exception) {
+            trimAllowed = null
+            EventLog.log("Zemer", "Couldn't trim the queue: " + e.javaClass.simpleName)
+        }
+    }
 
     /** After a start: once Zemer has built the queue, keep only [allowed] in it, so an album plays as that album. */
     private fun scheduleTrim(allowed: Set<String>?) {
