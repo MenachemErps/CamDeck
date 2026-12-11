@@ -89,14 +89,17 @@ data class NetShare(
  *  - a subfolder the account can't open (or that vanished mid-scan) is skipped instead of failing the whole share;
  *  - NAS housekeeping folders (Synology @eaDir and #recycle, QNAP @Recycle, Windows recycle bins) are not searched, so
  *    deleted songs and thumbnails don't show up as music;
- *  - a connection that went stale while idle is dropped and the share is scanned once more with a fresh login.
+ *  - a connection that went stale while idle is dropped and the share is scanned once more with a fresh login;
+ *  - up to [MAX_FILES] songs per share, [MAX_DEPTH] folders deep (before: 5,000 and 8, silently). When a share has more, [notice]
+ *    says so, so a folder that looks short on the tablet is explained.
  *
- * Songs are listed by their tags once they have been read ([NetTags]), like other music players.
+ * Songs are listed by their tags once they have been read ([NetTags]), like other music players, and keep their file name for the
+ * PC-style folder view.
  */
 object NetShares {
     private const val KEY_ALIAS = "camdeck_smb"
-    private const val MAX_FILES = 5000
-    private const val MAX_DEPTH = 8
+    private const val MAX_FILES = 20_000
+    private const val MAX_DEPTH = 12
     val AUDIO = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "mka")
 
     /** NAS housekeeping folders: recycle bins and thumbnail stores, never music to list. Compared lowercase. */
@@ -105,7 +108,11 @@ object NetShares {
     private val _shares = MutableStateFlow<List<NetShare>>(emptyList())
     val shares: StateFlow<List<NetShare>> = _shares
     private val _status = MutableStateFlow("")
+    /** Shares that failed in the last scan (empty when all answered). A failed scan isn't saved. */
     val status: StateFlow<String> = _status
+    private val _notice = MutableStateFlow("")
+    /** Shares that answered but had more songs than are listed (the scan is still saved). */
+    val notice: StateFlow<String> = _notice
     @Volatile private var loaded = false
     private val listLock = Any()
     private val connLock = Any()
@@ -368,6 +375,7 @@ object NetShares {
             folder = browserFolder(s, dir),
             trackNo = t?.trackNo ?: 0,
             albumArtist = albumArtist,
+            file = name,
         )
     }
 
@@ -428,6 +436,7 @@ object NetShares {
         NetTags.load(MusicCache.context)
         val all = ArrayList<MusicPlayer.Track>()
         val problems = ArrayList<String>()
+        val notes = ArrayList<String>()
         val unread = ArrayList<NetTags.Pending>()
         for (s in _shares.value) {
             ensureActive()
@@ -451,6 +460,9 @@ object NetShares {
             val err = failure
             if (err == null) {
                 EventLog.log("Music", "Network share ${s.label}: ${found.size} tracks")
+                if (found.size >= MAX_FILES) {
+                    notes += "${s.label}: only the first ${"%,d".format(MAX_FILES)} songs are listed. Choose a smaller starting folder in Settings \u2192 Music to see the rest."
+                }
             } else {
                 problems += "${s.label}: ${err.message ?: friendly(err)}"
                 EventLog.log("Music", "Network share ${s.label} failed: ${err.javaClass.simpleName}")
@@ -460,6 +472,7 @@ object NetShares {
             unread += pending
         }
         _status.value = problems.joinToString("\n")
+        _notice.value = notes.joinToString("\n")
         NetTags.queue(MusicCache.context, unread)
         all
     }
