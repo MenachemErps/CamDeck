@@ -97,9 +97,9 @@ dependencies {
     // Invitation scanner: reads camera/gallery EXIF orientation (JPEG and HEIC) to turn photos upright
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     // Invitation scanner: camera inside the app (front camera first)
-    implementation("androidx.camera:camera-camera2:1.4.2")
-    implementation("androidx.camera:camera-lifecycle:1.4.2")
-    implementation("androidx.camera:camera-view:1.4.2")
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
 
     // Video engines (open source, not rebuilt here)
     implementation("org.videolan.android:libvlc-all:3.6.0")          // LGPL-2.1
