@@ -79,6 +79,22 @@ private val CompactButton = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
  */
 private fun songArtist(t: MusicPlayer.Track): String = t.artist.trim().ifBlank { ArtistGroups.UNKNOWN }
 
+/** Where a song is, best first: the tablet (no connection needed), a network share, Zemer. Orders All folders and album copies. */
+private fun sourceRank(t: MusicPlayer.Track): Int = if (t.isZemer) 2 else if (t.isNetwork) 1 else 0
+
+/**
+ * What makes two albums copies of one album for [AlbumMerge]: the same name and the same artist line, ignoring case and spacing.
+ * None for songs with no album, Zemer's "Other songs" or no artist.
+ */
+private fun albumMergeKey(g: List<MusicPlayer.Track>): String? {
+    val first = g.first()
+    val name = first.album.trim()
+    if (first.albumId == ArtistGroups.NO_ALBUM || name.isEmpty() || name.equals(ZemerNames.OTHER, ignoreCase = true)) return null
+    val artist = albumArtistLine(g)
+    if (artist.isBlank()) return null
+    return ArtistGroups.key(name) + "\u0000" + ArtistGroups.key(artist)
+}
+
 /** Songs inside one album: the album's own order, then title in natural order (2 before 10). */
 private val inAlbumOrder: Comparator<MusicPlayer.Track> =
     compareBy<MusicPlayer.Track> { trackOrder(it) }.thenComparator { a, b -> NaturalOrder.compare(a.title, b.title) }
@@ -126,7 +142,7 @@ private fun folderSections(lib: List<MusicPlayer.Track>): List<FolderIndex.Secti
     FolderIndex.sections(
         lib,
         folderOf = { it.folder.ifBlank { MusicPlayer.TABLET_ROOT } },
-        rank = { t -> if (t.isZemer) 2 else if (t.isNetwork) 1 else 0 },
+        rank = ::sourceRank,
         order = { albumSorted(it) },
     )
 
@@ -137,6 +153,9 @@ private fun folderSections(lib: List<MusicPlayer.Track>): List<FolderIndex.Secti
  * network share at the top, then their folders, the way they're organised on disk; "All folders" lists every folder that holds songs,
  * grouped by source, with its cover. Artists, Songs and Albums are flat lists, except that tapping an artist opens its albums and
  * singles, and tapping an album opens its songs; a tapped song plays on through the list it was tapped in.
+ *
+ * An album that is in several places (tablet, share, Zemer) is shown once ([AlbumMerge]) in Home, Albums, Artists and Songs, and
+ * plays from the tablet when it is there. Folders always shows every file where it is.
  *
  * The top is kept small, so the list gets the room: one row with the five views and a search button (the search box only opens when
  * asked for, and replaces that row while it is open), and one row with Play all / Shuffle, Sort (Songs and Albums), All folders
@@ -197,29 +216,36 @@ internal fun MpLibrary(modifier: Modifier) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) lib else lib.filterIndexed { i, _ -> q in searchText[i] }
     }
-    val songs = remember(filtered, sort) { sortSongs(filtered, sort) }
+    // Albums in natural name order ("Vol. 2" before "Vol. 10"), each album in its own track order, with copies of one album in
+    // several places merged into the copy that plays best.
+    val merged = remember(filtered) {
+        val groups = filtered.groupBy { it.albumId }.values
+            .map { g -> albumSorted(g) }
+            .sortedWith { a, b -> NaturalOrder.compare(a.first().album, b.first().album) }
+        AlbumMerge.merge(groups, id = { it.first().albumId }, key = ::albumMergeKey, rank = { sourceRank(it.first()) })
+    }
+    val albums = merged.albums
+    // The songs without the hidden copies, for every view except Folders (which shows the files where they are).
+    val unique = remember(filtered, merged) {
+        if (merged.aliasOf.isEmpty()) filtered else filtered.filter { !merged.isHidden(it.albumId) }
+    }
+    val songs = remember(unique, sort) { sortSongs(unique, sort) }
     // A folder that no longer exists (after Refresh or removing a share): back to the top.
     val view = remember(lib, path) { folderView(lib, path) }
     LaunchedEffect(view, path) { if (path.isNotEmpty() && view.folders.isEmpty() && view.tracks.isEmpty() && lib.isNotEmpty()) path = "" }
     val showAllFolders = mode == LibMode.FOLDERS && allFolders && !searching
     val sections = remember(lib, showAllFolders) { if (showAllFolders) folderSections(lib) else emptyList() }
-    // Albums in natural name order ("Vol. 2" before "Vol. 10"), each album in its own track order.
-    val albums = remember(filtered) {
-        filtered.groupBy { it.albumId }.values
-            .map { g -> albumSorted(g) }
-            .sortedWith { a, b -> NaturalOrder.compare(a.first().album, b.first().album) }
-    }
     // The Albums list in the chosen order (by artist, or by name).
     val albumList = remember(albums, sort) { if (sort == LibSort.ARTIST) albumsByArtist(albums) else albums }
-    // The recent albums that still exist, newest first.
-    val recentAlbums = remember(albums, recentIds) {
+    // The recent albums that still exist, newest first (an entry saved for a hidden copy shows the album it is merged into).
+    val recentAlbums = remember(albums, recentIds, merged) {
         val byId = albums.associateBy { it.first().albumId }
-        recentIds.mapNotNull { byId[it] }
+        recentIds.map { merged.resolve(it) }.distinct().mapNotNull { byId[it] }
     }
     // Each album's album artist, from the whole library so that a search never moves a song to another artist.
     val albumArtistOf = remember(lib) { ArtistGroups.albumArtists(lib, albumId = { it.albumId }, albumArtist = { it.albumArtist }) }
-    val artists = remember(filtered, albumArtistOf) {
-        ArtistGroups.group(filtered, albumArtistOf, albumId = { it.albumId }, artist = { it.artist }, inGroup = artistOrder)
+    val artists = remember(unique, albumArtistOf) {
+        ArtistGroups.group(unique, albumArtistOf, albumId = { it.albumId }, artist = { it.artist }, inGroup = artistOrder)
     }
     // Go to album / artist / folder from the now-playing pane: open that place here, once the library is loaded.
     LaunchedEffect(navRequest, lib.isNotEmpty()) {
@@ -229,7 +255,8 @@ internal fun MpLibrary(modifier: Modifier) {
         searchOpen = false
         when (val t = r.target) {
             is MusicNav.Target.Album -> {
-                modeName = LibMode.ALBUMS.name; openArtist = null; openAlbum = t.albumId; noteAlbum(t.albumId)
+                val id = merged.resolve(t.albumId)
+                modeName = LibMode.ALBUMS.name; openArtist = null; openAlbum = id; noteAlbum(id)
             }
             is MusicNav.Target.Artist -> {
                 modeName = LibMode.ARTISTS.name; openAlbum = null; openArtist = ArtistGroups.keyOf(albumArtistOf, t.albumId, t.artist)
@@ -242,7 +269,7 @@ internal fun MpLibrary(modifier: Modifier) {
     }
     // The open artist (its songs), its albums and singles, and the open album (its songs). Null when nothing is open.
     val openArtistKey = openArtist
-    val openAlbumId = openAlbum
+    val openAlbumId = openAlbum?.let { merged.resolve(it) }
     val openArtistGroup: ArtistGroups.Group<MusicPlayer.Track>? = remember(artists, openArtistKey, mode) {
         if (mode != LibMode.ARTISTS || openArtistKey == null) null else artists.firstOrNull { it.key == openArtistKey }
     }
@@ -266,13 +293,13 @@ internal fun MpLibrary(modifier: Modifier) {
     // A new list starts at its top.
     LaunchedEffect(modeName, openArtistKey, openAlbumId, path, sortName, allFolders) { listState.scrollToItem(0) }
     // What "Play all" / "Shuffle" play: the open album or artist, the open folder (and everything below it), or the list shown.
-    val playable = remember(lib, filtered, songs, mode, path, searching, openAlbumTracks, artistTracks, showAllFolders) {
+    val playable = remember(lib, unique, songs, mode, path, searching, openAlbumTracks, artistTracks, showAllFolders) {
         when {
             searching || mode == LibMode.SONGS -> songs
             openAlbumTracks != null -> openAlbumTracks
             artistTracks != null -> artistTracks
             mode == LibMode.FOLDERS -> tracksUnder(lib, if (showAllFolders) "" else path)
-            else -> filtered
+            else -> unique
         }
     }
     // The letter bar: which letters the list shown has, and where each starts. Empty when that list has no letter bar.
@@ -414,10 +441,10 @@ internal fun MpLibrary(modifier: Modifier) {
         if (mode == LibMode.HOME && !searching && openAlbumTracks == null && lib.isNotEmpty()) {
             // The first page: every album from every source as a grid of covers. Tap a tile to open it.
             MpAlbumHome(
-                albums, recent = recentAlbums, canPlay = !locked, modifier = Modifier.weight(1f).fillMaxWidth(),
+                albums, merged = merged, recent = recentAlbums, canPlay = !locked, modifier = Modifier.weight(1f).fillMaxWidth(),
                 onOpen = { id -> noteAlbum(id); openAlbum = id; AppState.touch() },
                 onPlay = { g -> noteAlbum(g.first().albumId); MusicPlayer.setShuffle(false); MusicPlayer.playQueue(g, 0, whole = true) },
-                onForget = { id -> saveRecent(RecentAlbums.remove(recentIds, id)) },
+                onForget = { id -> saveRecent(RecentAlbums.remove(recentIds, id, merged::resolve)) },
                 onClearRecent = { saveRecent(emptyList()) },
             )
         } else Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -508,9 +535,7 @@ internal fun MpLibrary(modifier: Modifier) {
                     showAllFolders -> {
                         // Every folder that holds songs, under its source. Tap one to open it in the tree.
                         sections.forEach { s ->
-                            item(key = "fs_" + s.root) {
-                                MpSectionLabel(Bidi.ltrLine(s.root) + " \u00B7 " + s.folders.size + if (s.folders.size == 1) " folder" else " folders")
-                            }
+                            item(key = "fs_" + s.root) { MpSectionLabel(folderSectionLabel(Bidi.ltrLine(s.root), s.folders.size)) }
                             items(s.folders, key = { "fa_" + it.path }) { f ->
                                 MpFolderAlbumRow(
                                     f, canPlay = !locked,
