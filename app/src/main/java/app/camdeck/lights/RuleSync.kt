@@ -29,6 +29,10 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
 /**
  * Runs the light rules ([SmartRule]) on the legacy (port 9999) switches. Called by [LightSync] when [LightStore.rulesMode] is on.
  *
+ * Which switches: only those marked [LightDevice.legacy]. Switches added on the rules screen are marked when added. A switch saved
+ * before the mark existed (or added on the Kasa-account screen) is checked quickly on port 9999 at each sync and marked once it
+ * answers; a Kasa / Tapo switch that doesn't answer there is left to the older plan and never sets off a network search.
+ *
  * Writing: the orders of the next 7 days become one-time rules on each switch, plus the weekly backup rules; stale and spent CamDeck
  * rules are deleted; rules made in another app are never touched. After writing, the switch is read back and the difference applied
  * again, at most [ROUNDS] times, so a lost answer never leads to a blind repeat. Before every write the switch must still be on
@@ -55,6 +59,12 @@ object RuleSync {
 
     fun run(cfg: LightConfig, planner: LightPlanner): SyncReport {
         val now = System.currentTimeMillis()
+        markLegacy(cfg.devices)
+        val devices = LightStore.config.value.devices.filter { it.legacy }
+        if (devices.isEmpty()) {
+            cancelPresets()
+            return SyncReport(now, false, "No port-9999 switches yet. Add them under Switches (Find switches, or Add by IP).")
+        }
         val all = LightStore.rules.value
         val rules = all.filter { it.enabled && it.actions.isNotEmpty() }
         if (rules.isNotEmpty() && !planner.hasLocation && rules.any { it.time.base != TimeBase.CLOCK }) {
@@ -62,18 +72,18 @@ object RuleSync {
         }
         if (rules.isEmpty()) cancelPresets()
         val ldt = LocalDateTime.now()
-        val ids = cfg.devices.map { it.id }.toSet()
+        val ids = devices.map { it.id }.toSet()
         val comp = RuleCompiler.compile(rules, PlannerCalendar(planner), ldt, ldt.plusDays(7))
         val events = comp.events.filter { it.deviceId in ids }
         val bk = RuleCompiler.backups(rules, Prefs.current.candleMinutes)
         val want = LegacyPlan.want(events, bk.rules.filter { it.deviceId in ids }, ldt.toLocalDate())
         val ruleNames = all.associate { it.id to it.name }
-        val devNames = cfg.devices.associate { it.id to it.name }
+        val devNames = devices.associate { it.id to it.name }
 
         val reports = LinkedHashMap<String, DeviceReport>()
         var stopped = false
         var found: Map<String, String>? = null
-        for (dev0 in cfg.devices) {
+        for (dev0 in devices) {
             if (stopped || planner.locked(LocalDateTime.now())) {
                 stopped = true
                 reports[dev0.id] = DeviceReport(dev0.id, false, "Not written: Shabbos / Yom Tov is about to start.")
@@ -114,6 +124,23 @@ object RuleSync {
         }
         EventLog.log("Lights", summary)
         return SyncReport(System.currentTimeMillis(), bad == 0 && rules.isNotEmpty(), summary, reports, real = true, notes = notes)
+    }
+
+    /** Marks every unmarked switch that answers on port 9999 (a quick port check first, so Kasa / Tapo switches cost under a second). */
+    private fun markLegacy(devs: List<LightDevice>) {
+        for (d in devs) {
+            if (d.legacy || d.ip.isBlank()) continue
+            val answers = open9999(d.ip, 800) && try {
+                LegacyKasaClient(d.ip, timeoutMs = 3_000).sysinfo()
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (answers) {
+                LightStore.update { c -> c.copy(devices = c.devices.map { if (it.id == d.id) it.copy(legacy = true) else it }) }
+                LightStore.appendLog("${d.name} answers on port 9999, so the light rules use it now.")
+            }
+        }
     }
 
     private fun describe(e: RuleEvent, ruleNames: Map<String, String>): String {
@@ -233,7 +260,7 @@ object RuleSync {
         val rules = LightStore.rules.value.filter { it.enabled && it.actions.isNotEmpty() }
         if (rules.isEmpty()) return
         val ldt = LocalDateTime.now()
-        val ids = cfg.devices.map { it.id }.toSet()
+        val ids = cfg.devices.filter { it.legacy }.map { it.id }.toSet()
         val comp = RuleCompiler.compile(rules, PlannerCalendar(planner), ldt, ldt.plusDays(7))
         schedulePresets(comp.events.filter { it.deviceId in ids })
     }
@@ -248,7 +275,7 @@ object RuleSync {
                     if (wait > 0) delay(wait)
                     val cfg = LightStore.config.value
                     if (!cfg.enabled || !LightStore.rulesMode.value) return@launch
-                    val dev = cfg.devices.firstOrNull { it.id == a.deviceId } ?: continue
+                    val dev = cfg.devices.firstOrNull { it.id == a.deviceId && it.legacy } ?: continue
                     for (attempt in 0..BACKOFF.size) {
                         try {
                             applyAct(dev.ip, a)
@@ -289,6 +316,7 @@ object RuleSync {
         ip = ip,
         name = info.optString("alias").ifBlank { ip },
         model = info.optString("model"),
+        legacy = true,
     )
 
     /** Adds one legacy switch by its IP address. */

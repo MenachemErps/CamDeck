@@ -18,8 +18,12 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** One Kasa switch CamDeck manages. [id] is its MAC address, which doesn't change when its IP does. */
-data class LightDevice(val id: String, val ip: String, val name: String, val model: String)
+/**
+ * One Kasa switch CamDeck manages. [id] is its MAC address, which doesn't change when its IP does. [legacy]: it answers on the local
+ * port 9999 (added from the rules screen, or found to answer there), so rules mode uses it; otherwise it belongs to the older
+ * Kasa-account plan.
+ */
+data class LightDevice(val id: String, val ip: String, val name: String, val model: String, val legacy: Boolean = false)
 
 /** Which plan a holy day uses. A day that is both Shabbos and Yom Tov uses the Yom Tov plan. */
 enum class Occasion(val label: String) {
@@ -77,7 +81,7 @@ enum class PasswordState { NONE, OK, UNREADABLE }
  * never touches the ones made in the Kasa app.
  *
  * The light rules ([rules], Smart-Action style) are used when [rulesMode] is on (the default): they run on the legacy (port 9999)
- * switches through [RuleSync]. The older step plan ([LightConfig.steps]) is used only when it is off.
+ * switches ([LightDevice.legacy]) through [RuleSync]. The older step plan ([LightConfig.steps]) is used only when it is off.
  */
 object LightStore {
     private const val FILE = "camdeck_lights"
@@ -243,7 +247,7 @@ object LightStore {
     private fun toJson(c: LightConfig): JSONObject {
         val devices = JSONArray()
         c.devices.forEach { d ->
-            devices.put(JSONObject().put("id", d.id).put("ip", d.ip).put("name", d.name).put("model", d.model))
+            devices.put(JSONObject().put("id", d.id).put("ip", d.ip).put("name", d.name).put("model", d.model).put("legacy", d.legacy))
         }
         val steps = JSONArray()
         c.steps.forEach { s ->
@@ -262,7 +266,9 @@ object LightStore {
         o.optJSONArray("devices")?.let { a ->
             for (i in 0 until a.length()) {
                 val d = a.optJSONObject(i) ?: continue
-                devices += LightDevice(d.optString("id"), d.optString("ip"), d.optString("name"), d.optString("model"))
+                devices += LightDevice(
+                    d.optString("id"), d.optString("ip"), d.optString("name"), d.optString("model"), d.optBoolean("legacy", false),
+                )
             }
         }
         val steps = ArrayList<LightStep>()
