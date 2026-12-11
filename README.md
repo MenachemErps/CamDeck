@@ -22,9 +22,11 @@ CamDeck turns an Android tablet into an always-on wall display: one or more live
 
 **Calendar and events.** A month card with Hebrew dates and holidays, drawn with filled tonal cells (today, holidays and Shabbos get their own fill) and a weekday band, plus a full calendar with labeled month navigation and a selected-day schedule that sits below the grid on narrow screens. Events come from the tablet's calendars and from CamDeck's own event list, which can be synced to a tablet calendar without displaying a second copy in CamDeck. The event editor puts the invitation photo above the form on narrow screens, and its date and time pickers follow the app theme.
 
-**Invitation scanner (optional).** Photograph an invitation and an AI model of your choice (OpenAI, Google Gemini, Anthropic or OpenRouter, with your own API key) fills in the event. Hebrew dates are converted on the tablet, not by the AI, and nothing is saved until you review it.
+**Invitation scanner (optional).** Photograph an invitation and an AI model of your choice (OpenAI, Google Gemini, Anthropic or OpenRouter, with your own API key) fills in the event. Hebrew dates are converted on the tablet, not by the AI, and nothing is saved until you review it. With **Settings → Calendar & events → Titles: family names only** on (the default), the title shows just the two sides' family names, groom's side first: `חתונה: כהן - לוי` or `Wedding: Cohen - Levi` (one name when both sides share it, or for a bar mitzvah or bris). The full names go in the event's notes. When no family name is printed, the AI's own title is used; turn the switch off to always use it.
 
 **Fact of the day and Friday vort (optional).** Using the same AI key: an interesting fact about the Hebrew date, and on Fridays a short vort on the parsha. Limited to two requests of each per day; answers are saved.
+
+**Shabbos lighting (testing).** CamDeck can run your lights from rules you make yourself, like the Smart Actions in the Kasa / Tapo apps: "turn the dining room on at candle lighting, off 2 hours after shkiah, on Shabbos and Yom Tov", with times by the clock or by zmanim and an optional brightness. It works with Kasa switches that answer on the local network (port 9999, such as the HS220 dimmer), added under **Switches** (Find switches, Add by IP, or your own subnet). CamDeck writes the next seven days onto each switch as its own schedule, plus weekly backup rules, and reads them back to check, so the lights still switch if the tablet or the internet is off. Nothing is written to a switch from an hour before candle lighting until Shabbos / Yom Tov ends. An order due within about 90 seconds of a sync is carried out by CamDeck itself instead. Brightness is set while the light is off, so it comes on at the right level. CamDeck only touches rules it made (named `camdeck:`); a schedule from another app at the same minute is reported, not removed. The rules screen shows a 3-week preview and, per switch, a Test dialog and what went wrong (for example a switch clock that is off, or a time the switch refused). Kasa-account and Tapo switches keep the older setup. This has not yet run against a real switch; details in [docs/lights.md](docs/lights.md).
 
 **Music and photos.** The music browser highlights the current folder and has labeled navigation. The photo tile shows pictures from your Immich server in one of two ways (**Settings → Photos → Which photos**):
 
@@ -76,7 +78,7 @@ These broadcasts are only accepted from the adb shell.
 
 Settings → **Updates** checks this repository's Releases and installs newer APKs (Android shows a confirmation unless CamDeck is device owner). You can point it at your own fork. Android only accepts an update signed with the same key as the installed app.
 
-Every merge to `main` that builds publishes a new release (`v1.0.<build number>`), so the newest one is always the one to install. See the Releases page for the list. None of the recent changes has been checked on the tablet yet; the checklist is in [docs/tablet-ui-acceptance.md](docs/tablet-ui-acceptance.md), and the plan for what comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
+Every merge to `main` that builds publishes a new release (`v1.0.<build number>`), so the newest one is always the one to install. See the Releases page for the list. None of the recent changes (including the lighting rules and the family-name invitation titles) has been checked on the tablet yet; the checklist is in [docs/tablet-ui-acceptance.md](docs/tablet-ui-acceptance.md), and the plan for what comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Building
 
@@ -103,7 +105,7 @@ Locally: JDK 17, Android SDK 36 and Gradle 8.14, then `gradle :app:testReleaseUn
 
 ## Privacy
 
-No ads, no analytics, no account. Camera addresses and logins, API keys, events and invitation photos are stored on the tablet. CamDeck contacts the services you configure, including camera, weather, zmanim, network music and Immich sources, plus GitHub for update checks. If you use an AI feature, CamDeck sends the request to your chosen provider; an invitation scan sends the photo for processing. Backup files contain camera addresses and logins (but no keys or PIN), so keep them private.
+No ads, no analytics, no account. Camera addresses and logins, API keys, events and invitation photos are stored on the tablet. CamDeck contacts the services you configure, including camera, weather, zmanim, network music and Immich sources, plus GitHub for update checks. The lighting rules talk only to the switches on your own network. If you use an AI feature, CamDeck sends the request to your chosen provider; an invitation scan sends the photo for processing. Backup files contain camera addresses and logins (but no keys or PIN), so keep them private.
 
 ## Data sources and licenses
 
