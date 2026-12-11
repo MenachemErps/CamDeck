@@ -625,8 +625,8 @@ fun InviteScannerOptions(s: AppSettings) {
     )
     SettingsCard {
         SwitchRow(
-            "Titles: last name first",
-            "\u05D7\u05EA\u05D5\u05E0\u05D4: \u05DB\u05D4\u05DF \u05DE\u05E9\u05D4 & \u05DC\u05D5\u05D9 \u05E9\u05E8\u05D4 / Wedding: Cohen Moshe & Levi Sarah. Off: the title as the scanner wrote it.",
+            "Titles: family names only",
+            "\u05D7\u05EA\u05D5\u05E0\u05D4: \u05DB\u05D4\u05DF - \u05DC\u05D5\u05D9 / Wedding: Cohen - Levi (groom's family first). Full names go in the notes. Off: the title as the scanner wrote it.",
             s.inviteLastFirst
         ) { v -> Prefs.update { it.copy(inviteLastFirst = v) } }
         SwitchRow("Camera icon on the month calendar", "One tap opens the camera to scan an invitation.", s.calScanIcon) { v ->
