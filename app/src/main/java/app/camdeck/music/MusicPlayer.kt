@@ -144,6 +144,8 @@ object MusicPlayer {
          * file's tags ([NetTags]). Use [listArtist] to read it.
          */
         val albumArtist: String = "",
+        /** The file's own name on disk ("03 - Name.mp3"), for the PC-style folder view; empty for Zemer songs. */
+        val file: String = "",
     ) {
         val isNetwork: Boolean get() = remote.isNotEmpty()
         val isZemer: Boolean get() = zemer.isNotEmpty()
@@ -302,12 +304,18 @@ object MusicPlayer {
     fun hasAudioPermission(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, audioPermission()) == PackageManager.PERMISSION_GRANTED
 
-    /** "Music/Nigunim/" or "/storage/emulated/0/Music/Nigunim/x.mp3" \u2192 "This tablet/Music/Nigunim". */
-    private fun localFolder(raw: String?, isData: Boolean): String {
+    /**
+     * "Music/Nigunim/" or "/storage/emulated/0/Music/Nigunim/x.mp3" \u2192 "This tablet/Music/Nigunim". A song on an SD card or USB drive
+     * goes under "This tablet/SD card/\u2026", as on older Android: before, on Android 10 and newer (which give only the path inside the
+     * card, [volume] says which card), an SD card's Music folder was mixed into the tablet's own Music folder.
+     */
+    private fun localFolder(raw: String?, isData: Boolean, volume: String?): String {
         var p = raw.orEmpty()
         if (isData) {
             p = p.substringBeforeLast('/', "")
             p = p.replace(Regex("^/storage/emulated/\\d+/?"), "").replace(Regex("^/storage/[^/]+/?"), "SD card/")
+        } else if (!volume.isNullOrBlank() && volume != "external_primary" && volume != "external") {
+            p = "SD card/" + p.trimStart('/')
         }
         p = p.trim('/')
         return if (p.isEmpty()) TABLET_ROOT else "$TABLET_ROOT/$p"
@@ -318,14 +326,19 @@ object MusicPlayer {
 
     private suspend fun loadLocal(ctx: Context): Pair<List<Track>, String?> = withContext(Dispatchers.IO) {
         val out = ArrayList<Track>()
-        // Everything 20 seconds or longer that isn't a ringtone, alarm or notification (so shiurim show too).
         val folderCol = if (Build.VERSION.SDK_INT >= 29) "relative_path" else "_data"
-        // "album_artist" is a column of the media library from Android 11 (API 30).
+        // "album_artist" is a column of the media library from Android 11 (API 30); "volume_name" (which card) from Android 10.
         val hasAlbumArtist = Build.VERSION.SDK_INT >= 30
+        val hasVolume = Build.VERSION.SDK_INT >= 29
         // "track" is the track tag (disc times 1000 plus track), so albums play in their real order, as in other music players.
-        val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration", folderCol, "track") +
-            (if (hasAlbumArtist) arrayOf("album_artist") else emptyArray())
-        val sel = "duration >= 20000 AND is_ringtone = 0 AND is_notification = 0 AND is_alarm = 0"
+        // "_display_name" is the file's name, which the folder view shows, like a PC.
+        val proj = arrayOf("_id", "title", "artist", "album", "album_id", "duration", folderCol, "track", "_display_name") +
+            (if (hasAlbumArtist) arrayOf("album_artist") else emptyArray()) +
+            (if (hasVolume) arrayOf("volume_name") else emptyArray())
+        val volumeCol = if (hasAlbumArtist) 10 else 9
+        // Everything 5 seconds or longer (or whose length Android doesn't know yet) that isn't a ringtone, alarm or notification.
+        // Before, songs under 20 seconds were left out, so a folder could look emptier here than on a PC.
+        val sel = "(duration IS NULL OR duration = 0 OR duration >= 5000) AND is_ringtone = 0 AND is_notification = 0 AND is_alarm = 0"
         try {
             ctx.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null, "title COLLATE NOCASE ASC")?.use { c ->
                 while (c.moveToNext()) {
@@ -335,10 +348,11 @@ object MusicPlayer {
                         artist = tagOrEmpty(c.getString(2)),
                         album = c.getString(3) ?: "",
                         albumId = c.getLong(4),
-                        durationMs = c.getLong(5),
-                        folder = localFolder(c.getString(6), folderCol == "_data"),
+                        durationMs = if (c.isNull(5)) 0L else c.getLong(5),
+                        folder = localFolder(c.getString(6), folderCol == "_data", if (hasVolume) c.getString(volumeCol) else null),
                         trackNo = (if (c.isNull(7)) 0 else c.getInt(7)).coerceAtLeast(0),
-                        albumArtist = if (hasAlbumArtist) tagOrEmpty(c.getString(8)) else "",
+                        file = c.getString(8) ?: "",
+                        albumArtist = if (hasAlbumArtist) tagOrEmpty(c.getString(9)) else "",
                     )
                 }
             }
@@ -385,7 +399,11 @@ object MusicPlayer {
             val zemer = ZemerLibrary.tracks.value
             val list = withContext(Dispatchers.Default) { (baseLibrary + zemer).distinctBy { it.id }.sortedBy { it.title.lowercase() } }
             _library.value = list
-            val problems = listOfNotNull(err?.let { "Couldn't read the tablet's music: $it" }, NetShares.status.value.ifBlank { null })
+            val problems = listOfNotNull(
+                err?.let { "Couldn't read the tablet's music: $it" },
+                NetShares.status.value.ifBlank { null },
+                NetShares.notice.value.ifBlank { null },
+            )
             _libraryStatus.value = when {
                 problems.isNotEmpty() -> problems.joinToString("\n")
                 list.isEmpty() -> "No music found."
@@ -462,7 +480,7 @@ object MusicPlayer {
         id = j.optLong("id"), title = j.optString("t").ifBlank { "Untitled" }, artist = j.optString("a"),
         album = j.optString("al"), albumId = j.optLong("ai"), durationMs = j.optLong("d"),
         remote = j.optString("r"), folder = j.optString("f"), trackNo = j.optInt("n").coerceAtLeast(0),
-        albumArtist = j.optString("aa"),
+        albumArtist = j.optString("aa"), file = j.optString("fn"),
     )
 
     /** The saved network list, or null when there is none, the shares changed, or it is a day old. */
@@ -1039,7 +1057,7 @@ object MusicPlayer {
 
     private fun trackJson(t: Track): JSONObject = JSONObject()
         .put("id", t.id).put("t", t.title).put("a", t.artist).put("al", t.album).put("ai", t.albumId)
-        .put("d", t.durationMs).put("r", t.remote).put("f", t.folder).put("n", t.trackNo).put("aa", t.albumArtist)
+        .put("d", t.durationMs).put("r", t.remote).put("f", t.folder).put("n", t.trackNo).put("aa", t.albumArtist).put("fn", t.file)
 
     /**
      * Saves where the music is. Two entries:
