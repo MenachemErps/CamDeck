@@ -45,7 +45,14 @@ internal class SmbMediaSource(
         if (used >= limit) throw IOException("read limit reached")
         val want = minOf(size.toLong(), length - position, NetBudget.CHUNK.toLong()).toInt()
         NetBudget.bulk.acquireBlocking(want)
-        val n = f.read(buffer, position, offset, want)
+        // Android's native reader expects an IOException; anything else from the SMB library is passed on as one.
+        val n = try {
+            f.read(buffer, position, offset, want)
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            throw IOException(e.message ?: "network read failed", e)
+        }
         if (n <= 0) return -1
         used += n
         return n
@@ -67,6 +74,13 @@ internal class SmbMediaSource(
  *  - What was read is kept on the tablet ([FILE]), so each file is read once. A file without readable tags is remembered as
  *    having none (it shows by its file name, as before) until it changes.
  *  - [embeddedPicture]: the cover inside a file, used by [MusicCache] when the album folder has no picture.
+ *
+ * Stability:
+ *  - A file the server won't open (no permission, locked, deleted since the scan) is remembered as having no tags and the
+ *    reading goes on. Before, it stopped all reading and dropped the list; files come in the same order every scan, so one such
+ *    file meant no song after it ever got its tags.
+ *  - A connection that went stale is renewed once before the reading stops for this round.
+ *  - Songs queued just as the reader was finishing are no longer left waiting for the next scan.
  */
 object NetTags {
     data class Tags(
@@ -96,7 +110,9 @@ object NetTags {
     @Volatile private var loaded = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pending = LinkedHashMap<String, Pending>()
+    /** The running reader; only read or changed while holding [pending]. */
     private var job: Job? = null
+    private val saveLock = Any()
 
     /** The tags of [remote] when they were read from this version of the file (same size and date), else null. */
     fun lookup(remote: String, size: Long, modified: Long): Tags? =
@@ -128,7 +144,8 @@ object NetTags {
         }
     }
 
-    private fun save(ctx: Context) {
+    /** Writes what is known. Locked: a finishing reader and a new one may both save, and they share the temporary file. */
+    private fun save(ctx: Context) = synchronized(saveLock) {
         try {
             val e = JSONObject()
             cache.entries.take(MAX_ENTRIES).forEach { (k, x) ->
@@ -159,15 +176,26 @@ object NetTags {
         EventLog.log("Music", "Reading the tags of ${list.size} network songs in the background")
     }
 
+    /**
+     * The next file to read, or null when there is none. Returning null also marks the reader as finished, in the same lock
+     * [queue] uses, so songs queued from now on start a new reader instead of waiting for one that is about to stop.
+     */
     private fun next(): Pending? = synchronized(pending) {
         val it = pending.entries.iterator()
         if (!it.hasNext()) {
+            job = null
             null
         } else {
             val p = it.next().value
             it.remove()
             p
         }
+    }
+
+    /** Gives up on this round: forgets the queue (the next scan queues it again) and lets [queue] start a new reader. */
+    private fun stopRound() = synchronized(pending) {
+        pending.clear()
+        job = null
     }
 
     private suspend fun drain(ctx: Context) {
@@ -178,15 +206,15 @@ object NetTags {
             val p = next() ?: break
             if (round % 25 == 0) NetBudget.awaitQuiet()
             val t = try {
-                readTags(NetShares.disk(p.shareId), p.path)
+                readOne(p)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
             if (t == null) {
-                // The share didn't answer: stop for now (the next scan queues the rest again).
-                synchronized(pending) { pending.clear() }
+                // The share didn't answer even on a fresh connection: stop for now (the next scan queues the rest again).
+                stopRound()
                 break
             }
             cache[p.remote] = Entry(p.size, p.modified, t)
@@ -203,6 +231,27 @@ object NetTags {
         save(ctx)
         EventLog.log("Music", "Read the tags of $total network songs ($withTags had tags)")
         if (round > 0) reload(ctx)
+    }
+
+    /**
+     * The tags of one queued file. A file the server refuses (missing, locked, no rights) gives empty tags, so it is skipped
+     * until it changes. Any other failure renews the connection and tries once more; a second failure is thrown.
+     */
+    private fun readOne(p: Pending): Tags = try {
+        readTags(NetShares.disk(p.shareId), p.path)
+    } catch (e: Exception) {
+        when {
+            SmbDataSource.isFileProblem(e) -> Tags()
+            SmbDataSource.wasInterrupted(e) -> throw e
+            else -> {
+                NetShares.invalidate(p.shareId)
+                try {
+                    readTags(NetShares.disk(p.shareId), p.path)
+                } catch (e2: Exception) {
+                    if (SmbDataSource.isFileProblem(e2)) Tags() else throw e2
+                }
+            }
+        }
     }
 
     /** Shows the new tags: the shares' folders are listed again (the tags come from the tablet, so this is quick). */
