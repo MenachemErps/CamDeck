@@ -5,6 +5,7 @@ import app.camdeck.data.AppSettings
 import app.camdeck.data.Prefs
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetUtil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -206,6 +207,10 @@ object HebcalMonth {
             _data.value = _data.value + (monthKey to parse(JSONObject(body)))
             fetchedAt[key] = System.currentTimeMillis()
             Prefs.putCache("hebcal_$key", body)
+        } catch (e: CancellationException) {
+            // The loop that asked was stopped (Settings opened, location changed): not a failed download. Before, this
+            // was logged as "Hebcal month ... failed" every time Settings was opened during a download.
+            throw e
         } catch (e: Exception) {
             EventLog.log("Calendar", "Hebcal month $ym failed: ${e.message}")
         }
