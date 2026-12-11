@@ -79,7 +79,8 @@ enum class PasswordState { NONE, OK, UNREADABLE }
 object LightStore {
     private const val FILE = "camdeck_lights"
     private const val LOG_LINES = 300
-    private var sp: SharedPreferences? = null
+    // Read from the sync thread and the screen; set once in init().
+    @Volatile private var sp: SharedPreferences? = null
     private val _config = MutableStateFlow(LightConfig())
     val config: StateFlow<LightConfig> = _config
     private val _log = MutableStateFlow<List<String>>(emptyList())
@@ -90,9 +91,15 @@ object LightStore {
         if (sp != null) return
         val p = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
         sp = p
+        val raw = p.getString("config", null)
+        var damaged = false
         _config.value = try {
-            parse(JSONObject(p.getString("config", null) ?: "{}"))
+            parse(JSONObject(raw ?: "{}"))
         } catch (_: Exception) {
+            // Keep the unreadable copy: the next change here would otherwise overwrite the only
+            // record of the switches and the plan.
+            damaged = true
+            if (raw != null) p.edit().putString("config_damaged", raw).apply()
             LightConfig()
         }
         _log.value = try {
@@ -100,6 +107,12 @@ object LightStore {
             (0 until a.length()).map { a.optString(it) }
         } catch (_: Exception) {
             emptyList()
+        }
+        if (damaged) {
+            appendLog(
+                "The saved lighting settings couldn't be read, so they start empty (a copy was kept). " +
+                    "Rules CamDeck already wrote stay on the switches; add the switches again to manage them."
+            )
         }
     }
 
@@ -119,8 +132,23 @@ object LightStore {
 
     fun password(): String = sp?.getString("pw", null)?.let { SecretBox.open(it) } ?: ""
     fun hasPassword(): Boolean = passwordState() == PasswordState.OK
-    fun setPassword(p: String) {
-        sp?.edit()?.putString("pw", SecretBox.seal(p))?.apply()
+
+    /** False when the password couldn't be encrypted or written (the tablet's key store failed); nothing changes then. */
+    fun setPassword(p: String): Boolean = try {
+        val sealed = SecretBox.seal(p)
+        sp?.edit()?.putString("pw", sealed)?.commit() == true
+    } catch (_: Exception) {
+        false
+    }
+
+    // ------------------------------------------------------------------ where to search
+
+    /** The network the switch search looks at ("192.168.20"), or "" for the network this tablet is on. */
+    fun scanSubnet(): String = sp?.getString("scan_subnet", null)?.let { LightSubnet.parse(it) } ?: ""
+
+    /** [prefix] from [LightSubnet.parse], or "" to go back to the tablet's own network. */
+    fun setScanSubnet(prefix: String) {
+        sp?.edit()?.putString("scan_subnet", prefix)?.apply()
     }
 
     // ------------------------------------------------------------------ rules on the switches
