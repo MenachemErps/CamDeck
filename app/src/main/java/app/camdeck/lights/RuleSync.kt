@@ -31,7 +31,8 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  *
  * Writing: the orders of the next 7 days become one-time rules on each switch, plus the weekly backup rules; stale and spent CamDeck
  * rules are deleted; rules made in another app are never touched. After writing, the switch is read back and the difference applied
- * again, at most [ROUNDS] times, so a lost answer never leads to a blind repeat.
+ * again, at most [ROUNDS] times, so a lost answer never leads to a blind repeat. Before every write the switch must still be on
+ * CamDeck's list, so removing a switch while a sync runs never leaves new CamDeck rules behind on it.
  *
  * Brightness: a switch rule can only turn on or off. So after every OFF (and right now) CamDeck sets the level the next ON should
  * have while the light is off (100% when that ON has no level), and an ON with a level also sets it if the light was already on.
@@ -128,6 +129,7 @@ object RuleSync {
         fun guard() {
             if (planner.locked(LocalDateTime.now())) throw RuleAbort("Stopped: Shabbos / Yom Tov is about to start. Nothing more was written.", true)
             if (System.currentTimeMillis() - t0 > DEVICE_BUDGET_MS) throw RuleAbort("Took too long; it will be tried again.", false)
+            if (LightStore.config.value.devices.none { it.id == dev.id }) throw RuleAbort("Removed from the list while it was being written.", false)
         }
         val c = LegacyKasaClient(dev.ip)
         return try {

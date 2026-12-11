@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -189,17 +190,13 @@ private fun mergeLegacy(old: List<LightDevice>, found: List<LightDevice>): List<
     return out
 }
 
-private fun dropLegacy(d: LightDevice) {
-    LightStore.update { c -> c.copy(devices = c.devices.filter { it.id != d.id }) }
-    LightStore.updateRules { l -> l.map { r -> r.copy(actions = r.actions.filter { it.deviceId != d.id }) } }
-    LightSync.requestSync()
-}
-
 @Composable
 internal fun LegacySwitchesSection(cfg: LightConfig) {
     val scope = rememberCoroutineScope()
+    val busy by LightSync.busy.collectAsState()
     var note by remember { mutableStateOf("") }
     var scanning by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
     var ipDraft by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf<LightDevice?>(null) }
     var netDraft by remember { mutableStateOf(LightStore.scanSubnet().let { if (it.isBlank()) "" else "$it.x" }) }
@@ -267,6 +264,7 @@ internal fun LegacySwitchesSection(cfg: LightConfig) {
             }
         }
         if (note.isNotBlank()) RHint(note)
+        if (busy) RHint("Writing to the switches right now; Remove is available again when that's done.")
         if (cfg.devices.isEmpty()) RHint("No switches yet.")
         cfg.devices.forEach { d ->
             Row(
@@ -279,18 +277,18 @@ internal fun LegacySwitchesSection(cfg: LightConfig) {
                     RHint("${d.model} \u00B7 ${d.ip}")
                 }
                 TextButton(onClick = { testing = d }) { Text("Test") }
-                TextButton(onClick = {
+                TextButton(enabled = !busy && !removing, onClick = {
+                    removing = true
                     note = "Removing ${d.name}\u2026"
                     scope.launch {
                         note = try {
-                            val msg = LegacyTools.clearDevice(d)
-                            dropLegacy(d)
-                            msg
+                            LegacyTools.forget(d)
                         } catch (e: Exception) {
-                            dropLegacy(d)
                             "${d.name} was taken off the list, but its CamDeck rules couldn't be removed (${e.message}). " +
                                 "Add it again and press Remove when it can be reached."
                         }
+                        LightSync.requestSync()
+                        removing = false
                     }
                 }) { Text("Remove") }
             }
@@ -363,6 +361,7 @@ private fun LegacyTestDialog(d: LightDevice, onDismiss: () -> Unit) {
 internal fun LightRulesSection(cfg: LightConfig) {
     val rules by LightStore.rules.collectAsState()
     var editing by remember { mutableStateOf<SmartRule?>(null) }
+    var deleting by remember { mutableStateOf<SmartRule?>(null) }
     RCard("2. Rules") {
         RHint(
             "Like Smart Actions: pick the switches, what each one does, and when. Rules for one particular Shabbos or Yom Tov " +
@@ -384,10 +383,7 @@ internal fun LightRulesSection(cfg: LightConfig) {
                 Switch(checked = r.enabled, onCheckedChange = { v -> saveRule(r.copy(enabled = v)) })
                 TextButton(onClick = { editing = r }) { Text("Edit") }
                 TextButton(onClick = { editing = r.copy(id = UUID.randomUUID().toString(), name = (r.name.ifBlank { "Rule" }) + " (copy)") }) { Text("Copy") }
-                TextButton(onClick = {
-                    LightStore.updateRules { l -> l.filter { it.id != r.id } }
-                    LightSync.requestSync()
-                }) { Text("Delete") }
+                TextButton(onClick = { deleting = r }) { Text("Delete") }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -403,6 +399,23 @@ internal fun LightRulesSection(cfg: LightConfig) {
     }
     editing?.let { r ->
         RuleEditorDialog(r, cfg.devices, onSave = { saveRule(it); editing = null }, onDismiss = { editing = null })
+    }
+    deleting?.let { r ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete this rule?") },
+            text = {
+                Text("\"${r.name.ifBlank { "Unnamed rule" }}\" will be deleted. CamDeck takes its orders off the switches at the next sync.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    LightStore.updateRules { l -> l.filter { it.id != r.id } }
+                    LightSync.requestSync()
+                    deleting = null
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
     }
 }
 
