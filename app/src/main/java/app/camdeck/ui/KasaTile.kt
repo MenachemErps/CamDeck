@@ -232,7 +232,7 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
     if (plan) {
         // Long enough to set things up; the screen also closes itself when left alone.
         LaunchedEffect(Unit) { AppState.suppressAutoReturn(15 * 60_000L) }
-        ShabbosLightingDialog { plan = false }
+        LightingDialog { plan = false }
     }
 }
 
