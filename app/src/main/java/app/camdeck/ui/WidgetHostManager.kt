@@ -25,7 +25,13 @@ class WidgetHostManager(private val activity: ComponentActivity) {
     private val host = AppWidgetHost(activity.applicationContext, HOST_ID)
 
     private val bindLauncher = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == Activity.RESULT_OK && pendingId != -1) configureOrFinish(pendingId) else cancelPending()
+        val id = resolvePending(res.data)
+        if (res.resultCode == Activity.RESULT_OK && id != -1) {
+            pendingId = id
+            configureOrFinish(id)
+        } else {
+            cancelPending(id)
+        }
     }
 
     data class Provider(val info: AppWidgetProviderInfo, val label: String, val appName: String)
@@ -47,7 +53,8 @@ class WidgetHostManager(private val activity: ComponentActivity) {
 
     fun add(info: AppWidgetProviderInfo) {
         AppState.suppressAutoReturn(3 * 60_000L)
-        // A widget left half-added by an earlier attempt is released first.
+        // Android's permission and setup screens cover the display, so add() can't run while one is open. A pending ID here
+        // was left by an attempt whose result never came back; release it so it doesn't stay reserved.
         cancelPending()
         val id = try {
             host.allocateAppWidgetId()
@@ -71,7 +78,7 @@ class WidgetHostManager(private val activity: ComponentActivity) {
     }
 
     private fun configureOrFinish(id: Int) {
-        val info = manager.getAppWidgetInfo(id)
+        val info = try { manager.getAppWidgetInfo(id) } catch (_: Exception) { null }
         if (info?.configure != null) {
             try {
                 host.startAppWidgetConfigureActivityForResult(activity, id, 0, REQ_CONFIGURE, null)
@@ -83,24 +90,40 @@ class WidgetHostManager(private val activity: ComponentActivity) {
         finish(id)
     }
 
-    fun onActivityResult(requestCode: Int, resultCode: Int) {
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent? = null) {
         if (requestCode != REQ_CONFIGURE) return
-        if (resultCode == Activity.RESULT_OK && pendingId != -1) finish(pendingId) else cancelPending()
+        val id = resolvePending(data)
+        if (resultCode == Activity.RESULT_OK && id != -1) finish(id) else cancelPending(id)
+    }
+
+    /**
+     * The widget this result is for. Normally the remembered pending ID; if Android killed and restarted CamDeck while its
+     * screen was open, that memory is gone, so use the widget ID Android put in the result instead.
+     */
+    private fun resolvePending(data: Intent?): Int {
+        if (pendingId != -1) return pendingId
+        return try { data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1) ?: -1 } catch (_: Exception) { -1 }
     }
 
     private fun finish(id: Int) {
-        val info = manager.getAppWidgetInfo(id)
+        val info = try { manager.getAppWidgetInfo(id) } catch (_: Exception) { null }
+        if (info == null) {
+            // The widget's app was removed or the bind didn't stick. A slot for it would only ever show "This card is gone".
+            EventLog.log("Widgets", "Widget $id has no provider; not added")
+            cancelPending(id)
+            return
+        }
         val density = activity.resources.displayMetrics.density
-        val minH = ((info?.minHeight ?: 0) / density).toInt()
+        val minH = (info.minHeight / density).toInt()
         val height = (minH + 24).coerceIn(110, 420)
         Prefs.update { s -> if (s.widgets.any { it.id == id }) s else s.copy(widgets = s.widgets + WidgetSlot(id, height)) }
-        EventLog.log("Widgets", "Added widget ${info?.provider?.flattenToShortString()}")
+        EventLog.log("Widgets", "Added widget ${info.provider?.flattenToShortString()}")
         pendingId = -1
     }
 
-    private fun cancelPending() {
-        val id = pendingId
-        if (id != -1) {
+    private fun cancelPending(id: Int = pendingId) {
+        // Never release an ID that is already saved as a slot.
+        if (id != -1 && Prefs.current.widgets.none { it.id == id }) {
             try { host.deleteAppWidgetId(id) } catch (_: Exception) {}
         }
         pendingId = -1
@@ -178,9 +201,10 @@ class WidgetHostManager(private val activity: ComponentActivity) {
 
         /**
          * The widget being added, while Android's permission or setup screen is open. Kept here, not in the
-         * WidgetHostManager: the screen can rotate (or the display restart) while that screen is open, which makes a
-         * new MainActivity and a new manager. Before, the new manager had no pending widget, so the result was
-         * ignored: the widget silently wasn't added and its reserved ID was never released.
+         * WidgetHostManager: the screen can rotate while that screen is open, which makes a new MainActivity and a new
+         * manager. Before, the new manager had no pending widget, so the result was ignored: the widget silently wasn't
+         * added and its reserved ID was never released. If the whole process is killed, this is lost too; then the ID comes
+         * from the result Android sends back (see resolvePending).
          */
         @Volatile private var pendingId = -1
     }

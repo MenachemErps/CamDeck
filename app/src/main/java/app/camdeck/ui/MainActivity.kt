@@ -140,7 +140,7 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        widgetHost.onActivityResult(requestCode, resultCode)
+        widgetHost.onActivityResult(requestCode, resultCode, data)
     }
 
     fun hideSystemBars() {
