@@ -81,4 +81,15 @@ object LegacyTools {
         LightStore.appendLog("Removed CamDeck's rules from ${dev.name}")
         "Removed $removed CamDeck rule(s) from ${dev.name}."
     }
+
+    /**
+     * Takes [dev] off CamDeck's list first, so a sync that is running stops writing to it ([RuleSync] checks the list before every
+     * write), and takes it out of every rule; then removes CamDeck's rules from the switch. Throws when they couldn't all be removed;
+     * the switch is off the list either way.
+     */
+    suspend fun forget(dev: LightDevice): String {
+        LightStore.update { c -> c.copy(devices = c.devices.filter { it.id != dev.id }) }
+        LightStore.updateRules { l -> l.map { r -> r.copy(actions = r.actions.filter { it.deviceId != dev.id }) } }
+        return clearDevice(dev)
+    }
 }
