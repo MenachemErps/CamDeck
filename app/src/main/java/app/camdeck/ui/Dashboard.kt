@@ -84,6 +84,7 @@ import app.camdeck.update.UpdateManager
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetBudget
 import app.camdeck.util.NetworkMonitor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.time.LocalDate
@@ -103,6 +104,23 @@ private object NetSchedule {
     @Volatile var weatherSig = ""
     @Volatile var zmanimSig = ""
 }
+
+/**
+ * Runs one step of a background refresh loop. An unexpected error (a bad server reply, a corrupt saved event, a
+ * missing permission) is logged and the loop carries on at its next turn. Before, an error that escaped a loop ended
+ * the whole app, and a few of those in a row put the display into safe mode. Cancellation (the loop's settings
+ * changed, the screen left) still stops the loop normally. Returns false when the step failed.
+ */
+private inline fun guarded(tag: String, block: () -> Unit): Boolean =
+    try {
+        block()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        EventLog.log(tag, "Refresh failed, will retry: ${e.javaClass.simpleName}: ${e.message}")
+        false
+    }
 
 @Composable
 fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () -> Unit) {
@@ -134,6 +152,7 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
     //   - the first downloads are spread a few seconds apart instead of all at once;
     //   - coming back from Settings, a Wi-Fi blip, or a re-drawn screen no longer re-downloads
     //     data that is still fresh (before, every one of those refetched weather and zmanim).
+    // Every step runs inside guarded(): one failed refresh is logged and retried, it never takes the display down.
     LaunchedEffect(settings.weatherLat, settings.weatherLon, settings.fahrenheit, settings.weatherSource, settings.googleWeatherKey, online) {
         val sig = listOf(settings.weatherSource, settings.weatherLat, settings.weatherLon, settings.fahrenheit, settings.googleWeatherKey).joinToString("|")
         while (true) {
@@ -143,17 +162,19 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
                 delay(WEATHER_EVERY - age)
                 continue
             }
+            var stepOk = true
             if (online) {
                 NetBudget.awaitQuiet()
-                WeatherRepository.refresh(settings)   // also gives sunset for the Hebrew date
-                NetSchedule.weatherSig = sig
+                // Also gives sunset for the Hebrew date.
+                stepOk = guarded("Weather") { WeatherRepository.refresh(settings) }
+                if (stepOk) NetSchedule.weatherSig = sig
             }
-            delay(if (WeatherRepository.error.value == null) WEATHER_EVERY else 5 * 60_000L)
+            delay(if (stepOk && WeatherRepository.error.value == null) WEATHER_EVERY else 5 * 60_000L)
         }
     }
     LaunchedEffect(agendaOn, settings.calendarIds, settings.calendarDays, settings.customEvents) {
         while (true) {
-            if (agendaOn) CalendarRepository.refresh(context, settings)
+            if (agendaOn) guarded("Calendar") { CalendarRepository.refresh(context, settings) }
             delay(5 * 60_000L)
         }
     }
@@ -166,7 +187,7 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
     }
     LaunchedEffect(settings.zSource, settings.zZip, settings.zCityId, settings.weatherLat, settings.weatherLon, zWanted, online) {
         if (!zWanted) return@LaunchedEffect
-        DailyZmanim.loadCache(context)
+        guarded("Zmanim") { DailyZmanim.loadCache(context) }
         val sig = listOf(settings.zSource, settings.zZip, settings.zCityId, settings.weatherLat, settings.weatherLon).joinToString("|")
         delay(3_000)
         while (true) {
@@ -177,7 +198,7 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
             var ok = true
             if (!fresh && online) {
                 NetBudget.awaitQuiet()
-                ok = DailyZmanim.refresh(context, Prefs.current)
+                if (!guarded("Zmanim") { ok = DailyZmanim.refresh(context, Prefs.current) }) ok = false
                 if (ok) NetSchedule.zmanimSig = sig
             }
             delay(if (ok) 60_000L else 5 * 60_000L)
@@ -186,15 +207,16 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
     // Last month, this month and next month of Hebcal data (parsha and holidays next to the date,
     // the week's candle lighting / Shabbos-ends zmanim, the Shabbos music lock), loaded even when the
     // month calendar card is hidden. Last month too, so a Yom Tov that started at the end of last
-    // month still locks the music after a restart early in the month.
+    // month still locks the music after a restart early in the month. Each month is tried on its own, so one bad
+    // month doesn't keep the others from loading.
     LaunchedEffect(settings.weatherLat, settings.weatherLon, settings.candleMinutes, online) {
         delay(6_000)
         while (true) {
             val ym = YearMonth.now()
             NetBudget.awaitQuiet()
-            HebcalMonth.load(ym.minusMonths(1), Prefs.current)
-            HebcalMonth.load(ym, Prefs.current)
-            HebcalMonth.load(ym.plusMonths(1), Prefs.current)
+            guarded("Hebcal") { HebcalMonth.load(ym.minusMonths(1), Prefs.current) }
+            guarded("Hebcal") { HebcalMonth.load(ym, Prefs.current) }
+            guarded("Hebcal") { HebcalMonth.load(ym.plusMonths(1), Prefs.current) }
             delay(3 * 3600_000L)
         }
     }
@@ -207,14 +229,17 @@ fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () 
         delay(120_000)
         while (true) {
             NetBudget.awaitQuiet()
-            val current = Prefs.current
-            val rel = UpdateManager.check(current, quiet = true)
-            val frozen = try { LightSync.planner().updateFrozen(LocalDateTime.now()) } catch (_: Exception) { false }
-            val waiting = rel != null && current.autoUpdate && frozen
-            if (rel != null && current.autoUpdate && !frozen && UpdateManager.canInstall(context)) {
-                UpdateManager.startInstall(context, current, rel, background = true)
-            } else if (waiting) {
-                EventLog.log("Update", "Automatic update waits until after Shabbos / Yom Tov")
+            var waiting = false
+            guarded("Update") {
+                val current = Prefs.current
+                val rel = UpdateManager.check(current, quiet = true)
+                val frozen = try { LightSync.planner().updateFrozen(LocalDateTime.now()) } catch (_: Exception) { false }
+                waiting = rel != null && current.autoUpdate && frozen
+                if (rel != null && current.autoUpdate && !frozen && UpdateManager.canInstall(context)) {
+                    UpdateManager.startInstall(context, current, rel, background = true)
+                } else if (waiting) {
+                    EventLog.log("Update", "Automatic update waits until after Shabbos / Yom Tov")
+                }
             }
             delay(if (waiting) 3600_000L else 6 * 3600_000L)
         }
