@@ -60,6 +60,10 @@ import kotlin.math.roundToInt
 internal fun classicCards(s: AppSettings): List<String> =
     (panelItems(s, Placement.SIDE) + panelItems(s, Placement.TOP) + panelItems(s, Placement.BOTTOM)).map { it.sizeKey }.distinct()
 
+/**
+ * The saved tiles, without any whose key is no longer valid. That is how retired tiles (the old "zemer" tile; Zemer is now a tab of
+ * the music player) disappear from a saved layout without a migration.
+ */
 internal fun homeTiles(s: AppSettings, x: Extras): List<HomeTile> {
     val valid = HomeLayout.BUILT_IN.toSet() + s.widgets.map { "w${it.id}" }
     val stored = x.homeTiles.filter { it.key in valid }
@@ -73,7 +77,7 @@ private fun tileTitle(key: String, context: android.content.Context): String {
 }
 
 private fun tileIcon(key: String) = when (key) {
-    "camera", "music", "zemer" -> Icons.Filled.PlayArrow
+    "camera", "music" -> Icons.Filled.PlayArrow
     "clock", "month" -> Icons.Filled.DateRange
     "weather" -> Icons.Filled.LocationOn
     "agenda" -> Icons.Filled.List
@@ -375,7 +379,6 @@ private fun TileContent(t: HomeTile, activity: MainActivity, settings: AppSettin
             BigClockTile(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         } else ClockTileBar(settings, updateReady, setupIncomplete, onOpenSettings, modifier)
         "kasa" -> KasaTile(activity, settings, modifier)
-        "zemer" -> ZemerTile(modifier)
         "music" -> if (tileW > tileH * 1.4f) MusicStrip(modifier) else PanelItemView(activity, settings, PanelItem.Music, compact = true, modifier = modifier)
         else -> {
             val item: PanelItem? = when (t.key) {
