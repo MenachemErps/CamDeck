@@ -40,11 +40,13 @@ class LegacyPlanTest {
         val want = LegacyPlan.want(listOf(on, off), emptyList(), fri).rules.getValue("dining")
         val stale = stored(LegacyRules.once("camdeck:o:202612111600:1", true, LocalDateTime.of(2026, 12, 11, 16, 0)), "S1")
         val spent = stored(LegacyRules.once(LegacyPlan.onceName(on), true, on.at), "S2").put("enable", 0)
-        val foreign = stored(LegacyRules.once("Porch", true, on.at), "F1")
+        val foreign = stored(LegacyRules.once("Porch", true, on.at.plusMinutes(1)), "F1")
         val present = stored(want[1], "P1")
         val d = LegacyPlan.diff(want, listOf(stale, spent, foreign, present))
         assertEquals(listOf(LegacyPlan.onceName(on)), d.add.map { it.getString("name") })
         assertEquals(listOf("S1", "S2"), d.deleteIds)
+        assertEquals(listOf("S2"), d.deleteFirst) // the spent copy holds the slot the new rule needs
+        assertTrue(d.blocked.isEmpty())
         assertEquals(1, d.kept)
     }
 

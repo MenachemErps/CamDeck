@@ -22,12 +22,16 @@ object LegacyTools {
             "schedules ${if (rules.enabled) "on" else "OFF"}. Its clock says $clock."
     }
 
+    /**
+     * Turns the light on at [brightness] or off. The level is set first: on an off light that doesn't turn it on (measured), so the
+     * light comes straight up at the new level instead of flashing at the old one.
+     */
     suspend fun setPower(dev: LightDevice, on: Boolean, brightness: Int): String = withContext(Dispatchers.IO) {
         val c = LegacyKasaClient(dev.ip)
         val b = brightness.coerceIn(1, 100)
         if (on) {
-            c.setOn(true)
             c.setBrightness(b)
+            c.setOn(true)
             "Turned on at $b%."
         } else {
             c.setOn(false)
@@ -60,26 +64,31 @@ object LegacyTools {
         }
     }
 
-    /** Deletes every CamDeck rule (name starts with camdeck:) from the switch and checks they are gone. */
+    /**
+     * Deletes every CamDeck rule (name starts with camdeck:) from the switch and checks they are gone. Waits for a sync that is writing
+     * to finish first ([RuleSync.exclusive]), so the sync can't put rules back in between.
+     */
     suspend fun clearDevice(dev: LightDevice): String = withContext(Dispatchers.IO) {
-        val c = LegacyKasaClient(dev.ip)
-        var removed = 0
-        for (round in 0 until 3) {
-            val mine = c.rules().list.filter { LegacyRules.isOwned(it) && it.optString("id").isNotBlank() }
-            if (mine.isEmpty()) break
-            for (r in mine) {
-                try {
-                    c.deleteRule(r.optString("id"))
-                    removed++
-                } catch (e: TpLinkException) {
-                    if (e.code != TpLinkClient.ERR_AMBIGUOUS) throw e
+        RuleSync.exclusive {
+            val c = LegacyKasaClient(dev.ip)
+            var removed = 0
+            for (round in 0 until 3) {
+                val mine = c.rules().list.filter { LegacyRules.isOwned(it) && it.optString("id").isNotBlank() }
+                if (mine.isEmpty()) break
+                for (r in mine) {
+                    try {
+                        c.deleteRule(r.optString("id"))
+                        removed++
+                    } catch (e: TpLinkException) {
+                        if (e.code != TpLinkClient.ERR_AMBIGUOUS) throw e
+                    }
                 }
             }
+            val still = c.rules().list.count { LegacyRules.isOwned(it) }
+            if (still > 0) throw TpLinkException("$still CamDeck rule(s) are still on ${dev.name}.")
+            LightStore.appendLog("Removed CamDeck's rules from ${dev.name}")
+            "Removed $removed CamDeck rule(s) from ${dev.name}."
         }
-        val still = c.rules().list.count { LegacyRules.isOwned(it) }
-        if (still > 0) throw TpLinkException("$still CamDeck rule(s) are still on ${dev.name}.")
-        LightStore.appendLog("Removed CamDeck's rules from ${dev.name}")
-        "Removed $removed CamDeck rule(s) from ${dev.name}."
     }
 
     /**

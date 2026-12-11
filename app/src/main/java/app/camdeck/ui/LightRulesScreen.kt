@@ -727,6 +727,7 @@ private fun RulesLightingDialog(onDismiss: () -> Unit) {
                                 for (d in targets) {
                                     lines += try { LegacyTools.clearDevice(d) } catch (e: Exception) { "${d.name}: ${e.message ?: "failed"}" }
                                 }
+                                lines += "\"Keep the switches up to date\" is now off, so CamDeck won't write rules again. Turn it back on to write them."
                                 note = lines.joinToString("\n")
                             }
                         }) { Text("Remove CamDeck's rules from all switches") }
