@@ -23,6 +23,8 @@ import org.json.JSONObject
  * If the saved settings can't be read, they are never overwritten with the defaults on start:
  * the unreadable text is kept as "settings_corrupt", the event log says so, and [loadFailed] is
  * set so the screen can show it. The stored settings are only replaced once a setting is changed.
+ * While [loadFailed] is set, automatic backups are paused (see AutoBackup), so the good backups from before aren't
+ * replaced with backups of the defaults. Restoring a backup clears it ([clearLoadFailed]).
  */
 object Prefs {
     private lateinit var sp: SharedPreferences
@@ -57,7 +59,7 @@ object Prefs {
             // Unreadable: keep the original text, use defaults for now, and don't overwrite it.
             loadFailed = true
             main.edit().putString("settings_corrupt", raw).putLong("settings_corrupt_at", System.currentTimeMillis()).apply()
-            log("Saved settings couldn't be read; using defaults. The original is kept as settings_corrupt.")
+            log("Saved settings couldn't be read; using defaults. The original is kept as settings_corrupt. Automatic backups are paused until a backup is restored.")
             _settings.value = migrate(AppSettings())
         } else {
             _settings.value = loaded
@@ -68,6 +70,13 @@ object Prefs {
             }
         }
         sp = main   // last: [ready] only turns true once every store is set up
+    }
+
+    /** A backup was restored: the settings in use are the user's again, not the defaults. */
+    fun clearLoadFailed() {
+        if (!loadFailed) return
+        loadFailed = false
+        log("Settings restored from a backup; automatic backups resume.")
     }
 
     /** The event log may not be set up yet this early in start-up; a log line is never worth a failed start. */
