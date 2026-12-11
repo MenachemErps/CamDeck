@@ -35,6 +35,8 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  *
  * Brightness: a switch rule can only turn on or off. So after every OFF (and right now) CamDeck sets the level the next ON should
  * have while the light is off (100% when that ON has no level), and an ON with a level also sets it if the light was already on.
+ * A preset is never made within [PRESET_GAP_MIN] minutes of a scheduled ON on that switch: if the switch's own ON fired in the middle
+ * of a preset, the preset's safety check would see the light come on and switch it off again.
  *
  * Only network failures (no answer, refused, timed out) mark a switch as unreachable and start a search for its new address. Any
  * other failure is reported as an error and logged, so a bug never turns into a network scan on every sync.
@@ -45,6 +47,7 @@ object RuleSync {
     private var presetJob: Job? = null
     private const val ROUNDS = 3
     private const val DEVICE_BUDGET_MS = 120_000L
+    private const val PRESET_GAP_MIN = 2L
     private val WHEN = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a", Locale.US)
     private val BACKOFF = longArrayOf(5_000L, 20_000L, 60_000L)
 
@@ -201,11 +204,17 @@ object RuleSync {
         val out = ArrayList<Act>()
         for ((id, evs) in events.groupBy { it.deviceId }) {
             val s = evs.sortedBy { it.at }
+            val ons = s.filter { it.on }
             fun nextLevel(after: LocalDateTime): Int = s.firstOrNull { it.on && it.at.isAfter(after) }?.brightness ?: 100
-            out += Act(now, id, nextLevel(now), false)
+            fun nearOn(t: LocalDateTime): Boolean = ons.any { abs(Duration.between(it.at, t).toMinutes()) < PRESET_GAP_MIN }
+            if (!nearOn(now)) out += Act(now, id, nextLevel(now), false)
             for (e in s) {
-                if (!e.on) out += Act(e.at.plusMinutes(1), id, nextLevel(e.at), false)
-                else if (e.brightness != null) out += Act(e.at.plusSeconds(20), id, e.brightness, true)
+                if (!e.on) {
+                    val t = e.at.plusMinutes(1)
+                    if (!nearOn(t)) out += Act(t, id, nextLevel(e.at), false)
+                } else if (e.brightness != null) {
+                    out += Act(e.at.plusSeconds(20), id, e.brightness, true)
+                }
             }
         }
         return out.sortedWith(compareBy({ it.at }, { it.deviceId }))
@@ -259,13 +268,17 @@ object RuleSync {
         }
     }
 
+    /** Throws when the level wasn't confirmed, so the caller retries. A lit light is left alone for a preset. */
     private fun applyAct(ip: String, a: Act) {
         val c = LegacyKasaClient(ip)
         if (a.whileOn) {
             val info = c.sysinfo()
             if (info.optInt("relay_state", 0) != 0 && info.optInt("brightness", -1) != a.level) c.setBrightness(a.level)
         } else {
-            c.presetBrightnessWhileOff(a.level)
+            when (c.presetBrightnessWhileOff(a.level)) {
+                LegacyKasaClient.Preset.DONE, LegacyKasaClient.Preset.LIGHT_IS_ON -> Unit
+                LegacyKasaClient.Preset.NOT_CONFIRMED -> throw TpLinkException("the switch didn't confirm the new level")
+            }
         }
     }
 
