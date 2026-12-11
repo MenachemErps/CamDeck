@@ -102,6 +102,10 @@ object ZemerLock {
  * Everything here runs on the main thread: Media3 controllers may only be used from the thread they were built on, and throw
  * IllegalStateException anywhere else. Code that runs on another thread (the library sync) must go through the suspend functions below,
  * which switch to the main thread themselves.
+ *
+ * Stability: the player callback and the five-second check run on the main thread, where an uncaught error closes the app. Both are
+ * wrapped and log the error instead. The Shabbos / Yom Tov lock comes from [ShabbosGuard.blockedNow], which never throws and falls
+ * back to the plain Shabbos times itself when its full calculation fails, so it is safe to ask from every control button.
  */
 object ZemerRemote {
     const val PACKAGE = "com.jtech.zemer"
@@ -288,14 +292,18 @@ object ZemerRemote {
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
-            // The albums are read whenever the queue, the song or the song's details change: Zemer fills in the details of the
-            // songs a little after it builds the queue, and a read taken only when the queue first changed missed them.
-            if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) {
-                harvest()
+            try {
+                if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
+                // The albums are read whenever the queue, the song or the song's details change: Zemer fills in the details of the
+                // songs a little after it builds the queue, and a read taken only when the queue first changed missed them.
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) {
+                    harvest()
+                }
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED)) retrim()
+                publish()
+            } catch (e: Exception) {
+                EventLog.log("Zemer", "Player update failed: " + e.javaClass.simpleName + ": " + e.message)
             }
-            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) retrim()
-            publish()
         }
     }
 
@@ -305,7 +313,11 @@ object ZemerRemote {
                 polling = false
                 return
             }
-            enforce()
+            try {
+                enforce()
+            } catch (e: Exception) {
+                EventLog.log("Zemer", "Check failed: " + e.javaClass.simpleName + ": " + e.message)
+            }
             main.postDelayed(this, 5_000L)
         }
     }
@@ -696,7 +708,14 @@ object ZemerRemote {
         }
     }
 
-    private val trimStep = Runnable { trim() }
+    private val trimStep = Runnable {
+        try {
+            trim()
+        } catch (e: Exception) {
+            trimAllowed = null
+            EventLog.log("Zemer", "Couldn't trim the queue: " + e.javaClass.simpleName)
+        }
+    }
 
     /** After a start: once Zemer has built the queue, keep only [allowed] in it, so an album plays as that album. */
     private fun scheduleTrim(allowed: Set<String>?) {
