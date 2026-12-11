@@ -21,6 +21,7 @@ object ZemerApp {
     /**
      * Opens the Zemer app. CamDeck stops bringing itself back for ten minutes (so Zemer can be used), and is unpinned first when
      * it is pinned, because a pinned app can't open another one. Returns a message when it couldn't, else null.
+     * When Zemer couldn't be opened, CamDeck is pinned again; before, it stayed unpinned.
      */
     fun open(context: Context): String? {
         if (!ZemerLock.isUnlocked()) return "Enter the Zemer PIN first."
@@ -28,14 +29,22 @@ object ZemerApp {
             ?: return "The Zemer app isn't installed on this tablet."
         AppState.suppressAutoReturn(10 * 60_000L)
         val act = context.owningActivity()
+        var unpinned = false
         if (act != null && KioskHelper.isInLockTask(act)) {
-            try { act.stopLockTask() } catch (_: Exception) {}
+            try {
+                act.stopLockTask()
+                unpinned = true
+            } catch (_: Exception) {
+            }
         }
         return try {
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             null
         } catch (e: Exception) {
             AppState.suppressUntil = 0L
+            if (unpinned && act != null) {
+                try { act.startLockTask() } catch (_: Exception) {}
+            }
             "Couldn't open Zemer: " + (e.message ?: e.javaClass.simpleName)
         }
     }
