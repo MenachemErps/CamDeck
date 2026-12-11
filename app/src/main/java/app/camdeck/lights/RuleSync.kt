@@ -31,21 +31,26 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  *
  * Which switches: only those marked [LightDevice.legacy]. Switches added on the rules screen are marked when added. A switch saved
  * before the mark existed (or added on the Kasa-account screen) is checked quickly on port 9999 at each sync and marked once it
- * answers; a Kasa / Tapo switch that doesn't answer there is left to the older plan and never sets off a network search.
+ * answers; a Kasa / Tapo switch that doesn't answer there is left to the older plan and never sets off a network search. One switch
+ * on the list twice (same MAC or same address, for example once from each screen) is used once and reported ([distinctSwitches]):
+ * two entries would otherwise fight, one writing the rules and the other deleting them.
  *
  * Writing: the orders of the next 7 days become one-time rules on each switch, plus the weekly backup rules; stale and spent CamDeck
  * rules are deleted; rules made in another app are never touched. After writing, the switch is read back and the difference applied
  * again, at most [ROUNDS] times, so a lost answer never leads to a blind repeat. Before every write the switch must still be on
  * CamDeck's list, so removing a switch while a sync runs never leaves new CamDeck rules behind on it. With no rules at all the
- * switches are still synced, against an empty plan, so deleting the last rule also takes its orders off the switches.
+ * switches are still synced, against an empty plan, so deleting the last rule also takes its orders off the switches. Writing and
+ * [LegacyTools.clearDevice] take turns ([exclusive]), so "Remove CamDeck's rules" never races a sync.
  *
- * One rule per time: the switch refuses a rule at the same weekday and minute as one it holds ([ERR_CONFLICT]). [LegacyPlan] avoids
- * that where it can; a rule the switch still refuses is reported by its time and the switch's other rules are written anyway.
+ * A rule the switch refuses (a time it already holds, [ERR_CONFLICT]; a full rule list; a bad value) is reported by its time and the
+ * switch's other rules are still written. Only a lost connection ends the switch's turn.
  *
  * Brightness: a switch rule can only turn on or off. So after every OFF (and right now) CamDeck sets the level the next ON should
  * have while the light is off (100% when that ON has no level), and an ON with a level also sets it if the light was already on.
- * A preset is never made within [PRESET_GAP_MIN] minutes of a scheduled ON on that switch: if the switch's own ON fired in the middle
- * of a preset, the preset's safety check would see the light come on and switch it off again.
+ * If the light is on when a preset is due (someone turned it on by hand), CamDeck tries again every [LIT_POLL_MS] until it is off,
+ * up to [PRESET_GAP_MIN] minutes before the next ON. A preset is never made within [PRESET_GAP_MIN] minutes of a scheduled ON on that
+ * switch: if the switch's own ON fired in the middle of a preset, the preset's safety check would see the light come on and switch it
+ * off again. The presets run in this app: when the tablet is off the switch's rules still fire, at the level last set.
  *
  * Only network failures (no answer, refused, timed out) mark a switch as unreachable and start a search for its new address. Any
  * other failure is reported as an error and logged, so a bug never turns into a network scan on every sync.
@@ -53,19 +58,27 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
 object RuleSync {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val presetLock = Any()
+    private val writeLock = Any()
     private var presetJob: Job? = null
     private const val ROUNDS = 3
     private const val DEVICE_BUDGET_MS = 120_000L
     private const val PRESET_GAP_MIN = 2L
+    private const val LIT_POLL_MS = 120_000L
+    private const val LIT_GIVE_UP_HOURS = 12L
     /** The switch's answer to a rule that fires at the same time as one it already holds ("rule is conflict"). */
     private const val ERR_CONFLICT = -12
     private val WHEN = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a", Locale.US)
     private val BACKOFF = longArrayOf(5_000L, 20_000L, 60_000L)
 
-    fun run(cfg: LightConfig, planner: LightPlanner): SyncReport {
+    /** Runs [block] while no sync is writing to the switches (and keeps the next sync waiting until it is done). Blocking. */
+    fun <T> exclusive(block: () -> T): T = synchronized(writeLock) { block() }
+
+    fun run(cfg: LightConfig, planner: LightPlanner): SyncReport = exclusive { runLocked(cfg, planner) }
+
+    private fun runLocked(cfg: LightConfig, planner: LightPlanner): SyncReport {
         val now = System.currentTimeMillis()
         markLegacy(cfg.devices)
-        val devices = LightStore.config.value.devices.filter { it.legacy }
+        val (devices, dupNotes) = distinctSwitches(LightStore.config.value.devices.filter { it.legacy })
         if (devices.isEmpty()) {
             cancelPresets()
             return SyncReport(now, false, "No port-9999 switches yet. Add them under Switches (Find switches, or Add by IP).")
@@ -114,6 +127,7 @@ object RuleSync {
         if (rules.isNotEmpty()) schedulePresets(events)
 
         val notes = ArrayList<String>()
+        notes += dupNotes
         comp.clashes.forEach { c ->
             val names = c.ruleIds.map { ruleNames[it]?.ifBlank { null } ?: "unnamed" }.joinToString("\", \"", "\"", "\"")
             notes += "${devNames[c.deviceId] ?: c.deviceId}: rules $names give different orders at ${c.at.format(WHEN)}. The more specific one is used."
@@ -129,6 +143,34 @@ object RuleSync {
         }
         EventLog.log("Lights", summary)
         return SyncReport(System.currentTimeMillis(), bad == 0 && rules.isNotEmpty(), summary, reports, real = true, notes = notes)
+    }
+
+    /** The 12 hex digits of a MAC address in any notation ("AA:BB:..", "aa-bb-..", "aabb.."), or "" when [id] isn't one. */
+    internal fun macKey(id: String): String {
+        val hex = id.filter { it.isLetterOrDigit() }.uppercase(Locale.US)
+        return if (hex.length == 12 && hex.all { it in '0'..'9' || it in 'A'..'F' }) hex else ""
+    }
+
+    private fun sameSwitch(a: LightDevice, b: LightDevice): Boolean {
+        val ma = macKey(a.id)
+        if (ma.isNotEmpty() && ma == macKey(b.id)) return true
+        return a.ip.isNotBlank() && a.ip.trim() == b.ip.trim()
+    }
+
+    /** [list] with each physical switch once (the first entry wins), and a note for every extra entry (pure, unit-tested). */
+    internal fun distinctSwitches(list: List<LightDevice>): Pair<List<LightDevice>, List<String>> {
+        val kept = ArrayList<LightDevice>()
+        val notes = ArrayList<String>()
+        for (d in list) {
+            val same = kept.firstOrNull { sameSwitch(it, d) }
+            if (same == null) {
+                kept += d
+            } else {
+                notes += "\"${d.name}\" and \"${same.name}\" are the same switch (${d.ip}). CamDeck uses \"${same.name}\"; remove " +
+                    "\"${d.name}\" under Switches and choose \"${same.name}\" in its rules instead."
+            }
+        }
+        return kept to notes
     }
 
     /** Marks every unmarked switch that answers on port 9999 (a quick port check first, so Kasa / Tapo switches cost under a second). */
@@ -154,6 +196,15 @@ object RuleSync {
         return "${e.at.format(WHEN)}: $what" + if (name.isNotBlank()) " ($name)" else ""
     }
 
+    private fun refusalText(rule: JSONObject, e: TpLinkException): String {
+        val act = if (rule.optInt("sact") == 1) "on" else "off"
+        return if (e.code == ERR_CONFLICT) {
+            "The switch refused $act at ${LegacyPlan.whenText(rule)}: it already holds a rule at that time. Tap Test \u2192 Show the rules on this switch to see it."
+        } else {
+            "The switch refused $act at ${LegacyPlan.whenText(rule)} (${e.message ?: "error ${e.code}"})."
+        }
+    }
+
     private fun syncDevice(dev: LightDevice, want: List<JSONObject>, planned: List<String>, planner: LightPlanner): DeviceReport {
         val t0 = System.currentTimeMillis()
         fun guard() {
@@ -174,8 +225,9 @@ object RuleSync {
             }
             var have = c.rules()
             var d = LegacyPlan.diff(want, have.list)
-            // Rules the switch refused as clashing with one it holds, by name: reported, and the switch's other rules are still written.
-            val refused = LinkedHashSet<String>()
+            // Rules the switch refused, by name, with why. They are reported; the switch's other rules are still written.
+            val refused = LinkedHashMap<String, String>()
+            var added = 0
             var round = 0
             while ((d.add.any { it.optString("name") !in refused } || d.deleteIds.isNotEmpty()) && round < ROUNDS) {
                 round++
@@ -185,15 +237,17 @@ object RuleSync {
                     deleteQuiet(c, id)
                 }
                 for (r in d.add) {
-                    if (r.optString("name") in refused) continue
+                    val name = r.optString("name")
+                    if (name in refused) continue
                     guard()
                     try {
                         c.addRule(r)
+                        added++
                     } catch (e: TpLinkException) {
                         when (e.code) {
-                            TpLinkClient.ERR_AMBIGUOUS -> Unit
-                            ERR_CONFLICT -> refused += r.optString("name")
-                            else -> throw e
+                            TpLinkClient.ERR_AMBIGUOUS -> added++
+                            TpLinkClient.ERR_HTTP -> throw e
+                            else -> refused[name] = refusalText(r, e)
                         }
                     }
                 }
@@ -221,16 +275,13 @@ object RuleSync {
                 problems += "Not written: $act at ${LegacyPlan.whenText(b.rule)}, because \"$who\" from the Kasa / Tapo app already fires " +
                     "at that time and the switch keeps only one rule per time. Delete or move that schedule in the app."
             }
-            val stillRefused = d.add.filter { it.optString("name") in refused }
-            val notBack = d.add.filter { it.optString("name") !in refused }
-            if (stillRefused.isNotEmpty()) {
-                problems += "The switch refused ${stillRefused.joinToString { LegacyPlan.whenText(it) }}: it already holds a rule at " +
-                    "that time. Tap Show rules on this switch to see it."
-            }
-            if (notBack.isNotEmpty()) problems += "${notBack.size} rule(s) didn't read back from the switch the way they were written."
+            d.add.forEach { r -> refused[r.optString("name")]?.let { problems += it } }
+            val notBack = d.add.count { it.optString("name") !in refused }
+            if (notBack > 0) problems += "$notBack rule(s) didn't read back from the switch the way they were written."
             if (d.deleteIds.isNotEmpty()) problems += "${d.deleteIds.size} old CamDeck rule(s) are still on the switch."
-            if (want.isNotEmpty()) {
-                notes += "If ${dev.name} also has a Smart Action in the Tapo / Kasa app, turn that one off so it doesn't fire as well."
+            if (added > 0) {
+                notes += "New rules were written to ${dev.name}. If it also has a Smart Action in the Tapo / Kasa app for the same " +
+                    "times, turn that one off so it doesn't fire as well."
             }
             val ok = problems.isEmpty()
             val msg = when {
@@ -286,6 +337,12 @@ object RuleSync {
         return out.sortedWith(compareBy({ it.at }, { it.deviceId }))
     }
 
+    /** Until when a preset that found the light on keeps trying: [PRESET_GAP_MIN] before the switch's next ON (pure, unit-tested). */
+    internal fun litRetryUntil(a: Act, events: List<RuleEvent>): LocalDateTime {
+        val nextOn = events.filter { it.deviceId == a.deviceId && it.on && it.at.isAfter(a.at) }.minOfOrNull { it.at }
+        return nextOn?.minusMinutes(PRESET_GAP_MIN) ?: a.at.plusHours(LIT_GIVE_UP_HOURS)
+    }
+
     fun cancelPresets() {
         synchronized(presetLock) {
             presetJob?.cancel()
@@ -299,9 +356,16 @@ object RuleSync {
         val rules = LightStore.rules.value.filter { it.enabled && it.actions.isNotEmpty() }
         if (rules.isEmpty()) return
         val ldt = LocalDateTime.now()
-        val ids = cfg.devices.filter { it.legacy }.map { it.id }.toSet()
+        val ids = distinctSwitches(cfg.devices.filter { it.legacy }).first.map { it.id }.toSet()
         val comp = RuleCompiler.compile(rules, PlannerCalendar(planner), ldt, ldt.plusDays(7))
         schedulePresets(comp.events.filter { it.deviceId in ids })
+    }
+
+    /** The switch for a preset, or null when presets should stop (lighting off, rules mode off) or the switch is gone. */
+    private fun presetDevice(id: String): LightDevice? {
+        val cfg = LightStore.config.value
+        if (!cfg.enabled || !LightStore.rulesMode.value) return null
+        return cfg.devices.firstOrNull { it.id == id && it.legacy }
     }
 
     private fun schedulePresets(events: List<RuleEvent>) {
@@ -314,10 +378,11 @@ object RuleSync {
                     if (wait > 0) delay(wait)
                     val cfg = LightStore.config.value
                     if (!cfg.enabled || !LightStore.rulesMode.value) return@launch
-                    val dev = cfg.devices.firstOrNull { it.id == a.deviceId && it.legacy } ?: continue
+                    val dev = presetDevice(a.deviceId) ?: continue
+                    var lit = false
                     for (attempt in 0..BACKOFF.size) {
                         try {
-                            applyAct(dev.ip, a)
+                            lit = !applyAct(dev.ip, a)
                             break
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
@@ -329,22 +394,47 @@ object RuleSync {
                             }
                         }
                     }
+                    // The light was on (turned on by hand): set the level once it is off, before the next ON. A child of this job,
+                    // so the next sync's plan cancels it.
+                    if (lit) {
+                        val until = litRetryUntil(a, events)
+                        launch { presetWhenOff(a, until) }
+                    }
                 }
             }
         }
     }
 
-    /** Throws when the level wasn't confirmed, so the caller retries. A lit light is left alone for a preset. */
-    private fun applyAct(ip: String, a: Act) {
+    private suspend fun presetWhenOff(a: Act, until: LocalDateTime) {
+        while (LocalDateTime.now().plusNanos(LIT_POLL_MS * 1_000_000).isBefore(until)) {
+            delay(LIT_POLL_MS)
+            val dev = presetDevice(a.deviceId) ?: return
+            try {
+                if (applyAct(dev.ip, a)) return
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Not reachable right now: try again at the next poll.
+            }
+        }
+        presetDevice(a.deviceId)?.let { LightStore.appendLog("${it.name}: stayed on, so its brightness couldn't be set to ${a.level}% before the next ON") }
+    }
+
+    /**
+     * Applies one brightness change. Returns false when a preset found the light on and so left it alone; throws when the level
+     * wasn't confirmed, so the caller retries.
+     */
+    private fun applyAct(ip: String, a: Act): Boolean {
         val c = LegacyKasaClient(ip)
         if (a.whileOn) {
             val info = c.sysinfo()
             if (info.optInt("relay_state", 0) != 0 && info.optInt("brightness", -1) != a.level) c.setBrightness(a.level)
-        } else {
-            when (c.presetBrightnessWhileOff(a.level)) {
-                LegacyKasaClient.Preset.DONE, LegacyKasaClient.Preset.LIGHT_IS_ON -> Unit
-                LegacyKasaClient.Preset.NOT_CONFIRMED -> throw TpLinkException("the switch didn't confirm the new level")
-            }
+            return true
+        }
+        return when (c.presetBrightnessWhileOff(a.level)) {
+            LegacyKasaClient.Preset.DONE -> true
+            LegacyKasaClient.Preset.LIGHT_IS_ON -> false
+            LegacyKasaClient.Preset.NOT_CONFIRMED -> throw TpLinkException("the switch didn't confirm the new level")
         }
     }
 
