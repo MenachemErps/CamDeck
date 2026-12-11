@@ -1,0 +1,293 @@
+package app.camdeck.lights
+
+import app.camdeck.data.Prefs
+import app.camdeck.util.EventLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.time.Duration
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
+
+private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
+
+/**
+ * Runs the light rules ([SmartRule]) on the legacy (port 9999) switches. Called by [LightSync] when [LightStore.rulesMode] is on.
+ *
+ * Writing: the orders of the next 7 days become one-time rules on each switch, plus the weekly backup rules; stale and spent CamDeck
+ * rules are deleted; rules made in another app are never touched. After writing, the switch is read back and the difference applied
+ * again, at most [ROUNDS] times, so a lost answer never leads to a blind repeat.
+ *
+ * Brightness: a switch rule can only turn on or off. So after every OFF (and right now) CamDeck sets the level the next ON should
+ * have while the light is off (100% when that ON has no level), and an ON with a level also sets it if the light was already on.
+ */
+object RuleSync {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var presetJob: Job? = null
+    private const val ROUNDS = 3
+    private const val DEVICE_BUDGET_MS = 120_000L
+    private val WHEN = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a", Locale.US)
+    private val BACKOFF = longArrayOf(5_000L, 20_000L, 60_000L)
+
+    fun run(cfg: LightConfig, planner: LightPlanner): SyncReport {
+        val now = System.currentTimeMillis()
+        val all = LightStore.rules.value
+        val rules = all.filter { it.enabled && it.actions.isNotEmpty() }
+        if (rules.isEmpty()) {
+            cancelPresets()
+            return SyncReport(now, false, "No light rules yet. Add one under Rules.")
+        }
+        if (!planner.hasLocation && rules.any { it.time.base != TimeBase.CLOCK }) {
+            return SyncReport(now, false, "Set your town in Settings \u2192 Weather, so CamDeck can work out the zmanim.")
+        }
+        val ldt = LocalDateTime.now()
+        val ids = cfg.devices.map { it.id }.toSet()
+        val comp = RuleCompiler.compile(rules, PlannerCalendar(planner), ldt, ldt.plusDays(7))
+        val events = comp.events.filter { it.deviceId in ids }
+        val bk = RuleCompiler.backups(rules, Prefs.current.candleMinutes)
+        val want = LegacyPlan.want(events, bk.rules.filter { it.deviceId in ids }, ldt.toLocalDate())
+        val ruleNames = all.associate { it.id to it.name }
+        val devNames = cfg.devices.associate { it.id to it.name }
+
+        val reports = LinkedHashMap<String, DeviceReport>()
+        var stopped = false
+        var found: Map<String, String>? = null
+        for (dev0 in cfg.devices) {
+            if (stopped || planner.locked(LocalDateTime.now())) {
+                stopped = true
+                reports[dev0.id] = DeviceReport(dev0.id, false, "Not written: Shabbos / Yom Tov is about to start.")
+                continue
+            }
+            var dev = dev0
+            val planned = events.filter { it.deviceId == dev.id }.map { describe(it, ruleNames) }
+            val w = want.rules[dev.id].orEmpty()
+            var r = syncDevice(dev, w, planned, planner)
+            if (r.unreachable) {
+                val f = found ?: (try { findLegacy() } catch (_: Exception) { emptyMap() }).also { found = it }
+                val ip = f[dev.id]
+                if (ip != null && ip != dev.ip) {
+                    LightStore.update { c -> c.copy(devices = c.devices.map { if (it.id == dev.id) it.copy(ip = ip) else it }) }
+                    LightStore.appendLog("${dev.name} moved to $ip")
+                    dev = dev.copy(ip = ip)
+                    r = syncDevice(dev, w, planned, planner)
+                }
+            }
+            if (r.stoppedForLock) stopped = true
+            reports[dev.id] = r
+        }
+        schedulePresets(events)
+
+        val notes = ArrayList<String>()
+        comp.clashes.forEach { c ->
+            val names = c.ruleIds.map { ruleNames[it]?.ifBlank { null } ?: "unnamed" }.joinToString("\", \"", "\"", "\"")
+            notes += "${devNames[c.deviceId] ?: c.deviceId}: rules $names give different orders at ${c.at.format(WHEN)}. The more specific one is used."
+        }
+        notes += comp.unresolved
+        notes += bk.cannot
+        notes += "If the same lights also have Smart Actions in the Tapo / Kasa app, turn those off so they don't fire as well."
+        val bad = reports.values.count { !it.ok }
+        val at = DateTimeFormatter.ofPattern("EEE h:mm a", Locale.US).format(LocalDateTime.now())
+        val summary = if (bad == 0) {
+            "Checked \u2713 $at: the rules for the next 7 days were read back from all ${reports.size} switches and match."
+        } else {
+            "$bad of ${reports.size} switches need attention ($at)."
+        }
+        EventLog.log("Lights", summary)
+        return SyncReport(System.currentTimeMillis(), bad == 0, summary, reports, real = true, notes = notes)
+    }
+
+    private fun describe(e: RuleEvent, ruleNames: Map<String, String>): String {
+        val what = if (!e.on) "off" else if (e.brightness != null) "on ${e.brightness}%" else "on"
+        val name = ruleNames[e.ruleId].orEmpty()
+        return "${e.at.format(WHEN)}: $what" + if (name.isNotBlank()) " ($name)" else ""
+    }
+
+    private fun syncDevice(dev: LightDevice, want: List<JSONObject>, planned: List<String>, planner: LightPlanner): DeviceReport {
+        val t0 = System.currentTimeMillis()
+        fun guard() {
+            if (planner.locked(LocalDateTime.now())) throw RuleAbort("Stopped: Shabbos / Yom Tov is about to start. Nothing more was written.", true)
+            if (System.currentTimeMillis() - t0 > DEVICE_BUDGET_MS) throw RuleAbort("Took too long; it will be tried again.", false)
+        }
+        val c = LegacyKasaClient(dev.ip)
+        return try {
+            val problems = ArrayList<String>()
+            val notes = ArrayList<String>()
+            try {
+                val drift = abs(Duration.between(c.clock(), LocalDateTime.now()).toMinutes())
+                if (drift > 3) problems += "This switch's clock is $drift min off, so its rules would fire at the wrong time."
+            } catch (e: TpLinkException) {
+                if (e.code == TpLinkClient.ERR_HTTP) throw e
+                notes += "Couldn't read this switch's clock."
+            }
+            var have = c.rules()
+            var d = LegacyPlan.diff(want, have.list)
+            var round = 0
+            while ((d.add.isNotEmpty() || d.deleteIds.isNotEmpty()) && round < ROUNDS) {
+                round++
+                for (r in d.add) {
+                    guard()
+                    try { c.addRule(r) } catch (e: TpLinkException) { if (e.code != TpLinkClient.ERR_AMBIGUOUS) throw e }
+                }
+                for (id in d.deleteIds) {
+                    guard()
+                    try { c.deleteRule(id) } catch (e: TpLinkException) { if (e.code != TpLinkClient.ERR_AMBIGUOUS) throw e }
+                }
+                have = c.rules()
+                d = LegacyPlan.diff(want, have.list)
+            }
+            if (want.isNotEmpty() && !have.enabled) {
+                guard()
+                try {
+                    c.request("schedule", "set_overall_enable", JSONObject().put("enable", 1), change = true)
+                } catch (e: TpLinkException) {
+                    if (e.code == TpLinkClient.ERR_HTTP) throw e
+                }
+                have = c.rules()
+                if (!have.enabled) problems += "Schedules are switched off on this switch, so its rules won't run. Turn Schedule on for it in the Kasa app."
+            }
+            if (d.add.isNotEmpty()) problems += "${d.add.size} rule(s) didn't read back from the switch the way they were written."
+            if (d.deleteIds.isNotEmpty()) problems += "${d.deleteIds.size} old CamDeck rule(s) are still on the switch."
+            val ok = problems.isEmpty()
+            val msg = when {
+                !ok -> problems.joinToString(" ")
+                want.isEmpty() -> "Nothing planned for it in the next 7 days; checked."
+                else -> "\u2713 ${want.size} rule(s) on the switch, read back and matching."
+            }
+            DeviceReport(dev.id, ok, msg, planned, notes, have.list.size, 0)
+        } catch (a: RuleAbort) {
+            DeviceReport(dev.id, false, a.message ?: "Stopped.", planned, stoppedForLock = a.lock)
+        } catch (e: TpLinkException) {
+            val gone = e.code == TpLinkClient.ERR_HTTP
+            DeviceReport(dev.id, false, if (gone) "Couldn't reach it at ${dev.ip}." else (e.message ?: "Error"), planned, unreachable = gone)
+        } catch (e: Exception) {
+            DeviceReport(dev.id, false, "Couldn't reach it at ${dev.ip}: ${e.message ?: e.javaClass.simpleName}", planned, unreachable = true)
+        }
+    }
+
+    // ------------------------------------------------------------------ brightness
+
+    /** One brightness change: at [at], set [deviceId] to [level]. [whileOn]: only if the light is on; otherwise only if it is off. */
+    internal data class Act(val at: LocalDateTime, val deviceId: String, val level: Int, val whileOn: Boolean)
+
+    /** When to set which level, for [events] (pure, unit-tested). */
+    internal fun presetPlan(events: List<RuleEvent>, now: LocalDateTime): List<Act> {
+        val out = ArrayList<Act>()
+        for ((id, evs) in events.groupBy { it.deviceId }) {
+            val s = evs.sortedBy { it.at }
+            fun nextLevel(after: LocalDateTime): Int = s.firstOrNull { it.on && it.at.isAfter(after) }?.brightness ?: 100
+            out += Act(now, id, nextLevel(now), false)
+            for (e in s) {
+                if (!e.on) out += Act(e.at.plusMinutes(1), id, nextLevel(e.at), false)
+                else if (e.brightness != null) out += Act(e.at.plusSeconds(20), id, e.brightness, true)
+            }
+        }
+        return out.sortedWith(compareBy({ it.at }, { it.deviceId }))
+    }
+
+    fun cancelPresets() {
+        presetJob?.cancel()
+        presetJob = null
+    }
+
+    /** After a restart during Shabbos (when nothing is written) the brightness changes still need to run. */
+    fun ensurePresets(cfg: LightConfig, planner: LightPlanner) {
+        if (presetJob?.isActive == true) return
+        val rules = LightStore.rules.value.filter { it.enabled && it.actions.isNotEmpty() }
+        if (rules.isEmpty()) return
+        val ldt = LocalDateTime.now()
+        val ids = cfg.devices.map { it.id }.toSet()
+        val comp = RuleCompiler.compile(rules, PlannerCalendar(planner), ldt, ldt.plusDays(7))
+        schedulePresets(comp.events.filter { it.deviceId in ids })
+    }
+
+    private fun schedulePresets(events: List<RuleEvent>) {
+        presetJob?.cancel()
+        val acts = presetPlan(events, LocalDateTime.now())
+        presetJob = scope.launch {
+            for (a in acts) {
+                val wait = Duration.between(LocalDateTime.now(), a.at).toMillis()
+                if (wait > 0) delay(wait)
+                val cfg = LightStore.config.value
+                if (!cfg.enabled || !LightStore.rulesMode.value) return@launch
+                val dev = cfg.devices.firstOrNull { it.id == a.deviceId } ?: continue
+                for (attempt in 0..BACKOFF.size) {
+                    try {
+                        apply(dev.ip, a)
+                        break
+                    } catch (e: Exception) {
+                        if (attempt == BACKOFF.size) {
+                            LightStore.appendLog("${dev.name}: couldn't set the brightness to ${a.level}% (${e.message ?: e.javaClass.simpleName})")
+                        } else {
+                            delay(BACKOFF[attempt])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun apply(ip: String, a: Act) {
+        val c = LegacyKasaClient(ip)
+        if (a.whileOn) {
+            val info = c.sysinfo()
+            if (info.optInt("relay_state", 0) != 0 && info.optInt("brightness", -1) != a.level) c.setBrightness(a.level)
+        } else {
+            c.presetBrightnessWhileOff(a.level)
+        }
+    }
+
+    // ------------------------------------------------------------------ finding switches (port 9999, no password)
+
+    private fun deviceOf(ip: String, info: JSONObject): LightDevice = LightDevice(
+        id = info.optString("mac").ifBlank { info.optString("mic_mac") }.ifBlank { ip },
+        ip = ip,
+        name = info.optString("alias").ifBlank { ip },
+        model = info.optString("model"),
+    )
+
+    /** Adds one legacy switch by its IP address. */
+    suspend fun probe(ip: String): LightDevice = withContext(Dispatchers.IO) {
+        deviceOf(ip, LegacyKasaClient(ip, timeoutMs = 3_000).sysinfo())
+    }
+
+    private fun open9999(ip: String, timeoutMs: Int): Boolean = try {
+        Socket().use { it.connect(InetSocketAddress(ip, LegacyKasaClient.PORT), timeoutMs) }
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Every legacy Kasa switch on the chosen network (see [LightStore.scanSubnet]; the tablet's own when none is chosen). */
+    suspend fun scan(progress: (String) -> Unit): List<LightDevice> = withContext(Dispatchers.IO) {
+        val own = LightSync.ownSubnet()
+        val prefix = LightStore.scanSubnet().ifBlank { own }
+            ?: throw TpLinkException("The tablet doesn't seem to be on Wi-Fi. To search anyway, type the network the switches are on (for example 192.168.1.x).")
+        val timeout = if (prefix == own) 400 else 800
+        progress("Looking for switches around $prefix.x \u2026")
+        val gate = Semaphore(32)
+        val open = (1..254).map { i ->
+            async { gate.withPermit { val ip = "$prefix.$i"; if (open9999(ip, timeout)) ip else null } }
+        }.awaitAll().filterNotNull()
+        progress("Asking ${open.size} switch(es) what they are \u2026")
+        open.mapNotNull { ip ->
+            try { deviceOf(ip, LegacyKasaClient(ip, timeoutMs = 3_000).sysinfo()) } catch (_: Exception) { null }
+        }
+    }
+
+    /** MAC -> current IP of the legacy switches found now (used when a switch moved). */
+    fun findLegacy(): Map<String, String> = runBlocking { scan { }.associate { it.id to it.ip } }
+}

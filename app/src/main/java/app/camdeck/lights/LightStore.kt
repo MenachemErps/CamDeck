@@ -75,6 +75,9 @@ enum class PasswordState { NONE, OK, UNREADABLE }
  * The Kasa password is encrypted with a key that only this app on this tablet can use (Android
  * Keystore). The "owned" lists remember which schedule rules on each switch CamDeck wrote, so it
  * never touches the ones made in the Kasa app.
+ *
+ * The light rules ([rules], Smart-Action style) are used when [rulesMode] is on (the default): they run on the legacy (port 9999)
+ * switches through [RuleSync]. The older step plan ([LightConfig.steps]) is used only when it is off.
  */
 object LightStore {
     private const val FILE = "camdeck_lights"
@@ -85,6 +88,10 @@ object LightStore {
     val config: StateFlow<LightConfig> = _config
     private val _log = MutableStateFlow<List<String>>(emptyList())
     val log: StateFlow<List<String>> = _log
+    private val _rules = MutableStateFlow<List<SmartRule>>(emptyList())
+    val rules: StateFlow<List<SmartRule>> = _rules
+    private val _rulesMode = MutableStateFlow(true)
+    val rulesMode: StateFlow<Boolean> = _rulesMode
 
     @Synchronized
     fun init(context: Context) {
@@ -114,6 +121,17 @@ object LightStore {
                     "Rules CamDeck already wrote stay on the switches; add the switches again to manage them."
             )
         }
+        _rulesMode.value = p.getBoolean("rules_mode", true)
+        val rawRules = p.getString("smart_rules", null)
+        val loaded = SmartRuleJson.decode(rawRules)
+        _rules.value = loaded.rules
+        if (loaded.skipped != 0 && rawRules != null) {
+            p.edit().putString("smart_rules_damaged", rawRules).apply()
+            appendLog(
+                if (loaded.skipped < 0) "The saved light rules couldn't be read, so they start empty (a copy was kept)."
+                else "${loaded.skipped} saved light rule(s) couldn't be read and were left out (a copy was kept)."
+            )
+        }
     }
 
     @Synchronized
@@ -121,6 +139,20 @@ object LightStore {
         val n = f(_config.value)
         _config.value = n
         sp?.edit()?.putString("config", toJson(n).toString())?.apply()
+    }
+
+    // ------------------------------------------------------------------ light rules
+
+    @Synchronized
+    fun updateRules(f: (List<SmartRule>) -> List<SmartRule>) {
+        val n = f(_rules.value)
+        _rules.value = n
+        sp?.edit()?.putString("smart_rules", SmartRuleJson.encode(n).toString())?.apply()
+    }
+
+    fun setRulesMode(v: Boolean) {
+        _rulesMode.value = v
+        sp?.edit()?.putBoolean("rules_mode", v)?.apply()
     }
 
     // ------------------------------------------------------------------ password
