@@ -11,12 +11,15 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import app.camdeck.util.NetBudget
+import com.hierynomus.mserref.NtStatus
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import java.util.EnumSet
 import kotlin.math.min
@@ -33,6 +36,13 @@ import kotlin.math.min
  *    the start is saved as it arrives, so the next play is local;
  *  - the pieces are paced by [NetBudget.playback]: always faster than the music needs, but never a
  *    full-speed burst that would crowd out the camera video on the same Wi-Fi.
+ *
+ * Stability:
+ *  - The player stops a read by interrupting its loading thread (skip, seek, a new queue). That is not a network
+ *    failure, so it no longer drops the share's connection ([NetShares.invalidate]); before, skipping quickly through
+ *    network songs threw away the connection each time, and the library and the next song had to log in again.
+ *  - A saved copy that disappears between the check and the open (the cache was trimmed or cleared) is read from the
+ *    share instead of failing the song.
  */
 class SmbDataSource : BaseDataSource(true) {
     private var file: com.hierynomus.smbj.share.File? = null
@@ -57,8 +67,8 @@ class SmbDataSource : BaseDataSource(true) {
         bufLen = 0
 
         val saved = try { MusicCache.cached(dataSpec.uri) } catch (_: Exception) { null }
-        if (saved != null) {
-            val raf = RandomAccessFile(saved, "r")
+        val raf = saved?.let { f -> try { RandomAccessFile(f, "r") } catch (_: IOException) { null } }
+        if (raf != null) {
             size = raf.length()
             if (position > size) {
                 raf.close()
@@ -72,12 +82,8 @@ class SmbDataSource : BaseDataSource(true) {
                 file = f
                 size = s
                 if (position > size) throw IOException("Read position is past the end of the file")
-            } catch (e: IOException) {
-                NetShares.invalidate(id)
-                throw e
             } catch (e: Exception) {
-                NetShares.invalidate(id)
-                throw IOException(e.message ?: "Network share error", e)
+                throw networkFailure(id, e, "Network share error")
             }
             // Only a read that starts at the beginning and runs to the end becomes a saved copy.
             if (position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()) {
@@ -90,11 +96,24 @@ class SmbDataSource : BaseDataSource(true) {
         return remaining
     }
 
+    /**
+     * Turns a failure into the exception the player expects. A stopped read (the thread was interrupted) becomes an
+     * [InterruptedIOException] and keeps the share's connection; anything else drops the connection so the next
+     * request logs in again.
+     */
+    private fun networkFailure(id: String?, e: Exception, what: String): IOException {
+        if (wasInterrupted(e)) return InterruptedIOException("Stopped").apply { initCause(e) }
+        // A missing or locked file says nothing about the connection; keep it for the next song.
+        if (!isFileProblem(e)) id?.let { NetShares.invalidate(it) }
+        return e as? IOException ?: IOException(e.message ?: what, e)
+    }
+
     /** Fills the read-ahead window from the share, starting at [pos]. */
     private fun fill(pos: Long) {
         val f = file ?: throw IOException("File isn't open")
         val want = min(CHUNK.toLong(), size - pos).toInt()
         NetBudget.playback.acquireBlocking(want)
+        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Stopped")
         var got = 0
         try {
             while (got < want) {
@@ -103,10 +122,10 @@ class SmbDataSource : BaseDataSource(true) {
                 got += n
             }
         } catch (e: Exception) {
-            uri?.authority?.let { NetShares.invalidate(it) }
             writer?.abort()
             writer = null
-            throw IOException("Lost the connection to the network share", e)
+            val err = networkFailure(uri?.authority, e, "Lost the connection to the network share")
+            throw if (err is InterruptedIOException) err else IOException("Lost the connection to the network share", e)
         }
         bufStart = pos
         bufLen = got
@@ -154,9 +173,58 @@ class SmbDataSource : BaseDataSource(true) {
     companion object {
         private const val CHUNK = 128 * 1024
 
-        /** Opens a network-share file read-only. Returns the open file and its size. Never on the main thread. */
+        /** True when [e] (or anything it wraps) says the reading thread was interrupted, rather than the network failing. */
+        fun wasInterrupted(e: Throwable): Boolean {
+            if (Thread.currentThread().isInterrupted) return true
+            var t: Throwable? = e
+            var depth = 0
+            while (t != null && depth < 8) {
+                if (t is InterruptedException || t is InterruptedIOException) return true
+                t = t.cause
+                depth++
+            }
+            return false
+        }
+
+        /**
+         * Opens a network-share file read-only. Returns the open file and its size. Never on the main thread.
+         *
+         * A connection that still looks open can be dead: servers log idle sessions off (Windows after about 15 minutes),
+         * and a Wi-Fi change leaves the old socket behind. Before, the first song after a quiet spell then failed and was
+         * skipped. Now a failed open drops that connection and tries once more with a fresh login.
+         */
         fun openRemote(uri: Uri): Pair<com.hierynomus.smbj.share.File, Long> {
             val id = uri.authority ?: throw IOException("Bad network address")
+            return try {
+                openOnce(uri, id)
+            } catch (e: Exception) {
+                if (wasInterrupted(e) || isFileProblem(e)) throw e
+                NetShares.invalidate(id)
+                openOnce(uri, id)
+            }
+        }
+
+        private val FILE_PROBLEMS = setOf(
+            NtStatus.STATUS_OBJECT_NAME_NOT_FOUND,
+            NtStatus.STATUS_OBJECT_PATH_NOT_FOUND,
+            NtStatus.STATUS_ACCESS_DENIED,
+            NtStatus.STATUS_SHARING_VIOLATION,
+            NtStatus.STATUS_DELETE_PENDING,
+        )
+
+        /** True when the server answered about this one file (missing, locked, no rights) - the connection itself is fine. */
+        fun isFileProblem(e: Throwable): Boolean {
+            var c: Throwable? = e
+            var depth = 0
+            while (c != null && depth < 6) {
+                if (c is SMBApiException && c.status in FILE_PROBLEMS) return true
+                c = c.cause
+                depth++
+            }
+            return false
+        }
+
+        private fun openOnce(uri: Uri, id: String): Pair<com.hierynomus.smbj.share.File, Long> {
             val path = uri.pathSegments.joinToString("\\")
             val disk = NetShares.disk(id)
             val f = disk.openFile(
