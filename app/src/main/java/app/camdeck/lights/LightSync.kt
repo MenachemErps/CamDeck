@@ -65,6 +65,9 @@ private class Abort(message: String, val lock: Boolean) : Exception(message)
 /**
  * Keeps the schedules on the switches matching the plan.
  *
+ * In rules mode ([LightStore.rulesMode], the default) the work is done by [RuleSync] on the legacy (port 9999) switches; everything
+ * below is the older AES path, used only when rules mode is off.
+ *
  * How rules live on a switch: these switches keep weekly rules ("every Friday at 9:30 pm") and
  * one-time rules ("next time it is 9:30 pm"); the date fields in a rule are ignored by the device
  * (documented by the tapo project, checked on a P110). So CamDeck keeps, on each switch, exactly
@@ -167,8 +170,23 @@ object LightSync {
     private fun doSync(): SyncReport {
         val cfg = LightStore.config.value
         val now = System.currentTimeMillis()
-        if (!cfg.enabled) return SyncReport(now, true, "Off. CamDeck isn't changing the switches (whatever it wrote before stays on them).")
+        if (!cfg.enabled) {
+            RuleSync.cancelPresets()
+            return SyncReport(now, true, "Off. CamDeck isn't changing the switches (whatever it wrote before stays on them).")
+        }
         if (cfg.devices.isEmpty()) return SyncReport(now, false, "No switches added yet.")
+        if (LightStore.rulesMode.value) {
+            val p = planner()
+            if (p.locked(LocalDateTime.now())) {
+                RuleSync.ensurePresets(cfg, p)
+                return SyncReport(
+                    now, LightStore.realOk(),
+                    "Resting over Shabbos / Yom Tov: nothing is written to the switches until it's over.",
+                    _report.value?.devices ?: emptyMap()
+                )
+            }
+            return RuleSync.run(cfg, p)
+        }
         when (LightStore.passwordState()) {
             PasswordState.NONE -> return SyncReport(now, false, "Enter the Kasa email and password first.")
             PasswordState.UNREADABLE -> return SyncReport(
