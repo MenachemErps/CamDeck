@@ -5,6 +5,7 @@ import app.camdeck.data.AppSettings
 import app.camdeck.data.ZSource
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetUtil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -225,10 +226,20 @@ object DailyZmanim {
      * one, otherwise keeps the previous day on screen (the views mark it as not updated).
      */
     suspend fun refresh(context: Context, s: AppSettings, date: LocalDate = LocalDate.now()): Boolean {
-        val ok = mutex.withLock { refreshToday(context, s, date) }
+        val ok = mutex.withLock {
+            try {
+                refreshToday(context, s, date)
+            } catch (e: CancellationException) {
+                // Stopped part-way (settings changed, screen left): don't leave the card showing "loading" for good.
+                _state.value = _state.value.copy(loading = false)
+                throw e
+            }
+        }
         if (ok) {
             try {
                 preloadAhead(context, s, date)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 EventLog.log("Zmanim", "Preload stopped: ${e.message ?: e.javaClass.simpleName}")
             }
@@ -319,6 +330,10 @@ object DailyZmanim {
                 }
                 if (day != null && day.entries.isNotEmpty()) return day to errors
                 if (day != null) errors += "${src.label}: no times returned"
+            } catch (e: CancellationException) {
+                // Not a source failure: before, a cancelled download was logged as "source failed", the other source
+                // was tried on a cancelled job, and the card showed "...was cancelled" as the error.
+                throw e
             } catch (e: Exception) {
                 errors += "${src.label}: ${e.message ?: e.javaClass.simpleName}"
             }
