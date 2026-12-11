@@ -6,7 +6,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 
 /**
- * The saved form of the light rules ([SmartRule]). TESTING PHASE: nothing saves or loads it yet.
+ * The saved form of the light rules ([SmartRule]), used by [LightStore] to keep them in its preference file.
  *
  * Reading never throws: a rule that can't be read is left out and counted in [Loaded.skipped], so one damaged rule doesn't lose the
  * rest. Unknown keys are ignored, so a newer version's extra fields don't break an older reader.
