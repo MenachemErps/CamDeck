@@ -410,6 +410,7 @@ venue: string or null (hall, shul or home name as printed)
 address: string or null (street address as printed)
 hosts: string or null (inviting families or parents as printed)
 honorees: array of objects with first_name and last_name (strings or null) for the people the event is for: the bride and groom, the bar/bat mitzvah child, the baby's parents for a bris. Copy names as printed. If a person's family name isn't next to their name but the parents' family name is printed, use it as last_name. Use null for anything not printed.
+families: array of strings, the family (last) names of the sides, as printed: only the family name itself, without first names, titles (Mr., Rabbi, הרב, ר׳) or words like משפחת / Family / the. For a wedding, engagement or sheva brachos: the groom's family first, then the bride's family (two entries; one if both sides have the same name). For a bar/bat mitzvah or bris: the one family. Take each from the honorees, or from the parents / hosts when it isn't printed next to them. Empty array if no family name is printed.
 phone: string or null
 notes: string or null (other useful lines such as RSVP, dress code, parking, transport, as printed)
 uncertain_fields: array of strings
@@ -659,20 +660,29 @@ legible: boolean (false if most of the card can't be read)
         }
     }
 
+    private val FAMILY_WORD_BEFORE = Regex("^(\u05DC?\u05DE\u05E9\u05E4\u05D7\u05EA|\u05DE\u05E9\u05E4['\u05F3]|the\\s+|family\\s+|mr\\.?\\s+(and|&)\\s+mrs\\.?\\s+)\\s*", RegexOption.IGNORE_CASE)
+    private val FAMILY_WORD_AFTER = Regex("\\s+(family|families)$", RegexOption.IGNORE_CASE)
+
+    /** A family name as it should stand in a title: no "\u05DE\u05E9\u05E4\u05D7\u05EA" / "Family" / "the", no stray punctuation. */
+    internal fun cleanFamily(raw: String?): String? {
+        var n = raw?.trim() ?: return null
+        n = n.replace(FAMILY_WORD_BEFORE, "").replace(FAMILY_WORD_AFTER, "")
+        n = n.trim().trim(',', '.', '-', '\u2013', ':', ';').trim()
+        return n.ifBlank { null }
+    }
+
     /**
-     * Title with last name first: "חתונה: כהן משה & לוי שרה" / "Wedding: Cohen Moshe & Levi Sarah".
-     * The label is in Hebrew when the names are. Null when no names were read.
+     * The title from the sides' family names only: "\u05D7\u05EA\u05D5\u05E0\u05D4: \u05DB\u05D4\u05DF - \u05DC\u05D5\u05D9" / "Wedding: Cohen - Levi", or
+     * "Bar Mitzvah: Cohen". [families] (the model's list, groom's side first) is used when it has names, else the honorees' last
+     * names. The same family twice (both sides, or two spellings differing only in case) shows once. The label is in Hebrew when
+     * the names are. Null when no family name was read. Pure, so it is unit-tested.
      */
-    private fun titleFromHonorees(type: String?, arr: JSONArray?): String? {
-        if (arr == null || arr.length() == 0) return null
-        val people = (0 until arr.length()).mapNotNull { i ->
-            val p = arr.optJSONObject(i) ?: return@mapNotNull null
-            val last = p.str("last_name")
-            val first = p.str("first_name")
-            listOfNotNull(last, first).joinToString(" ").ifBlank { null }
-        }.distinct()
-        if (people.isEmpty()) return null
-        val hebrew = people.any { n -> n.any { it in '\u05D0'..'\u05EA' } }
+    internal fun familiesTitle(type: String?, families: List<String?>, honoreeLastNames: List<String?>): String? {
+        val fromFamilies = families.mapNotNull { cleanFamily(it) }
+        val names = (fromFamilies.ifEmpty { honoreeLastNames.mapNotNull { cleanFamily(it) } })
+            .distinctBy { it.lowercase(Locale.ROOT) }
+        if (names.isEmpty()) return null
+        val hebrew = names.any { n -> n.any { it in '\u05D0'..'\u05EA' } }
         val label = when (type?.lowercase(Locale.ROOT)) {
             "wedding" -> if (hebrew) "\u05D7\u05EA\u05D5\u05E0\u05D4" else "Wedding"
             "bar_mitzvah" -> if (hebrew) "\u05D1\u05E8 \u05DE\u05E6\u05D5\u05D4" else "Bar Mitzvah"
@@ -682,9 +692,12 @@ legible: boolean (false if most of the card can't be read)
             "engagement" -> if (hebrew) "\u05D0\u05D9\u05E8\u05D5\u05E1\u05D9\u05DF" else "Engagement"
             else -> null
         }
-        val names = people.joinToString(" & ")
-        return if (label != null) "$label: $names" else names
+        val joined = names.joinToString(" - ")
+        return if (label != null) "$label: $joined" else joined
     }
+
+    private fun stringsOf(a: JSONArray?): List<String?> =
+        if (a == null) emptyList() else (0 until a.length()).map { i -> if (a.isNull(i)) null else a.optString(i) }
 
     fun resolve(o: JSONObject, s: AppSettings, defaultDay: LocalDate?, id: String, image: File?): ScanResult {
         val review = mutableListOf<String>()
@@ -697,7 +710,11 @@ legible: boolean (false if most of the card can't be read)
 
         val type = o.str("event_type")
         val modelTitle = o.str("title")
-        val namesTitle = if (s.inviteLastFirst) titleFromHonorees(type, o.optJSONArray("honorees")) else null
+        val honorees = o.optJSONArray("honorees")
+        val people = if (honorees == null) emptyList() else (0 until honorees.length()).mapNotNull { honorees.optJSONObject(it) }
+        val namesTitle = if (s.inviteLastFirst) {
+            familiesTitle(type, stringsOf(o.optJSONArray("families")), people.map { it.str("last_name") })
+        } else null
         val title = namesTitle ?: modelTitle ?: type?.replace('_', ' ')?.replaceFirstChar { it.uppercase() }
         if (title == null) review += "No title found: add one."
         val hebRaw = o.str("hebrew_date_raw")
@@ -807,6 +824,9 @@ legible: boolean (false if most of the card can't be read)
                 lines += "\u2022 " + label + (if (t != null) "  $t" else "")
             }
         }
+        // The full names stay in the notes, since the title now has the family names only.
+        val fullNames = people.mapNotNull { p -> listOfNotNull(p.str("first_name"), p.str("last_name")).joinToString(" ").ifBlank { null } }.distinct()
+        if (namesTitle != null && fullNames.isNotEmpty()) lines += fullNames.joinToString(" & ")
         o.str("hosts")?.let { lines += it }
         o.str("phone")?.let { lines += "\u260E " + it }
         o.str("notes")?.let { lines += it }
