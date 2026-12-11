@@ -15,6 +15,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import android.icu.util.Calendar as IcuCalendar
 
 /** Hebrew dates, computed offline with Android's built-in ICU HebrewCalendar. */
@@ -184,16 +185,29 @@ data class HolidayItem(
 object HebcalMonth {
     private val _data = MutableStateFlow<Map<String, List<HolidayItem>>>(emptyMap())
     val data: StateFlow<Map<String, List<HolidayItem>>> = _data
-    private val fetchedAt = mutableMapOf<String, Long>()
+    private val fetchedAt = ConcurrentHashMap<String, Long>()
+
+    /**
+     * For each month on screen, the place and candle minutes it was loaded for (the same key as the download and disk
+     * cache). Guarded by `this`. Before, the screen was keyed by month only, so after the location or candle minutes
+     * changed the old place's candle and havdalah times stayed up until a download succeeded (for good when offline).
+     */
+    private val shownKey = HashMap<String, String>()
 
     suspend fun load(ym: YearMonth, s: AppSettings) {
         val lat = s.weatherLat ?: return
         val lon = s.weatherLon ?: return
         val key = "$ym@${String.format(Locale.US, "%.2f,%.2f", lat, lon)}/${s.candleMinutes}"
         val monthKey = ym.toString()
-        if (!_data.value.containsKey(monthKey)) {
-            Prefs.getCache("hebcal_$key")?.let { raw ->
-                try { _data.value = _data.value + (monthKey to parse(JSONObject(raw))) } catch (_: Exception) {}
+        if (synchronized(this) { shownKey[monthKey] } != key) {
+            // First load of this month, or the settings changed: show the saved copy for these settings, or nothing
+            // until the download arrives, rather than times for somewhere else.
+            val cached = Prefs.getCache("hebcal_$key")?.let { raw ->
+                try { parse(JSONObject(raw)) } catch (_: Exception) { null }
+            }
+            synchronized(this) {
+                shownKey[monthKey] = key
+                _data.value = if (cached != null) _data.value + (monthKey to cached) else _data.value - monthKey
             }
         }
         val last = fetchedAt[key]
@@ -204,7 +218,11 @@ object HebcalMonth {
             "&tzid=${TimeZone.getDefault().id}&i=${if (inIsrael(lat, lon)) "on" else "off"}"
         try {
             val body = NetUtil.httpGet(url)
-            _data.value = _data.value + (monthKey to parse(JSONObject(body)))
+            val items = parse(JSONObject(body))
+            // Only show it if the settings haven't moved on while it downloaded; it is still saved for next time.
+            synchronized(this) {
+                if (shownKey[monthKey] == key) _data.value = _data.value + (monthKey to items)
+            }
             fetchedAt[key] = System.currentTimeMillis()
             Prefs.putCache("hebcal_$key", body)
         } catch (e: CancellationException) {
