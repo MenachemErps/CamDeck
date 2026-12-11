@@ -69,7 +69,10 @@ internal object FolderIndex {
     }
 }
 
-/** A folder in All folders: its cover, name, track count and where it is. Tap to open it in the folder tree; Play plays it. */
+/**
+ * A folder in All folders: its cover, name, track count and where it is. Tap to open it in the folder tree; Play plays it; the
+ * \u22EE menu has Play next and Add to queue for the whole folder.
+ */
 @Composable
 internal fun MpFolderAlbumRow(f: FolderIndex.Folder<MusicPlayer.Track>, canPlay: Boolean, onOpen: () -> Unit, onPlay: () -> Unit) {
     val cs = MaterialTheme.colorScheme
@@ -88,6 +91,7 @@ internal fun MpFolderAlbumRow(f: FolderIndex.Folder<MusicPlayer.Track>, canPlay:
             )
         }
         TextButton(onClick = onPlay, enabled = canPlay) { Text("Play") }
+        MpEnqueueMenu(f.tracks, enabled = canPlay)
         Text("\u203A", color = cs.onSurfaceVariant, fontSize = 22.sp, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
     }
 }

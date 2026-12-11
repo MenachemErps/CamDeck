@@ -162,7 +162,8 @@ internal fun albumTileSource(first: MusicPlayer.Track): String = when {
 }
 
 /**
- * One album tile. Long-press: Pin to top / Unpin, Play, and (in Continue listening, when [onForget] is given) Remove from it.
+ * One album tile. Long-press: Pin to top / Unpin, Play, Play next and Add to queue (the whole album, in its own order; not for
+ * Zemer albums), and (in Continue listening, when [onForget] is given) Remove from it.
  * [copies] above 1: the album is also in other places ("Tablet +1"); the copy shown is the one that plays.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -183,6 +184,7 @@ private fun MpAlbumTile(
     // The album artist ("Various Artists" for a compilation), like the Albums list; else up to two of its songs' artists.
     val artist = remember(tracks) { albumArtistLine(tracks) }
     val source = albumTileSource(first) + if (copies > 1) " +${copies - 1}" else ""
+    val canQueue = canPlay && MusicPlayer.canEnqueueAny(tracks)
     var menu by remember { mutableStateOf(false) }
     Box(modifier) {
         Column(
@@ -228,6 +230,22 @@ private fun MpAlbumTile(
                     onPlay()
                 },
             )
+            if (canQueue) {
+                DropdownMenuItem(
+                    text = { Text("Play next") },
+                    onClick = {
+                        menu = false
+                        MusicPlayer.enqueueAll(tracks, next = true)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Add to queue") },
+                    onClick = {
+                        menu = false
+                        MusicPlayer.enqueueAll(tracks, next = false)
+                    },
+                )
+            }
             if (onForget != null) {
                 DropdownMenuItem(
                     text = { Text("Remove from Continue listening") },
