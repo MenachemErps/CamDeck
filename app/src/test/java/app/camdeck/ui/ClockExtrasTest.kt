@@ -67,4 +67,30 @@ class ClockExtrasTest {
 
     @Test fun theSameTextOnlyOnce() =
         assertEquals(1, ClockExtras.build(listOf(item("Rosh Chodesh Tevet", "", category = "roshchodesh"), item("Rosh Chodesh Tevet", "")), day, null, false).size)
+
+    @Test fun itemsAreTheSameLineAsBuildPlusWhatEachOneIs() {
+        val heb = "\u05D5\u05F3 \u05D3\u05D7\u05E0\u05D5\u05DB\u05D4"
+        val items = ClockExtras.buildItems(kislev30, day, chanukah = heb, chanukahDay = 6, hebrew = true)
+        assertEquals(ClockExtras.build(kislev30, day, chanukah = heb, hebrew = true), items.map { it.text })
+        assertEquals(
+            listOf(ClockExtras.Kind.CHANUKAH, ClockExtras.Kind.ROSH_CHODESH, ClockExtras.Kind.OTHER, ClockExtras.Kind.PARSHA),
+            items.map { it.kind },
+        )
+    }
+
+    @Test fun onlyTheChanukahItemCarriesTheDay() {
+        val items = ClockExtras.buildItems(kislev30, day, chanukah = "Chanukah day 6", chanukahDay = 6, hebrew = false)
+        assertEquals(listOf<Int?>(6, null, null, null), items.map { it.chanukahDay })
+        assertEquals("Chanukah${nb}day${nb}6", items.first().text)
+    }
+
+    @Test fun noChanukahMeansNoChanukahItem() {
+        val items = ClockExtras.buildItems(kislev30, day, chanukah = null, chanukahDay = null, hebrew = false)
+        assertTrue(items.none { it.kind == ClockExtras.Kind.CHANUKAH || it.chanukahDay != null })
+    }
+
+    @Test fun yomTovIsMajorAndComesBeforeEverything() {
+        val items = ClockExtras.buildItems(listOf(item("Pesach I", "", major = true)), day, "Chanukah day 1", 1, hebrew = false)
+        assertEquals(listOf(ClockExtras.Kind.MAJOR, ClockExtras.Kind.CHANUKAH), items.map { it.kind })
+    }
 }

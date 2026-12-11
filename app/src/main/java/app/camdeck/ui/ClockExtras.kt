@@ -21,6 +21,8 @@ import java.time.LocalDate
  *    keeps its spaces, so it can still wrap rather than be cut on a narrow clock.
  *  - The same text never shows twice.
  *
+ * [buildItems] gives the same entries with what each one is, for the chips on the clock ([ClockExtraChips]).
+ *
  * Pure Kotlin (ClockExtrasTest); Hebcal's data comes in as [HolidayItem]s.
  */
 internal object ClockExtras {
@@ -28,33 +30,37 @@ internal object ClockExtras {
     const val UNBREAKABLE_MAX = 24
     private val SPACES = Regex("\\s+")
 
-    private const val RANK_MAJOR = 0
-    private const val RANK_CHANUKAH = 1
-    private const val RANK_ROSH_CHODESH = 2
-    private const val RANK_OTHER = 3
-    private const val RANK_PARSHA = 4
+    /** What an entry is, most important first ([rank] is the sort order). The chips on the clock are drawn from it. */
+    enum class Kind(val rank: Int) { MAJOR(0), CHANUKAH(1), ROSH_CHODESH(2), OTHER(3), PARSHA(4) }
+
+    /** One entry of the line: [text] exactly as [build] returns it, and what it is. [chanukahDay] (1-8) is set only on the Chanukah entry. */
+    data class Item(val text: String, val kind: Kind, val chanukahDay: Int? = null)
 
     /** Hebcal's Chanukah candle entries ("Chanukah: 3 Candles", "Chanukah: 8th Day"). */
     fun isChanukah(item: HolidayItem): Boolean = item.title.startsWith("Chanukah", ignoreCase = true)
 
     /** The items of the line for [day], most important first, each kept on one line. [hebrew]: Hebcal's Hebrew names. */
-    fun build(items: List<HolidayItem>, day: LocalDate, chanukah: String?, hebrew: Boolean): List<String> {
-        val ranked = ArrayList<Pair<Int, String>>()
+    fun build(items: List<HolidayItem>, day: LocalDate, chanukah: String?, hebrew: Boolean): List<String> =
+        buildItems(items, day, chanukah, null, hebrew).map { it.text }
+
+    /** Same line as [build], but each entry also says what it is; [chanukahDay] (1-8) goes with the [chanukah] label. */
+    fun buildItems(items: List<HolidayItem>, day: LocalDate, chanukah: String?, chanukahDay: Int?, hebrew: Boolean): List<Item> {
+        val ranked = ArrayList<Item>()
         for (it in items) {
             if (it.date != day || isChanukah(it)) continue
-            val rank = when {
-                it.category == "roshchodesh" -> RANK_ROSH_CHODESH
+            val kind = when {
+                it.category == "roshchodesh" -> Kind.ROSH_CHODESH
                 it.category != "holiday" -> continue
-                it.major -> RANK_MAJOR
-                else -> RANK_OTHER
+                it.major -> Kind.MAJOR
+                else -> Kind.OTHER
             }
-            ranked += rank to name(it, hebrew)
+            ranked += Item(name(it, hebrew), kind)
         }
-        if (!chanukah.isNullOrBlank()) ranked += RANK_CHANUKAH to chanukah
+        if (!chanukah.isNullOrBlank()) ranked += Item(chanukah, Kind.CHANUKAH, chanukahDay)
         items.firstOrNull { it.category == "parashat" && !it.date.isBefore(day) && it.date.isBefore(day.plusDays(7)) }?.let {
-            ranked += RANK_PARSHA to if (hebrew && it.hebrew.isNotBlank()) it.hebrew else "Parshas " + it.title.removePrefix("Parashat ")
+            ranked += Item(if (hebrew && it.hebrew.isNotBlank()) it.hebrew else "Parshas " + it.title.removePrefix("Parashat "), Kind.PARSHA)
         }
-        return ranked.sortedBy { it.first }.map { keepTogether(it.second) }.filter { it.isNotEmpty() }.distinct()
+        return ranked.sortedBy { it.kind.rank }.map { it.copy(text = keepTogether(it.text)) }.filter { it.text.isNotEmpty() }.distinctBy { it.text }
     }
 
     private fun name(it: HolidayItem, hebrew: Boolean): String = if (hebrew && it.hebrew.isNotBlank()) it.hebrew else it.title
