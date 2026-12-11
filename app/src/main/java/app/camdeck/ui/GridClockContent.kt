@@ -43,6 +43,8 @@ internal data class GridClockContent(
     val hasZmanim: Boolean,
     val today: LocalDate,
     val rolled: Boolean,
+    /** The same entries as [extras], each with what it is (the clock draws chips from these). */
+    val extraItems: List<ClockExtras.Item> = emptyList(),
 )
 
 /** The day of Chanukah (1-8) whose daytime is the civil date [day], or null outside Chanukah. Offline (ICU Hebrew calendar). */
@@ -82,10 +84,10 @@ internal fun rememberGridClockContent(s: AppSettings, datePattern: String): Grid
     val hebrew = remember(minute, rolled, s.hebrewDateHebrew, s.hebNightLabel) { HebrewDate.clockText(now, rolled, s.hebrewDateHebrew, s.hebNightLabel) }
     // The line under the date follows the Hebrew date shown: after shkiah that is already tomorrow's.
     val hebrewDay = if (rolled) today.plusDays(1) else today
-    val extras = remember(months, hebrewDay, s.hebrewDateHebrew) {
+    val extraItems = remember(months, hebrewDay, s.hebrewDateHebrew) {
         val ym = YearMonth.from(hebrewDay)
         val items = months[ym.toString()].orEmpty() + months[ym.plusMonths(1).toString()].orEmpty()
-        ClockExtras.build(items, hebrewDay, chanukahLabel(hebrewDay, s.hebrewDateHebrew), s.hebrewDateHebrew)
+        ClockExtras.buildItems(items, hebrewDay, chanukahLabel(hebrewDay, s.hebrewDateHebrew), chanukahDay(hebrewDay), s.hebrewDateHebrew)
     }
     val events = remember(minute, s.customEvents, s.eventsInClock) { EventStore.clockItems(s) }
     val hasZmanim = remember(minute, zst, months, s.zFields) {
@@ -107,7 +109,7 @@ internal fun rememberGridClockContent(s: AppSettings, datePattern: String): Grid
     val ampmFmt = remember { SimpleDateFormat("a", Locale.US) }
     val instant = Date(now)
     return GridClockContent(timeFmt.format(instant), if (s.use24h) "" else ampmFmt.format(instant).lowercase(Locale.US),
-        dateFmt.format(instant), hebrew, extras, events, hasZmanim, today, rolled)
+        dateFmt.format(instant), hebrew, extraItems.map { it.text }, events, hasZmanim, today, rolled, extraItems)
 }
 
 internal fun gridClockEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean, today: LocalDate): String {
