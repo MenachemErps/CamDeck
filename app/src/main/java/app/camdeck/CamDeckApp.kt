@@ -10,6 +10,7 @@ import app.camdeck.kiosk.CrashGuard
 import app.camdeck.kiosk.Notifications
 import app.camdeck.kiosk.Watchdog
 import app.camdeck.lights.LightSync
+import app.camdeck.lights.SmartLightRunner
 import app.camdeck.player.VlcEngine
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetworkMonitor
@@ -32,6 +33,8 @@ class CamDeckApp : Application() {
         startSafely("Auto backup") { AutoBackup.start(this) }
         // Shabbos lighting: keeps the Kasa switches' own schedules matching the plan (when turned on).
         startSafely("Lights") { LightSync.start(this) }
+        // Smart rules lighting (testing): sends nothing until it is turned on in its screen.
+        startSafely("Smart lights") { SmartLightRunner.start(this) }
         startSafely("Video warm-up") { warmUpVideo() }
         EventLog.log("App", "Process started (v${BuildConfig.VERSION_NAME})")
     }
