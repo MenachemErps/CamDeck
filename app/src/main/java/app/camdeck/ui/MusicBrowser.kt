@@ -10,7 +10,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -23,13 +22,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.camdeck.music.MusicPlayer
 
-/**
- * One subfolder in the music browser. [cover] is a song in it (the one nearest the top of the folder), whose album cover the
- * row shows, the way file-based music players (Musicolet, Poweramp) show folders.
- */
-data class MusicFolder(val name: String, val path: String, val tracks: Int, val cover: MusicPlayer.Track? = null)
+/** One subfolder in the music browser: its name, full path, the songs anywhere inside it, and how many folders are directly in it. */
+data class MusicFolder(val name: String, val path: String, val tracks: Int, val subfolders: Int = 0)
 
 /** What a folder holds: its subfolders and its own tracks. */
 data class FolderView(val folders: List<MusicFolder>, val tracks: List<MusicPlayer.Track>)
@@ -89,13 +86,23 @@ private val FILE_NO = Regex("^(?:(\\d{1,2})[-.](\\d{1,3})(?=[\\s._)\\-])|(\\d{1,
 private val TITLE_NO = Regex("^(\\d{1,3})\\s*[-._)]")
 
 /**
+ * The name of a song's file as it is on disk ("03 - Name.mp3"), as a PC shows it. Tablet songs: the name Android's media library
+ * gives; network songs: the last part of the address. Zemer songs have no file the app can see, so their title.
+ */
+fun fileNameOf(t: MusicPlayer.Track): String = when {
+    t.file.isNotBlank() -> t.file
+    t.isNetwork -> Uri.decode(t.remote.substringAfterLast('/'))
+    else -> t.title
+}
+
+/**
  * The number in a track's file name or untagged title, as disc times 1000 plus track (so discs stay in order), or 0.
  * Zemer songs never use it (they have their own album order).
  */
 fun nameTrackNo(t: MusicPlayer.Track): Int {
     if (t.isZemer) return 0
-    if (t.isNetwork) {
-        val name = Uri.decode(t.remote.substringAfterLast('/'))
+    if (t.isNetwork || t.file.isNotBlank()) {
+        val name = fileNameOf(t)
         FILE_NO.find(name)?.let { m ->
             val disc = m.groupValues[1].toIntOrNull()
             val inDisc = m.groupValues[2].toIntOrNull()
@@ -126,11 +133,28 @@ fun albumSorted(tracks: List<MusicPlayer.Track>, byFolderFirst: Boolean = false)
     return keyed.sortedWith(cmp).map { it.first }
 }
 
-fun folderView(lib: List<MusicPlayer.Track>, path: String): FolderView {
+/**
+ * Songs the way a PC lists files: by file name in natural order ("2" before "10"). Zemer songs, which have no files, keep their
+ * album order.
+ */
+fun fileSorted(tracks: List<MusicPlayer.Track>, byFolderFirst: Boolean = false): List<MusicPlayer.Track> {
+    val keyed = tracks.map { Triple(it, if (it.isZemer) trackOrder(it) else 0, fileNameOf(it)) }
+    val cmp = compareBy<Triple<MusicPlayer.Track, Int, String>> { 0 }
+        .let { base -> if (byFolderFirst) base.thenComparator { a, b -> NaturalOrder.compare(a.first.folder, b.first.folder) } else base }
+        .thenBy { it.second }
+        .thenComparator { a, b -> NaturalOrder.compare(a.third, b.third) }
+    return keyed.sortedWith(cmp).map { it.first }
+}
+
+/**
+ * One folder of the tree: its subfolders (folders first, in natural order, like a PC) and its own songs, by file name ([byFile]) or
+ * in track-number order.
+ */
+fun folderView(lib: List<MusicPlayer.Track>, path: String, byFile: Boolean = true): FolderView {
     val segs = pathSegments(path)
     val sub = LinkedHashMap<String, Int>()
-    // Per subfolder: the song nearest its top (fewest folders down), for the row's cover.
-    val cover = HashMap<String, Pair<Int, MusicPlayer.Track>>()
+    // Per subfolder: the names of the folders directly inside it.
+    val inner = HashMap<String, HashSet<String>>()
     val here = ArrayList<MusicPlayer.Track>()
     for (t in lib) {
         val fs = pathSegments(t.folder.ifBlank { MusicPlayer.TABLET_ROOT })
@@ -139,19 +163,19 @@ fun folderView(lib: List<MusicPlayer.Track>, path: String): FolderView {
         else {
             val n = fs[segs.size]
             sub[n] = (sub[n] ?: 0) + 1
-            val depth = fs.size
-            val best = cover[n]
-            if (best == null || depth < best.first || (depth == best.first && trackOrder(t) < trackOrder(best.second))) cover[n] = depth to t
+            if (fs.size > segs.size + 1) inner.getOrPut(n) { HashSet() }.add(fs[segs.size + 1])
         }
     }
-    val folders = sub.map { (n, c) -> MusicFolder(n, (segs + n).joinToString("/"), c, cover[n]?.second) }
+    val folders = sub.map { (n, c) -> MusicFolder(n, (segs + n).joinToString("/"), c, inner[n]?.size ?: 0) }
         .sortedWith(compareBy<MusicFolder> { it.name.startsWith(NETWORK_MARKER) }.thenComparator { a, b -> NaturalOrder.compare(a.name, b.name) })
-    return FolderView(folders, albumSorted(here))
+    return FolderView(folders, if (byFile) fileSorted(here) else albumSorted(here))
 }
 
-fun tracksUnder(lib: List<MusicPlayer.Track>, path: String): List<MusicPlayer.Track> {
+/** Every song in a folder and the folders below it, folder by folder, each folder by file name ([byFile]) or track order. */
+fun tracksUnder(lib: List<MusicPlayer.Track>, path: String, byFile: Boolean = false): List<MusicPlayer.Track> {
     val segs = pathSegments(path)
-    return albumSorted(lib.filter { startsWithPath(pathSegments(it.folder.ifBlank { MusicPlayer.TABLET_ROOT }), segs) }, byFolderFirst = true)
+    val under = lib.filter { startsWithPath(pathSegments(it.folder.ifBlank { MusicPlayer.TABLET_ROOT }), segs) }
+    return if (byFile) fileSorted(under, byFolderFirst = true) else albumSorted(under, byFolderFirst = true)
 }
 
 @Composable
@@ -178,35 +202,39 @@ private fun Crumb(label: String, current: Boolean, onClick: () -> Unit) {
     }
 }
 
+/** "2 folders \u00B7 14 songs": what is inside a folder, as a file manager shows it. */
+internal fun folderContents(f: MusicFolder): String {
+    val parts = ArrayList<String>()
+    if (f.subfolders > 0) parts += "${f.subfolders} " + if (f.subfolders == 1) "folder" else "folders"
+    parts += "${f.tracks} " + if (f.tracks == 1) "song" else "songs"
+    return parts.joinToString(" \u00B7 ")
+}
+
 /**
- * A folder row. The top-level places (This tablet, Zemer, a network share) keep their icon; any other folder shows the album
- * cover of the music in it (the note symbol until a cover is found).
+ * A folder row, like a PC's file manager: a folder symbol (the places at the top, This tablet and the network shares, keep their
+ * own icon), the folder's name, and what is inside it.
  */
 @Composable
 fun MusicFolderRow(f: MusicFolder, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.medium
-    val topLevel = !f.path.contains('/')
-    val icon = when {
+    val topIcon = when {
+        f.path.contains('/') -> null
         f.name.startsWith(NETWORK_MARKER) -> Icons.Filled.Share
         f.name == MusicPlayer.TABLET_ROOT -> Icons.Filled.Home
-        else -> Icons.Filled.List
+        else -> null
     }
     Row(Modifier.fillMaxWidth().clip(shape).clickable(role = Role.Button, onClickLabel = "Open folder", onClick = onOpen)
-        .padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        val cover = f.cover
-        if (!topLevel && cover != null) {
-            MpArt(cover, 44.dp)
-        } else {
-            Box(Modifier.size(44.dp).clip(shape).background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
-                Icon(icon, null, Modifier.size(22.dp), tint = colors.onSecondaryContainer)
-            }
+        .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(44.dp).clip(shape).background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
+            if (topIcon != null) Icon(topIcon, null, Modifier.size(22.dp), tint = colors.onSecondaryContainer)
+            else Text("\uD83D\uDCC1", fontSize = 22.sp)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(Bidi.ltrLine(displayFolder(f.name)), color = colors.onSurface, style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${f.tracks} ${if (f.tracks == 1) "track" else "tracks"}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(folderContents(f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.padding(horizontal = 8.dp).size(24.dp), tint = colors.onSurfaceVariant)
     }

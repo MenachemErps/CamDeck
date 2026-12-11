@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -41,6 +42,8 @@ import app.camdeck.music.MusicPlayer
  * its own track becomes (or stops being) the one playing. Before, every row also listened to
  * the player and redrew twice a second while music played.
  *
+ * [asFile]: shown as a file in the PC-style folder view: a music-file symbol, the file name, and under it the song's title and artist.
+ *
  * The menu button:
  *  - in the library ([menu] true; tablet and network songs): Play next and Add to queue, like other music players;
  *  - in Up next: Move to play next / Move to end ([onMove], true = next) and Remove from Up next ([onRemove]). The caller wires
@@ -50,6 +53,7 @@ import app.camdeck.music.MusicPlayer
 internal fun MpTrackRow(
     t: MusicPlayer.Track, current: Boolean, enabled: Boolean, playing: Boolean,
     menu: Boolean = true,
+    asFile: Boolean = false,
     onRemove: (() -> Unit)? = null,
     onMove: ((toNext: Boolean) -> Unit)? = null,
     onClick: () -> Unit,
@@ -65,15 +69,22 @@ internal fun MpTrackRow(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MpArt(t, 44.dp)
+        if (asFile) {
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                Text("\u266B", color = cs.onSurfaceVariant, fontSize = 20.sp)
+            }
+        } else {
+            MpArt(t, 44.dp)
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                Bidi.ltrLine(t.title), color = if (current) cs.onSecondaryContainer else cs.onSurface, fontSize = 15.sp,
+                Bidi.ltrLine(if (asFile) fileNameOf(t) else t.title), color = if (current) cs.onSecondaryContainer else cs.onSurface, fontSize = 15.sp,
                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
-            Text(
-                Bidi.ltrLine(trackSub(t)),
+            val sub = if (asFile) listOf(t.title, t.artist).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" \u00B7 ") else trackSub(t)
+            if (sub.isNotBlank()) Text(
+                Bidi.ltrLine(sub),
                 color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }

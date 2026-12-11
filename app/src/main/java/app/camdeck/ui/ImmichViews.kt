@@ -31,6 +31,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -193,6 +194,15 @@ fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
     DeckTextSize(TextArea.PHOTO_VIEWER) { ImmichViewerContent(startId, onDismiss) }
 }
 
+/**
+ * The photo viewer: a large box over the screen, like the music player and the other detail windows (not the whole screen), so the
+ * home screen still shows around it and a tap outside closes it. Top to bottom, nothing on top of the picture:
+ *  - one slim header: the date line and where/when it was taken (one line each, shortened if long), the n / total count, a
+ *    slideshow button and Close. Today / This week sit on the same line on a wide screen and on a second slim line on a narrow one;
+ *  - the photo, fitted inside its own area (pinch or double-tap to zoom; the zoomed picture stays inside the box);
+ *  - the strip of thumbnails. Tap the photo to hide or show the strip and give the photo more room.
+ * Before, the viewer covered the whole screen and the header and the strip lay over the photo, hiding part of it.
+ */
 @Composable
 private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     ReturnWhenIdle(Prefs.current.homeReturnSec, minSeconds = 180) { onDismiss() }
@@ -206,13 +216,13 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     val pager = rememberPagerState(initialPage = start) { photos.size }
     val scope = rememberCoroutineScope()
     var playing by remember { mutableStateOf(false) }
-    var chrome by remember { mutableStateOf(true) }
+    var showStrip by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     val strip = rememberLazyListState()
     LaunchedEffect(pager.currentPage, photos) {
         zoomed = false
         ImmichMemories.warm(context, (1..2).mapNotNull { photos.getOrNull((pager.currentPage + it) % photos.size)?.id })
-        strip.animateScrollToItem((pager.currentPage - 3).coerceIn(0, photos.lastIndex))
+        if (showStrip) strip.animateScrollToItem((pager.currentPage - 3).coerceIn(0, photos.lastIndex))
     }
     LaunchedEffect(playing, pager.currentPage, photos.size, x.immichSlideSec) {
         if (!playing || photos.size < 2) return@LaunchedEffect
@@ -220,52 +230,71 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
         pager.animateScrollToPage((pager.currentPage + 1) % photos.size)
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.trackTouches().fillMaxSize().background(Color.Black)) {
-            HorizontalPager(state = pager, userScrollEnabled = !zoomed,
-                key = { photos.getOrNull(it)?.id ?: it }, modifier = Modifier.fillMaxSize()) { page ->
-                photos.getOrNull(page)?.let { p ->
-                    ZoomablePhoto(p, onTap = { chrome = !chrome }, onZoom = { z -> if (page == pager.currentPage) zoomed = z })
-                }
-            }
-            val page = pager.currentPage.coerceIn(0, photos.lastIndex)
-            val cur = photos[page]
-            if (chrome) {
-                val colors = MaterialTheme.colorScheme
+        val colors = MaterialTheme.colorScheme
+        Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f).trackTouches(), shape = MaterialTheme.shapes.extraLarge,
+            color = colors.surface, contentColor = colors.onSurface) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val wide = maxWidth >= 640.dp
+                val page = pager.currentPage.coerceIn(0, photos.lastIndex)
+                val cur = photos[page]
                 // Today / This week only mean something for Immich's own memories.
-                val todayChip: @Composable () -> Unit = {
-                    FilterChip(selected = x.immichRange == 0, onClick = { ExtraPrefs.update { it.copy(immichRange = 0) }; scope.launch { ImmichMemories.refresh(context) } }, label = { Text("Today") })
-                }
-                val weekChip: @Composable () -> Unit = {
-                    FilterChip(selected = x.immichRange == 1, onClick = { ExtraPrefs.update { it.copy(immichRange = 1) }; scope.launch { ImmichMemories.refresh(context) } }, label = { Text("This week") })
-                }
-                val playChip: @Composable () -> Unit = {
-                    FilterChip(selected = playing, enabled = photos.size > 1, onClick = { playing = !playing; AppState.touch() }, label = { Text(if (playing) "Pause slideshow" else "Play slideshow") })
-                }
-                Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 880.dp).fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large, color = colors.surfaceContainerHigh, contentColor = colors.onSurface) {
-                    Column(Modifier.padding(start = 14.dp, end = 6.dp, bottom = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(headline(cur), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val sub = listOf(takenText(cur), cur.place, if (cur.isVideo) "Video still" else "")
-                                    .filter { it.isNotBlank() }.joinToString(" \u00B7 ")
-                                Text(sub, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text("${page + 1} / ${photos.size}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 8.dp))
-                            IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close photos") }
-                        }
-                        FlowRowSimple(if (x.immichMode == 0) listOf(todayChip, weekChip, playChip) else listOf(playChip))
+                val rangeChips: @Composable () -> Unit = {
+                    if (x.immichMode == 0) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = x.immichRange == 0, onClick = { ExtraPrefs.update { it.copy(immichRange = 0) }; scope.launch { ImmichMemories.refresh(context) } },
+                            label = { Text("Today") })
+                        FilterChip(selected = x.immichRange == 1, onClick = { ExtraPrefs.update { it.copy(immichRange = 1) }; scope.launch { ImmichMemories.refresh(context) } },
+                            label = { Text("This week") })
                     }
                 }
-                LazyRow(state = strip, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
-                    .padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    itemsIndexed(photos, key = { _, p -> p.id }) { i, p ->
-                        val firstOfGroup = i == 0 || photos[i - 1].year != p.year || photos[i - 1].forDate != p.forDate
-                        StripThumb(p, i == page, if (firstOfGroup) p.year.toString() else null) {
-                            scope.launch { pager.animateScrollToPage(i) }
-                            AppState.touch()
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(headline(cur), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val sub = listOf(takenText(cur), cur.place, if (cur.isVideo) "Video still" else "")
+                                .filter { it.isNotBlank() }.joinToString(" \u00B7 ")
+                            if (sub.isNotBlank()) Text(sub, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        if (wide) {
+                            Spacer(Modifier.width(8.dp))
+                            rangeChips()
+                        }
+                        if (photos.size > 1) {
+                            Text("${page + 1} / ${photos.size}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+                            IconButton(onClick = { playing = !playing; AppState.touch() }) {
+                                if (playing) Text("\u275A\u275A", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                                else Icon(Icons.Filled.PlayArrow, "Play slideshow", tint = colors.primary)
+                            }
+                        }
+                        IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close photos") }
+                    }
+                    if (!wide && x.immichMode == 0) {
+                        Box(Modifier.padding(start = 12.dp, bottom = 2.dp)) { rangeChips() }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp).clip(MaterialTheme.shapes.large)
+                        .background(Color.Black).clipToBounds()) {
+                        HorizontalPager(state = pager, userScrollEnabled = !zoomed,
+                            key = { photos.getOrNull(it)?.id ?: it }, modifier = Modifier.fillMaxSize()) { pg ->
+                            photos.getOrNull(pg)?.let { p ->
+                                ZoomablePhoto(p, onTap = { showStrip = !showStrip }, onZoom = { z -> if (pg == pager.currentPage) zoomed = z })
+                            }
+                        }
+                    }
+                    if (showStrip && photos.size > 1) {
+                        LazyRow(state = strip, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            itemsIndexed(photos, key = { _, p -> p.id }) { i, p ->
+                                val firstOfGroup = i == 0 || photos[i - 1].year != p.year || photos[i - 1].forDate != p.forDate
+                                StripThumb(p, i == page, if (firstOfGroup) p.year.toString() else null) {
+                                    scope.launch { pager.animateScrollToPage(i) }
+                                    AppState.touch()
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.height(8.dp))
                     }
                 }
             }
@@ -278,7 +307,7 @@ private fun StripThumb(p: ImmichMemories.Photo, current: Boolean, label: String?
     val context = LocalContext.current
     val bmp by produceState<Bitmap?>(null, p.id) { value = ImmichMemories.image(context, p.id, false, 200) }
     val shape = RoundedCornerShape(10.dp)
-    Box(Modifier.size(72.dp).clip(shape)
+    Box(Modifier.size(64.dp).clip(shape)
         .border(if (current) 3.dp else 0.dp, if (current) MaterialTheme.colorScheme.primary else Color.Transparent, shape)
         .background(Color(0xFF222222)).clickable(onClickLabel = "Open memory from ${p.year}", onClick = onClick)) {
         bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -410,7 +439,7 @@ fun ImmichSettings() {
             } + if (st.status.isNotBlank()) "\n" + st.status else "", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             TextButton(onClick = { scope.launch { ImmichMemories.refresh(context, force = true) } }, enabled = !st.loading) { Text("Refresh now") }
         }
-        Hint("Photos are cached after the first download. Tap a photo to open the viewer, then swipe or pinch to zoom. Videos show as still pictures.")
+        Hint("Photos are cached after the first download. Tap a photo to open the viewer, then swipe or pinch to zoom. Tap the photo to hide or show the thumbnails. Videos show as still pictures.")
     }
     SectionHeader("Home screen")
     SettingsCard {
