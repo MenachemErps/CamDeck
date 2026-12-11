@@ -1,6 +1,7 @@
 package app.camdeck.zemer
 
 import app.camdeck.data.Prefs
+import app.camdeck.util.EventLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -88,6 +89,9 @@ data class ZemerConfig(
 /**
  * Saved in the same private cache file as the other music settings. This is the Zemer PIN and list, separate from the Settings PIN.
  * Only a salted hash of the PIN is stored.
+ *
+ * A change always takes effect at once. If writing it to storage fails (storage full, a file error), that is logged and the change
+ * still applies until the app restarts; before, the error came straight out of the button that made the change and closed the app.
  */
 object ZemerPrefs {
     private const val KEY = "zemer_cfg"
@@ -114,7 +118,11 @@ object ZemerPrefs {
         load()
         synchronized(this) {
             val next = f(_config.value)
-            Prefs.putCache(KEY, next.toJson().toString())
+            try {
+                Prefs.putCache(KEY, next.toJson().toString())
+            } catch (e: Exception) {
+                EventLog.log("Zemer", "Couldn't save the Zemer settings: ${e.javaClass.simpleName}")
+            }
             _config.value = next
         }
     }
