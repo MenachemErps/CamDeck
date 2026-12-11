@@ -18,23 +18,37 @@ object Watchdog {
             context, 1, Intent(context, WatchdogReceiver::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        am.setInexactRepeating(
-            AlarmManager.ELAPSED_REALTIME_WAKEUP,
-            SystemClock.elapsedRealtime() + AlarmManager.INTERVAL_FIFTEEN_MINUTES,
-            AlarmManager.INTERVAL_FIFTEEN_MINUTES,
-            pi
-        )
+        try {
+            am.setInexactRepeating(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + AlarmManager.INTERVAL_FIFTEEN_MINUTES,
+                AlarmManager.INTERVAL_FIFTEEN_MINUTES,
+                pi
+            )
+        } catch (e: Exception) {
+            EventLog.log("Watchdog", "Couldn't set the 15-minute alarm: ${e.javaClass.simpleName} ${e.message}")
+        }
     }
 
-    /** Used by the crash handler to reopen the display after the process dies. */
+    /**
+     * Used by the crash handler to reopen the display after the process dies.
+     *
+     * setAndAllowWhileIdle: a plain set() alarm is held back while the tablet is in Doze (screen off for a while,
+     * not charging), so after a night-time crash the display could stay closed far longer than the 3 s to 10 min
+     * CrashGuard asked for. This still needs no exact-alarm permission. Runs inside the crash handler, so it must
+     * never throw.
+     */
     fun scheduleRelaunch(context: Context, delayMs: Long) {
-        val am = context.getSystemService(AlarmManager::class.java) ?: return
-        val pi = PendingIntent.getActivity(
-            context, 2,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi)
+        try {
+            val am = context.getSystemService(AlarmManager::class.java) ?: return
+            val pi = PendingIntent.getActivity(
+                context, 2,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi)
+        } catch (_: Throwable) {
+        }
     }
 
     fun ensureService(context: Context, reason: String) {

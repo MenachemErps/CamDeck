@@ -161,6 +161,11 @@ object InviteScanner {
                 withContext(Dispatchers.IO) { prepareImage(context, uri, id) }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: OutOfMemoryError) {
+                // A very large photo (or a video picked by mistake) used to run the tablet out of memory while
+                // being read. That isn't an Exception, so nothing caught it and the app closed.
+                step("Photo too large to read in memory")
+                throw ScanException("This photo is too large for the tablet to read. Try a smaller photo, or a screenshot of it.")
             } catch (e: Exception) {
                 step("Photo couldn't be prepared: ${e.message ?: e.javaClass.simpleName}")
                 throw if (e is ScanException) e else ScanException("The photo couldn't be read: ${e.message ?: e.javaClass.simpleName}")
@@ -322,7 +327,13 @@ object InviteScanner {
 
         val big = scaleDown(upright, STORE_MAX)
         val file = File(imageDir(context), "$id.jpg")
-        FileOutputStream(file).use { big.compress(Bitmap.CompressFormat.JPEG, JPEG_Q, it) }
+        // A failed write (storage full, out of memory) must not leave a half-written copy behind.
+        try {
+            FileOutputStream(file).use { big.compress(Bitmap.CompressFormat.JPEG, JPEG_Q, it) }
+        } catch (e: Throwable) {
+            file.delete()
+            throw e
+        }
         val small = scaleDown(big, SEND_MAX)
         val out = ByteArrayOutputStream()
         small.compress(Bitmap.CompressFormat.JPEG, JPEG_Q, out)

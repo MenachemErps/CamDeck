@@ -20,9 +20,13 @@ class KeepAliveService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var wifiLock: WifiManager.WifiLock? = null
 
+    /** What the notification says is wrong right now (null = nothing), so it is only redrawn when that changes. */
+    private var shownProblem: String? = null
+
     private val tick = object : Runnable {
         override fun run() {
             try { ensureWifiLock() } catch (_: Exception) {}
+            try { updateProblem() } catch (_: Exception) {}
             try { check() } catch (e: Exception) { EventLog.log("KeepAlive", "Check failed: ${e.message}") }
             handler.postDelayed(this, 10_000)
         }
@@ -46,10 +50,23 @@ class KeepAliveService : Service() {
     private fun goForeground() {
         try {
             val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-            ServiceCompat.startForeground(this, Notifications.KEEPALIVE_ID, Notifications.keepAlive(this), type)
+            ServiceCompat.startForeground(this, Notifications.KEEPALIVE_ID, Notifications.keepAlive(this, shownProblem), type)
         } catch (e: Exception) {
             EventLog.log("KeepAlive", "startForeground failed: ${e.message}")
         }
+    }
+
+    /**
+     * Says in the notification (and the log) when CamDeck can't open itself again after another app, e.g. Tapo, was in front: without
+     * "Display over other apps" Android quietly refuses, and the tablet would stay in Tapo.
+     */
+    private fun updateProblem() {
+        val p = KioskHelper.returnProblem(this)
+        if (p == shownProblem) return
+        shownProblem = p
+        if (p != null) EventLog.log("KeepAlive", "Can't return to CamDeck by itself: " + p)
+        else EventLog.log("KeepAlive", "CamDeck can return by itself again")
+        goForeground()
     }
 
     @Suppress("DEPRECATION")

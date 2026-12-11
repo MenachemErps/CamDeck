@@ -44,7 +44,8 @@ object ZemerArt {
 
     suspend fun load(context: Context, uri: String, maxPx: Int): Bitmap? {
         if (uri.isBlank() || recentlyFailed(uri)) return null
-        val key = "$uri|$maxPx"
+        val size = maxPx.coerceAtLeast(1)
+        val key = "$uri|$size"
         cache.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
             try {
@@ -57,7 +58,7 @@ object ZemerArt {
                         context.applicationContext.contentResolver.openInputStream(Uri.parse(uri))?.use { it.readBytes() } ?: ByteArray(0)
                     else -> ByteArray(0)
                 }
-                val bmp = decode(bytes, maxPx)
+                val bmp = decode(bytes, size)
                 if (bmp == null) {
                     fail(uri)
                 } else {
@@ -73,13 +74,23 @@ object ZemerArt {
         }
     }
 
+    /**
+     * The picture scaled down by a power of two until it is about [maxPx] on its shorter side. Null when it can't be read, including
+     * when the tablet runs out of memory for it (an OutOfMemoryError isn't an Exception and used to escape). [maxPx] is at least 1:
+     * a 0 made the loop below double the sample size until it overflowed.
+     */
     private fun decode(bytes: ByteArray, maxPx: Int): Bitmap? {
         if (bytes.isEmpty()) return null
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-        if (o.outWidth <= 0 || o.outHeight <= 0) return null
-        var sample = 1
-        while (o.outWidth / (sample * 2) >= maxPx && o.outHeight / (sample * 2) >= maxPx) sample *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val target = maxPx.coerceAtLeast(1)
+        return try {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+            if (o.outWidth <= 0 || o.outHeight <= 0) return null
+            var sample = 1
+            while (sample < (1 shl 16) && o.outWidth / (sample * 2) >= target && o.outHeight / (sample * 2) >= target) sample *= 2
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: OutOfMemoryError) {
+            null
+        }
     }
 }

@@ -76,16 +76,25 @@ class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         })
     }
 
+    /**
+     * A malformed address (for example a stray character in a typed login) makes Media3 throw here instead of reporting
+     * a playback error. Before, that exception escaped into the camera session and crashed the app on every start; now it
+     * is reported like any other failure, so the session shows the message and retries.
+     */
     override fun play(url: String, hwDecode: Boolean) {
         if (released) return
         preferSoftware = !hwDecode
-        val source = RtspMediaSource.Factory()
-            .setForceUseRtpTcp(cfg.tcp)
-            .setTimeoutMs(8_000)
-            .createMediaSource(MediaItem.fromUri(Uri.parse(NetUtil.withCredentials(url, cfg.username, cfg.password))))
-        player.setMediaSource(source)
-        player.prepare()
-        player.playWhenReady = true
+        try {
+            val source = RtspMediaSource.Factory()
+                .setForceUseRtpTcp(cfg.tcp)
+                .setTimeoutMs(8_000)
+                .createMediaSource(MediaItem.fromUri(Uri.parse(NetUtil.withCredentials(url, cfg.username, cfg.password))))
+            player.setMediaSource(source)
+            player.prepare()
+            player.playWhenReady = true
+        } catch (e: Exception) {
+            listener?.onError("Couldn't open the stream: ${e.javaClass.simpleName} ${e.message.orEmpty()}".trim())
+        }
     }
 
     override fun stop() {

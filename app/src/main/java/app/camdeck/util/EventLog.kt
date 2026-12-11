@@ -19,6 +19,8 @@ import java.util.concurrent.Executors
  * the watchdog), so a slow write could hold up the screen. A crash is the exception: its lines
  * rewrite the whole file at once from the in-memory list, before the process ends, so nothing
  * queued is lost.
+ *
+ * Every message goes through [LogRedactor] first, so a camera login, an API key or a token never reaches the log, the screen or an export.
  */
 object EventLog {
     private const val MAX_LINES = 500
@@ -48,10 +50,11 @@ object EventLog {
     }
 
     fun log(tag: String, message: String) {
+        val safe = LogRedactor.redact(message)
         val line: String
         val n: Long
         synchronized(this) {
-            line = "${fmt.format(Date())} [$tag] $message"
+            line = "${fmt.format(Date())} [$tag] $safe"
             lines.addLast(line)
             while (lines.size > MAX_LINES) lines.removeFirst()
             _flow.value = lines.toList()

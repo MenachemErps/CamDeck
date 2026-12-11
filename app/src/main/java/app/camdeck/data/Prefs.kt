@@ -18,11 +18,13 @@ import org.json.JSONObject
  *    status, newer settings). Before, these lived in the settings file, so every weather refresh
  *    rewrote the settings, and every settings change rewrote all the cached data;
  *  - "camdeck_music": the music queue and position, saved while music plays.
- * Old cache entries are moved out of the settings file once, the first time this version runs.
+ * Old cache entries are moved out of the settings file once, the first time this version runs (see [moveOldCache]).
  *
  * If the saved settings can't be read, they are never overwritten with the defaults on start:
  * the unreadable text is kept as "settings_corrupt", the event log says so, and [loadFailed] is
  * set so the screen can show it. The stored settings are only replaced once a setting is changed.
+ * While [loadFailed] is set, automatic backups are paused (see AutoBackup), so the good backups from before aren't
+ * replaced with backups of the defaults. Restoring a backup clears it ([clearLoadFailed]).
  */
 object Prefs {
     private lateinit var sp: SharedPreferences
@@ -57,10 +59,7 @@ object Prefs {
             // Unreadable: keep the original text, use defaults for now, and don't overwrite it.
             loadFailed = true
             main.edit().putString("settings_corrupt", raw).putLong("settings_corrupt_at", System.currentTimeMillis()).apply()
-            try {
-                EventLog.log("Settings", "Saved settings couldn't be read; using defaults. The original is kept as settings_corrupt.")
-            } catch (_: Throwable) {
-            }
+            log("Saved settings couldn't be read; using defaults. The original is kept as settings_corrupt. Automatic backups are paused until a backup is restored.")
             _settings.value = migrate(AppSettings())
         } else {
             _settings.value = loaded
@@ -73,22 +72,57 @@ object Prefs {
         sp = main   // last: [ready] only turns true once every store is set up
     }
 
-    /** One time: cache entries from older versions move from the settings file to their own files. */
-    private fun moveOldCache(main: SharedPreferences) {
-        val old = try {
-            main.all.filter { it.key.startsWith("cache_") && it.value is String }
-        } catch (_: Exception) {
-            return
+    /** A backup was restored: the settings in use are the user's again, not the defaults. */
+    fun clearLoadFailed() {
+        if (!loadFailed) return
+        loadFailed = false
+        log("Settings restored from a backup; automatic backups resume.")
+    }
+
+    /** The event log may not be set up yet this early in start-up; a log line is never worth a failed start. */
+    private fun log(text: String) {
+        try {
+            EventLog.log("Settings", text)
+        } catch (_: Throwable) {
         }
-        if (old.isEmpty()) return
-        val c = cache.edit()
-        val m = music.edit()
-        old.forEach { (k, v) -> (if (k.removePrefix("cache_") in OWN_FILE) m else c).putString(k, v as String) }
-        c.commit()
-        m.commit()
-        val r = main.edit()
-        old.keys.forEach { r.remove(it) }
-        r.apply()
+    }
+
+    /**
+     * One time: cache entries from older versions move from the settings file to their own files.
+     *
+     * An entry is removed from the settings file only once its copy is committed in the new file, so a failed write never loses
+     * it; whatever is left is moved at the next start. Only entries the new file doesn't have yet are copied: one that is already
+     * there was moved by an earlier, interrupted run and may have been updated since, so it is kept. Before, the old entries were
+     * removed whether or not the copies had been written. Any failure here is logged and never stops the app from starting.
+     */
+    private fun moveOldCache(main: SharedPreferences) {
+        try {
+            val old = main.all.filter { it.key.startsWith("cache_") && it.value is String }
+            if (old.isEmpty()) return
+            val (toMusic, toCache) = old.entries.partition { it.key.removePrefix("cache_") in OWN_FILE }
+            val moved = copyMissing(music, toMusic) + copyMissing(cache, toCache)
+            if (moved.isNotEmpty()) {
+                val r = main.edit()
+                moved.forEach { r.remove(it) }
+                r.apply()
+            }
+            if (moved.size < old.size) {
+                log("Moved " + moved.size + " of " + old.size + " old cache entries; the rest will be moved at the next start.")
+            }
+        } catch (e: Exception) {
+            log("Couldn't move the old cache entries (" + e.javaClass.simpleName + "); they stay where they are for now.")
+        }
+    }
+
+    /** Copies the entries [dest] doesn't have yet and returns the keys that are now safely in [dest]. */
+    private fun copyMissing(dest: SharedPreferences, entries: List<Map.Entry<String, Any?>>): List<String> {
+        if (entries.isEmpty()) return emptyList()
+        val (present, missing) = entries.partition { dest.contains(it.key) }
+        val done = present.map { it.key }
+        if (missing.isEmpty()) return done
+        val e = dest.edit()
+        missing.forEach { e.putString(it.key, it.value as String) }
+        return if (e.commit()) done + missing.map { it.key } else done
     }
 
     /** The saved settings, defaults when nothing is saved, or null when they can't be read. */
