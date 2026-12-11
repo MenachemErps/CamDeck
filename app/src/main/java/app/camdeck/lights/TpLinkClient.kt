@@ -7,6 +7,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.security.GeneralSecurityException
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
@@ -33,7 +34,9 @@ class TpLinkException(message: String, val code: Int = 0) : Exception(message)
  *  - KLAP v2: two-step seed handshake, then signed AES requests (newer firmware).
  * Neither sends the password to a host that hasn't first answered the handshake correctly.
  *
- * Every call is blocking: use it from a background thread.
+ * Every call is blocking: use it from a background thread. [call] only ever throws [TpLinkException]: an answer that can't be
+ * decrypted or decoded (for example after the switch restarted mid-session) counts like an expired session, and for a change
+ * like a lost answer ([ERR_AMBIGUOUS]). Before, such an answer escaped as a raw crypto exception.
  */
 class TpLinkClient(val host: String, private val email: String, private val password: String) {
 
@@ -67,6 +70,10 @@ class TpLinkClient(val host: String, private val email: String, private val pass
             ERR_NOT_DEVICE -> "This device doesn't speak the newer Kasa protocol CamDeck uses"
             else -> "The switch answered with error $code"
         }
+
+        /** An answer that arrived but can't be read: it didn't decrypt, its Base64 was broken, or it wasn't JSON. */
+        private fun unreadable(e: Exception): Boolean =
+            e is JSONException || e is GeneralSecurityException || e is IllegalArgumentException
     }
 
     private enum class Kind { AES, KLAP }
@@ -90,10 +97,10 @@ class TpLinkClient(val host: String, private val email: String, private val pass
 
     /**
      * Sends one request ("get_device_info", "add_schedule_rule", ...) and returns its "result".
-     * With [retry] = false (used for changes), a lost answer is not retried: it is reported as
-     * [ERR_AMBIGUOUS] so the caller can read the switch back and see whether it was applied, instead
-     * of maybe applying it twice. A request the switch refused because the session expired is
-     * still retried, since it was not carried out.
+     * With [retry] = false (used for changes), a lost or unreadable answer is not retried: it is
+     * reported as [ERR_AMBIGUOUS] so the caller can read the switch back and see whether it was
+     * applied, instead of maybe applying it twice. A request the switch refused because the session
+     * expired is still retried, since it was not carried out. Only ever throws [TpLinkException].
      */
     @Synchronized
     fun call(method: String, params: JSONObject? = null, retry: Boolean = true): JSONObject {
@@ -117,14 +124,21 @@ class TpLinkClient(val host: String, private val email: String, private val pass
                 reset()
                 if (sent && !retry) throw TpLinkException(errorText(ERR_AMBIGUOUS) + " (${e.message ?: "timeout"})", ERR_AMBIGUOUS)
                 last = e
-            } catch (e: JSONException) {
+            } catch (e: Exception) {
+                if (!unreadable(e)) throw TpLinkException("Unexpected problem talking to the switch at $host (${e.javaClass.simpleName})")
+                // The session no longer matches the switch (it restarted, or the answer was cut short): start a new one.
                 reset()
                 if (sent && !retry) throw TpLinkException(errorText(ERR_AMBIGUOUS) + " (unreadable answer)", ERR_AMBIGUOUS)
                 last = e
             }
         }
         val l = last
-        throw if (l is TpLinkException) l else TpLinkException("No answer from the switch at $host (${l?.message ?: "timeout"})", ERR_HTTP)
+        throw when {
+            l is TpLinkException -> l
+            l is IOException || l == null -> TpLinkException("No answer from the switch at $host (${l?.message ?: "timeout"})", ERR_HTTP)
+            // It answered, twice, but not in a way that could be read: not "unreachable", so no network scan for it.
+            else -> TpLinkException("The switch at $host answered, but its answer couldn't be read (${l.javaClass.simpleName})")
+        }
     }
 
     @Synchronized
@@ -158,7 +172,9 @@ class TpLinkClient(val host: String, private val email: String, private val pass
                 lastErr = e
             } catch (e: IOException) {
                 lastErr = TpLinkException("No answer from $host (${e.message})", ERR_HTTP)
-            } catch (e: JSONException) {
+            } catch (e: Exception) {
+                // It answered, but its handshake couldn't be read (not JSON, broken Base64, a key that doesn't decrypt).
+                if (!unreadable(e)) throw TpLinkException("Unexpected problem talking to the switch at $host (${e.javaClass.simpleName})")
                 unreachable = false
                 lastErr = TpLinkException(errorText(ERR_NOT_DEVICE), ERR_NOT_DEVICE)
             }
