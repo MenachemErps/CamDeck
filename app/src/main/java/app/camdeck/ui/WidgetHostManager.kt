@@ -23,7 +23,6 @@ import kotlin.math.roundToInt
 class WidgetHostManager(private val activity: ComponentActivity) {
     val manager: AppWidgetManager = AppWidgetManager.getInstance(activity)
     private val host = AppWidgetHost(activity.applicationContext, HOST_ID)
-    private var pendingId = -1
 
     private val bindLauncher = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK && pendingId != -1) configureOrFinish(pendingId) else cancelPending()
@@ -48,7 +47,14 @@ class WidgetHostManager(private val activity: ComponentActivity) {
 
     fun add(info: AppWidgetProviderInfo) {
         AppState.suppressAutoReturn(3 * 60_000L)
-        val id = host.allocateAppWidgetId()
+        // A widget left half-added by an earlier attempt is released first.
+        cancelPending()
+        val id = try {
+            host.allocateAppWidgetId()
+        } catch (e: Exception) {
+            EventLog.log("Widgets", "Could not reserve a widget slot: ${e.message}")
+            return
+        }
         pendingId = id
         val allowed = try { manager.bindAppWidgetIdIfAllowed(id, info.provider) } catch (_: Exception) { false }
         if (allowed) {
@@ -87,14 +93,15 @@ class WidgetHostManager(private val activity: ComponentActivity) {
         val density = activity.resources.displayMetrics.density
         val minH = ((info?.minHeight ?: 0) / density).toInt()
         val height = (minH + 24).coerceIn(110, 420)
-        Prefs.update { s -> s.copy(widgets = s.widgets + WidgetSlot(id, height)) }
+        Prefs.update { s -> if (s.widgets.any { it.id == id }) s else s.copy(widgets = s.widgets + WidgetSlot(id, height)) }
         EventLog.log("Widgets", "Added widget ${info?.provider?.flattenToShortString()}")
         pendingId = -1
     }
 
     private fun cancelPending() {
-        if (pendingId != -1) {
-            try { host.deleteAppWidgetId(pendingId) } catch (_: Exception) {}
+        val id = pendingId
+        if (id != -1) {
+            try { host.deleteAppWidgetId(id) } catch (_: Exception) {}
         }
         pendingId = -1
     }
@@ -168,5 +175,13 @@ class WidgetHostManager(private val activity: ComponentActivity) {
     companion object {
         const val HOST_ID = 0x0CAD
         const val REQ_CONFIGURE = 4401
+
+        /**
+         * The widget being added, while Android's permission or setup screen is open. Kept here, not in the
+         * WidgetHostManager: the screen can rotate (or the display restart) while that screen is open, which makes a
+         * new MainActivity and a new manager. Before, the new manager had no pending widget, so the result was
+         * ignored: the widget silently wasn't added and its reserved ID was never released.
+         */
+        @Volatile private var pendingId = -1
     }
 }
