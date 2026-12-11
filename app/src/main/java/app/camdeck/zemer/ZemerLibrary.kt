@@ -59,9 +59,14 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  *
  * Stability:
  *  - The list is changed from more than one background job (the sync, the filing of newly learned albums, un-approving). Each change
- *    is now one atomic step on the newest list. Before, the filing job could read the list, the sync or an un-approve could replace it,
+ *    is one atomic step on the newest list. Before, the filing job could read the list, the sync or an un-approve could replace it,
  *    and the filing job then wrote back its older copy: fresh sync results were lost, and the songs of an artist just un-approved
  *    could come back until the next sync.
+ *  - The saved copy follows the approved list too: un-approving saves the shorter list, and a saved list is filtered by the approved
+ *    list when it is loaded. Before, an artist un-approved while Zemer wasn't connected disappeared from the screen but stayed in
+ *    the saved copy, and its songs came back after a restart.
+ *  - Saving is serialized and always writes the newest list ([persist]), so two jobs saving at the same moment can't leave an
+ *    older list on disk.
  *  - An unexpected error in one of these jobs is written to Settings \u2192 Diagnostics. Before, it closed the app.
  */
 object ZemerLibrary {
@@ -91,6 +96,9 @@ object ZemerLibrary {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + errors)
     @Volatile private var started = false
 
+    /** Held while the list is written to storage, so saves happen one at a time. */
+    private val saveLock = Any()
+
     /** Container -> when its albums were last read. Only the sync (one coroutine at a time) uses it. */
     private val probedAt = HashMap<String, Long>()
     private var probedLoaded = false
@@ -102,6 +110,12 @@ object ZemerLibrary {
     private fun artistFolder(name: String): String = ROOT + "/" + ZemerNames.folderPart(name, "Artist")
 
     private fun songKey(songId: String): Long = ZemerIds.hash("song:" + songId)
+
+    /** The tracks of [list] that belong to one of the [approved] artists (by the artist folder they are filed in). */
+    private fun onlyApproved(list: List<MusicPlayer.Track>, approved: List<ZemerArtist>): List<MusicPlayer.Track> {
+        val prefixes = approved.map { artistFolder(it.name) }
+        return list.filter { t -> prefixes.any { t.folder == it || t.folder.startsWith("$it/") } }
+    }
 
     /** Syncs again now (the Sync button). */
     fun refreshNow() {
@@ -130,15 +144,19 @@ object ZemerLibrary {
                 .collectLatest { (link, cfg, _) ->
                     val (enabled, approved) = cfg
                     if (!enabled) {
+                        // Hidden, not forgotten: the saved copy stays, so switching Zemer back on shows the songs before the next sync.
                         _tracks.value = emptyList()
                         _sync.value = ZemerSync()
                         return@collectLatest
                     }
-                    val prefixes = approved.map { artistFolder(it.name) }
+                    // An artist taken off the approved list loses its songs at once, on screen and in the saved copy.
+                    var removed = false
                     _tracks.update { cur ->
-                        val kept = cur.filter { t -> prefixes.any { t.folder == it || t.folder.startsWith("$it/") } }
-                        if (kept.size == cur.size) cur else kept
+                        val kept = onlyApproved(cur, approved)
+                        removed = kept.size != cur.size
+                        if (removed) kept else cur
                     }
+                    if (removed) persist(_sync.value.at)
                     if (link == ZemerRemote.Link.CONNECTED) {
                         try {
                             refresh(approved)
@@ -162,12 +180,12 @@ object ZemerLibrary {
             ZemerAlbums.version.collectLatest {
                 try {
                     var changed = false
-                    val next = _tracks.updateAndGet { cur ->
+                    _tracks.updateAndGet { cur ->
                         val t = tidy(cur)
                         changed = t != cur
                         if (changed) t else cur
                     }
-                    if (changed) save(next, _sync.value.at)
+                    if (changed) persist(_sync.value.at)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -247,10 +265,11 @@ object ZemerLibrary {
 
     private suspend fun refresh(approved: List<ZemerArtist>) {
         if (approved.isEmpty()) {
+            val now = System.currentTimeMillis()
             _tracks.value = emptyList()
             _status.value = ""
-            _sync.value = ZemerSync(false, System.currentTimeMillis(), 0, "")
-            save(emptyList(), System.currentTimeMillis())
+            _sync.value = ZemerSync(false, now, 0, "")
+            persist(now)
             return
         }
         _sync.update { it.copy(syncing = true, problem = "") }
@@ -429,8 +448,7 @@ object ZemerLibrary {
         if (failed > 0) {
             // Zemer didn't answer for some of it: keep what was listed before for those artists.
             val have = list.map { it.id }.toHashSet()
-            val prefixes = approved.map { artistFolder(it.name) }
-            list = list + _tracks.value.filter { t -> t.id !in have && prefixes.any { t.folder == it || t.folder.startsWith("$it/") } }
+            list = list + onlyApproved(_tracks.value, approved).filter { it.id !in have }
         }
         val notes = ArrayList<String>()
         if (failed > 0) notes += "Zemer didn't answer for $failed part(s); songs from those are from the last sync."
@@ -446,7 +464,7 @@ object ZemerLibrary {
         _tracks.value = list
         _status.value = problem
         _sync.value = ZemerSync(false, now, list.size, problem)
-        save(list, now)
+        persist(now)
         EventLog.log(
             "Zemer",
             "Synced: " + list.size + " songs by " + approved.size + " approved artist(s) (" + fromAlbums + " from Zemer albums, " +
@@ -471,22 +489,31 @@ object ZemerLibrary {
         )
     }
 
+    /** The saved list, without the songs of artists that are no longer approved (a copy saved by an older version may still have them). */
     private fun loadSaved() {
         if (!Prefs.ready) return
         val raw = Prefs.getCache(KEY) ?: return
         val o = JSONObject(raw)
         val a = o.optJSONArray("t") ?: return
-        val list = tidy((0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::trackOf) })
+        val saved = tidy((0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::trackOf) })
+        val list = onlyApproved(saved, ZemerPrefs.current().approved)
         _tracks.update { cur -> if (cur.isEmpty()) list else cur }
         _sync.update { cur -> if (cur.at == 0L) ZemerSync(false, o.optLong("at"), list.size, "") else cur }
+        if (list.size != saved.size) persist(o.optLong("at"))
     }
 
-    private fun save(list: List<MusicPlayer.Track>, at: Long) {
+    /**
+     * Saves the list as it is now. One save at a time, and each one reads the list only once it holds the lock, so the last save
+     * always writes the newest list: before, two jobs saving at once could finish in the wrong order and leave an older list on disk.
+     */
+    private fun persist(at: Long) {
         try {
             if (!Prefs.ready) return
-            val a = JSONArray()
-            list.forEach { a.put(jsonOf(it)) }
-            Prefs.putCache(KEY, JSONObject().put("t", a).put("at", at).toString())
+            synchronized(saveLock) {
+                val a = JSONArray()
+                _tracks.value.forEach { a.put(jsonOf(it)) }
+                Prefs.putCache(KEY, JSONObject().put("t", a).put("at", at).toString())
+            }
         } catch (e: Exception) {
             EventLog.log("Zemer", "Couldn't save the list of Zemer songs")
         }
