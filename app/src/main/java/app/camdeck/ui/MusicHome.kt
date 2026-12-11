@@ -47,13 +47,15 @@ import kotlinx.coroutines.withContext
 
 /**
  * The first page of the music library: every album from every source (this tablet, the network shares and Zemer) as one scrolling grid
- * of cover tiles. [albums] is one list of songs per album, already in album order and sorted by album name. [recent] are the albums
- * opened or played most recently (newest first); they are shown as a row on top. Tap a tile to open the album and pick a song; the
- * Play button on a tile plays the album from its first song.
+ * of cover tiles. [albums] is one list of songs per album, already in album order and sorted by album name, with copies of one album
+ * in several places merged ([AlbumMerge]; [merged] maps a hidden copy to the album shown and counts the copies). [recent] are the
+ * albums opened or played most recently (newest first); they are shown as a row on top. Tap a tile to open the album and pick a
+ * song; the Play button on a tile plays the album from its first song.
  *
  * Pinned albums ([MusicPins]), like pinning in Spotify or Apple Music: long-press a tile and choose Pin to top. Pinned albums come
  * first (the newest pin first) and stay after a restart; long-press again and choose Unpin. A pinned album isn't repeated in
  * All albums. A pin whose album is missing right now (a network share that is off) is kept and shows again when the album is back.
+ * A pin made on any copy of a merged album pins the album shown, and Unpin removes the pins of all its copies.
  *
  * Continue listening: long-press a tile there and choose Remove from Continue listening ([onForget]), or tap Clear ([onClearRecent])
  * to empty the row.
@@ -61,6 +63,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun MpAlbumHome(
     albums: List<List<MusicPlayer.Track>>,
+    merged: AlbumMerge.Result<List<MusicPlayer.Track>>,
     recent: List<List<MusicPlayer.Track>>,
     canPlay: Boolean,
     modifier: Modifier,
@@ -71,14 +74,21 @@ internal fun MpAlbumHome(
 ) {
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { MusicPins.load() } }
     val pinIds by MusicPins.pins.collectAsState()
-    val pinned = remember(pinIds, albums) { MusicPins.pick(pinIds, albums) { it.first().albumId } }
+    // The pins as albums shown here: a pin on a hidden copy counts for the album that is shown.
+    val shownPins = remember(pinIds, merged) { pinIds.map { merged.resolve(it) }.distinct() }
+    val pinned = remember(shownPins, albums) { MusicPins.pick(shownPins, albums) { it.first().albumId } }
     val rest = remember(pinned, albums) {
         if (pinned.isEmpty()) albums else {
             val ids = pinned.map { it.first().albumId }.toHashSet()
             albums.filter { it.first().albumId !in ids }
         }
     }
-    val onPin: (Long) -> Unit = { MusicPins.toggle(it) }
+    // Pin the album shown, or unpin it by removing the pins of every copy of it.
+    val onPin: (Long) -> Unit = { id ->
+        val stored = pinIds.filter { merged.resolve(it) == id }
+        if (stored.isEmpty()) MusicPins.toggle(id) else stored.forEach { MusicPins.toggle(it) }
+    }
+    val copiesOf: (List<MusicPlayer.Track>) -> Int = { merged.copies[it.first().albumId] ?: 1 }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(150.dp),
         modifier = modifier,
@@ -89,7 +99,8 @@ internal fun MpAlbumHome(
         if (pinned.isNotEmpty()) {
             item(key = "pinned_label", span = { GridItemSpan(maxLineSpan) }) { MpHomeLabel("\uD83D\uDCCC Pinned \u00B7 ${pinned.size}") }
             items(pinned, key = { "pin_" + it.first().albumId }) { group ->
-                MpAlbumTile(group, canPlay, true, { onOpen(group.first().albumId) }, { onPlay(group) }, { onPin(group.first().albumId) })
+                val id = group.first().albumId
+                MpAlbumTile(group, canPlay, true, { onOpen(id) }, { onPlay(group) }, { onPin(id) }, copies = copiesOf(group))
             }
         }
         if (recent.isNotEmpty()) {
@@ -104,9 +115,9 @@ internal fun MpAlbumHome(
                         items(recent, key = { it.first().albumId }) { group ->
                             val id = group.first().albumId
                             MpAlbumTile(
-                                group, canPlay, id in pinIds,
+                                group, canPlay, id in shownPins,
                                 onOpen = { onOpen(id) }, onPlay = { onPlay(group) }, onPin = { onPin(id) },
-                                onForget = { onForget(id) }, modifier = Modifier.width(140.dp),
+                                onForget = { onForget(id) }, copies = copiesOf(group), modifier = Modifier.width(140.dp),
                             )
                         }
                     }
@@ -119,7 +130,8 @@ internal fun MpAlbumHome(
             }
         }
         items(rest, key = { it.first().albumId }) { group ->
-            MpAlbumTile(group, canPlay, false, { onOpen(group.first().albumId) }, { onPlay(group) }, { onPin(group.first().albumId) })
+            val id = group.first().albumId
+            MpAlbumTile(group, canPlay, false, { onOpen(id) }, { onPlay(group) }, { onPin(id) }, copies = copiesOf(group))
         }
     }
 }
@@ -149,7 +161,10 @@ internal fun albumTileSource(first: MusicPlayer.Track): String = when {
     else -> "Tablet"
 }
 
-/** One album tile. Long-press: Pin to top / Unpin, Play, and (in Continue listening, when [onForget] is given) Remove from it. */
+/**
+ * One album tile. Long-press: Pin to top / Unpin, Play, and (in Continue listening, when [onForget] is given) Remove from it.
+ * [copies] above 1: the album is also in other places ("Tablet +1"); the copy shown is the one that plays.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MpAlbumTile(
@@ -160,13 +175,14 @@ private fun MpAlbumTile(
     onPlay: () -> Unit,
     onPin: () -> Unit,
     onForget: (() -> Unit)? = null,
+    copies: Int = 1,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val first = tracks.first()
     // The album artist ("Various Artists" for a compilation), like the Albums list; else up to two of its songs' artists.
     val artist = remember(tracks) { albumArtistLine(tracks) }
-    val source = albumTileSource(first)
+    val source = albumTileSource(first) + if (copies > 1) " +${copies - 1}" else ""
     var menu by remember { mutableStateOf(false) }
     Box(modifier) {
         Column(
