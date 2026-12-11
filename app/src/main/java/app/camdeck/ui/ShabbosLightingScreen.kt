@@ -54,6 +54,7 @@ import app.camdeck.lights.LightDevice
 import app.camdeck.lights.LightPlanner
 import app.camdeck.lights.LightStep
 import app.camdeck.lights.LightStore
+import app.camdeck.lights.LightSubnet
 import app.camdeck.lights.LightSync
 import app.camdeck.lights.Occasion
 import app.camdeck.lights.Part
@@ -239,6 +240,7 @@ private fun AccountSection(cfg: LightConfig) {
     var email by remember(cfg.email) { mutableStateOf(cfg.email) }
     var pw by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    var noteBad by remember { mutableStateOf(false) }
     val pwState = remember(note) { LightStore.passwordState() }
     LCard("1. Kasa account") {
         LHint(
@@ -261,11 +263,23 @@ private fun AccountSection(cfg: LightConfig) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = {
                 LightStore.update { it.copy(email = email) }
-                if (pw.isNotBlank()) LightStore.setPassword(pw)
-                pw = ""
-                note = "Saved at ${LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm:ss a", Locale.US))}."
+                val at = LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm:ss a", Locale.US))
+                if (pw.isBlank() || LightStore.setPassword(pw)) {
+                    pw = ""
+                    noteBad = false
+                    note = "Saved at $at."
+                } else {
+                    // Keep what was typed so Save can simply be pressed again.
+                    noteBad = true
+                    note = "The email was saved, but this tablet couldn't store the password ($at). Press Save again; if it keeps failing, restart the tablet."
+                }
             }) { Text("Save") }
-            if (note.isNotBlank()) Text(note, modifier = Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (note.isNotBlank()) {
+                Text(
+                    note, modifier = Modifier.padding(start = 12.dp),
+                    color = if (noteBad) Palette.Warn else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -296,24 +310,34 @@ private fun DevicesSection(cfg: LightConfig) {
     var ipDraft by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf<LightDevice?>(null) }
     var stuck by remember { mutableStateOf<LightDevice?>(null) }
+    // The network to search: empty = the one this tablet is on.
+    var netDraft by remember { mutableStateOf(LightStore.scanSubnet().let { if (it.isBlank()) "" else "$it.x" }) }
+    val own = remember { LightSync.ownSubnet() }
     LCard("2. Switches") {
         LHint(
-            "Finds Kasa switches on this tablet's Wi-Fi using the account above. If one is missing, add it by its IP address " +
+            "Finds Kasa switches using the account above. If one is missing, add it by its IP address " +
                 "(shown in your router). Tip: give each switch a fixed address in your router; if one moves anyway, CamDeck looks it up by its MAC address."
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(enabled = !scanning, onClick = {
-                scanning = true
-                note = "Searching\u2026"
-                scope.launch {
-                    note = try {
-                        val found = LightSync.scan { msg -> note = msg }
-                        LightStore.update { c -> c.copy(devices = mergeLights(c.devices, found)) }
-                        if (found.isEmpty()) "No Kasa switches answered." else "Found ${found.size}: " + found.joinToString { it.name }
-                    } catch (e: Exception) {
-                        e.message ?: "Search failed"
+                val chosen = if (netDraft.isBlank()) "" else LightSubnet.parse(netDraft)
+                if (chosen == null) {
+                    note = "\"$netDraft\" isn't a home network. Type its first three numbers, for example 192.168.20.x, or leave it empty."
+                } else {
+                    LightStore.setScanSubnet(chosen)
+                    netDraft = if (chosen.isBlank()) "" else "$chosen.x"
+                    scanning = true
+                    note = "Searching\u2026"
+                    scope.launch {
+                        note = try {
+                            val found = LightSync.scan { msg -> note = msg }
+                            LightStore.update { c -> c.copy(devices = mergeLights(c.devices, found)) }
+                            if (found.isEmpty()) "No Kasa switches answered." else "Found ${found.size}: " + found.joinToString { it.name }
+                        } catch (e: Exception) {
+                            e.message ?: "Search failed"
+                        }
+                        scanning = false
                     }
-                    scanning = false
                 }
             }) { Text(if (scanning) "Searching\u2026" else "Find switches") }
             OutlinedTextField(
@@ -335,6 +359,26 @@ private fun DevicesSection(cfg: LightConfig) {
                 }
             }) { Text("Add") }
         }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                netDraft, { netDraft = it.trim() }, label = { Text("Network to search") },
+                placeholder = { Text(own?.let { "$it.x (this tablet's)" } ?: "e.g. 192.168.1.x") },
+                singleLine = true, enabled = !scanning,
+                modifier = Modifier.width(280.dp), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+            )
+            if (netDraft.isNotBlank() && !scanning) {
+                TextButton(onClick = {
+                    netDraft = ""
+                    LightStore.setScanSubnet("")
+                    note = ""
+                }) { Text("Use this tablet's network") }
+            }
+        }
+        LHint(
+            "Leave it empty to search the network this tablet is on. If your switches are on another one (a separate " +
+                "smart-home Wi-Fi or VLAN), type it, for example 192.168.20.x. CamDeck checks addresses 1 to 254 there, and " +
+                "also looks there when a switch's address changes. Your router has to let the tablet reach that network."
+        )
         if (note.isNotBlank()) LHint(note)
         if (cfg.devices.isEmpty()) LHint("No switches yet.")
         cfg.devices.forEach { d ->
