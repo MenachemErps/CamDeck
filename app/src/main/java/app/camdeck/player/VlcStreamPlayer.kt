@@ -62,6 +62,11 @@ internal object VlcEngine {
  *    error / end events only count while that is the one the session asked for, so a late error
  *    from the old connection can't fail the new attempt.
  *
+ * Failures while starting (attaching the video surface on the main thread, or building the media on the control
+ * thread) are reported to the session as an error for that play number, so it retries. Before, the main-thread part
+ * could throw straight into the camera session and crash the app, and a control-thread failure was swallowed, which
+ * left the camera on "Connecting" until the 20 s timeout.
+ *
  * Main-thread cost: the session asks for frames, bytes and the progress marker twice a second per
  * camera. They share one native statistics read, refreshed at most every 300 ms.
  */
@@ -137,6 +142,12 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         }
     }
 
+    /** Reports a failed start, but only while [gen] is still the start the session is waiting for. */
+    private fun startFailed(gen: Long, e: Throwable) {
+        if (released || gen != wantedGen) return
+        listener?.onError("VLC couldn't start the stream: ${e.javaClass.simpleName} ${e.message.orEmpty()}".trim())
+    }
+
     override fun play(url: String, hwDecode: Boolean) {
         if (released) return
         wantedGen++
@@ -172,34 +183,44 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         statsAt = 0L
         statFrames = -1L
         statBytes = -1L
-        if (!viewsAttached) {
-            mediaPlayer.attachViews(layout, null, false, false)
-            viewsAttached = true
+        try {
+            if (!viewsAttached) {
+                mediaPlayer.attachViews(layout, null, false, false)
+                viewsAttached = true
+            }
+            mediaPlayer.setVideoScale(
+                if (cfg.scale == ScaleMode.FILL) MediaPlayer.ScaleType.SURFACE_FILL
+                else MediaPlayer.ScaleType.SURFACE_BEST_FIT
+            )
+        } catch (e: Exception) {
+            startFailed(gen, e)
+            return
         }
-        mediaPlayer.setVideoScale(
-            if (cfg.scale == ScaleMode.FILL) MediaPlayer.ScaleType.SURFACE_FILL
-            else MediaPlayer.ScaleType.SURFACE_BEST_FIT
-        )
         runCtl {
             if (released || gen != wantedGen) return@runCtl
             try { mediaPlayer.stop() } catch (_: Exception) {}
             activeGen = -1L
             if (released || gen != wantedGen) return@runCtl
-            val media = Media(libVlc, Uri.parse(NetUtil.withCredentials(url, cfg.username, cfg.password)))
-            media.setHWDecoderEnabled(hw, false)
-            media.addOption(":network-caching=${cfg.latencyMs}")
-            if (cfg.tcp) media.addOption(":rtsp-tcp")
-            if (!cfg.audio) media.addOption(":no-audio")
-            val old: Media?
-            synchronized(lock) {
-                old = currentMedia
-                currentMedia = media
-            }
-            mediaPlayer.setMedia(media)
-            try { old?.release() } catch (_: Exception) {}
-            if (!released) {
-                activeGen = gen
-                mediaPlayer.play()
+            try {
+                val media = Media(libVlc, Uri.parse(NetUtil.withCredentials(url, cfg.username, cfg.password)))
+                media.setHWDecoderEnabled(hw, false)
+                media.addOption(":network-caching=${cfg.latencyMs}")
+                if (cfg.tcp) media.addOption(":rtsp-tcp")
+                if (!cfg.audio) media.addOption(":no-audio")
+                val old: Media?
+                synchronized(lock) {
+                    old = currentMedia
+                    currentMedia = media
+                }
+                mediaPlayer.setMedia(media)
+                try { old?.release() } catch (_: Exception) {}
+                if (!released) {
+                    activeGen = gen
+                    mediaPlayer.play()
+                }
+            } catch (e: Throwable) {
+                // The session re-posts listener calls to the main thread, so calling it from here is safe.
+                startFailed(gen, e)
             }
         }
     }

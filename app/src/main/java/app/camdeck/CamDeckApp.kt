@@ -1,6 +1,7 @@
 package app.camdeck
 
 import android.app.Application
+import android.os.Process
 import android.util.Log
 import app.camdeck.data.AutoBackup
 import app.camdeck.data.PlayerEngine
@@ -12,6 +13,7 @@ import app.camdeck.lights.LightSync
 import app.camdeck.player.VlcEngine
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetworkMonitor
+import kotlin.system.exitProcess
 
 class CamDeckApp : Application() {
     override fun onCreate() {
@@ -19,20 +21,27 @@ class CamDeckApp : Application() {
         EventLog.init(this)
         CrashGuard.init(this)
         installCrashHandler()
+        // Settings are needed by everything else; if they can't load, crashing (and being counted by CrashGuard) is right.
         Prefs.init(this)
-        NetworkMonitor.init(this)
-        Notifications.ensureChannel(this)
-        Watchdog.schedulePeriodic(this)
+        // The rest are helpers. One of them failing at start-up must not stop the display from opening, and must not turn
+        // into a crash on every start (which CrashGuard's safe mode can't skip, because none of them are widgets).
+        startSafely("Network monitor") { NetworkMonitor.init(this) }
+        startSafely("Notifications") { Notifications.ensureChannel(this) }
+        startSafely("Watchdog alarm") { Watchdog.schedulePeriodic(this) }
         // Backup file in Download/CamDeck and daily calendar re-sync (each has a switch in Settings).
-        AutoBackup.start(this)
+        startSafely("Auto backup") { AutoBackup.start(this) }
         // Shabbos lighting: keeps the Kasa switches' own schedules matching the plan (when turned on).
-        try {
-            LightSync.start(this)
-        } catch (e: Throwable) {
-            EventLog.log("Lights", "Couldn't start: ${e.javaClass.simpleName} ${e.message}")
-        }
-        warmUpVideo()
+        startSafely("Lights") { LightSync.start(this) }
+        startSafely("Video warm-up") { warmUpVideo() }
         EventLog.log("App", "Process started (v${BuildConfig.VERSION_NAME})")
+    }
+
+    private inline fun startSafely(what: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Throwable) {
+            EventLog.log("App", "$what couldn't start: ${e.javaClass.simpleName} ${e.message}")
+        }
     }
 
     /**
@@ -55,6 +64,10 @@ class CamDeckApp : Application() {
      * Logs the crash, then reopens the display after a delay chosen by [CrashGuard]: 3 s normally,
      * longer (and in safe mode) when crashes keep repeating. Installed before settings are loaded,
      * so a crash caused by a bad stored setting is caught and counted too.
+     *
+     * The process must always end after a crash. Android's own handler does that; if there is no earlier handler
+     * (some ROMs, or one replaced by a library), the process is ended here. Otherwise a crash on a background thread
+     * would leave a half-broken app running that the relaunch alarm can't replace.
      */
     private fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -70,7 +83,12 @@ class CamDeckApp : Application() {
                 Watchdog.scheduleRelaunch(this, delay)
             } catch (_: Throwable) {
             }
-            previous?.uncaughtException(thread, error)
+            if (previous != null) {
+                previous.uncaughtException(thread, error)
+            } else {
+                Process.killProcess(Process.myPid())
+                exitProcess(10)
+            }
         }
     }
 }
