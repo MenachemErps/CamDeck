@@ -66,7 +66,8 @@ private class Abort(message: String, val lock: Boolean) : Exception(message)
  * Keeps the schedules on the switches matching the plan.
  *
  * In rules mode ([LightStore.rulesMode], the default) the work is done by [RuleSync] on the legacy (port 9999) switches; everything
- * below is the older AES path, used only when rules mode is off.
+ * below is the older AES path, used only when rules mode is off, and only for switches that are not marked [LightDevice.legacy]
+ * (a port-9999 switch can't speak this protocol, so trying it would only fail and set off a network search).
  *
  * How rules live on a switch: these switches keep weekly rules ("every Friday at 9:30 pm") and
  * one-time rules ("next time it is 9:30 pm"); the date fields in a rule are ignored by the device
@@ -187,6 +188,10 @@ object LightSync {
             }
             return RuleSync.run(cfg, p)
         }
+        val kasa = cfg.devices.filter { !it.legacy }
+        if (kasa.isEmpty()) {
+            return SyncReport(now, false, "No Kasa-account switches added yet. Port-9999 switches are used only with Rules turned on.")
+        }
         when (LightStore.passwordState()) {
             PasswordState.NONE -> return SyncReport(now, false, "Enter the Kasa email and password first.")
             PasswordState.UNREADABLE -> return SyncReport(
@@ -208,11 +213,11 @@ object LightSync {
                 _report.value?.devices ?: emptyMap()
             )
         }
-        val plan = planner.plan(cfg, ldt, ldt.plusDays(7))
+        val plan = planner.plan(cfg.copy(devices = kasa), ldt, ldt.plusDays(7))
         val reports = LinkedHashMap<String, DeviceReport>()
         var stopped = false
         var scanned = false
-        for (dev0 in cfg.devices) {
+        for (dev0 in kasa) {
             if (stopped || planner.locked(LocalDateTime.now())) {
                 stopped = true
                 reports[dev0.id] = DeviceReport(dev0.id, false, "Not written: Shabbos / Yom Tov is about to start.")
@@ -513,7 +518,7 @@ object LightSync {
         if (cfg.email.isBlank() || !LightStore.hasPassword()) return
         mutex.withLock {
             withContext(Dispatchers.IO) {
-                for (dev in cfg.devices) {
+                for (dev in cfg.devices.filter { !it.legacy }) {
                     if (LightStore.testIds(dev.id).isEmpty() || System.currentTimeMillis() < LightStore.testUntil(dev.id)) continue
                     try {
                         val c = client(dev.ip, cfg.email, LightStore.password())
