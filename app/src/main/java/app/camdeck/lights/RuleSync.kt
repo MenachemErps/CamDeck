@@ -39,6 +39,9 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  * CamDeck's list, so removing a switch while a sync runs never leaves new CamDeck rules behind on it. With no rules at all the
  * switches are still synced, against an empty plan, so deleting the last rule also takes its orders off the switches.
  *
+ * One rule per time: the switch refuses a rule at the same weekday and minute as one it holds ([ERR_CONFLICT]). [LegacyPlan] avoids
+ * that where it can; a rule the switch still refuses is reported by its time and the switch's other rules are written anyway.
+ *
  * Brightness: a switch rule can only turn on or off. So after every OFF (and right now) CamDeck sets the level the next ON should
  * have while the light is off (100% when that ON has no level), and an ON with a level also sets it if the light was already on.
  * A preset is never made within [PRESET_GAP_MIN] minutes of a scheduled ON on that switch: if the switch's own ON fired in the middle
@@ -54,6 +57,8 @@ object RuleSync {
     private const val ROUNDS = 3
     private const val DEVICE_BUDGET_MS = 120_000L
     private const val PRESET_GAP_MIN = 2L
+    /** The switch's answer to a rule that fires at the same time as one it already holds ("rule is conflict"). */
+    private const val ERR_CONFLICT = -12
     private val WHEN = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a", Locale.US)
     private val BACKOFF = longArrayOf(5_000L, 20_000L, 60_000L)
 
@@ -169,16 +174,33 @@ object RuleSync {
             }
             var have = c.rules()
             var d = LegacyPlan.diff(want, have.list)
+            // Rules the switch refused as clashing with one it holds, by name: reported, and the switch's other rules are still written.
+            val refused = LinkedHashSet<String>()
             var round = 0
-            while ((d.add.isNotEmpty() || d.deleteIds.isNotEmpty()) && round < ROUNDS) {
+            while ((d.add.any { it.optString("name") !in refused } || d.deleteIds.isNotEmpty()) && round < ROUNDS) {
                 round++
-                for (r in d.add) {
+                val first = d.deleteFirst.toSet()
+                for (id in d.deleteFirst) {
                     guard()
-                    try { c.addRule(r) } catch (e: TpLinkException) { if (e.code != TpLinkClient.ERR_AMBIGUOUS) throw e }
+                    deleteQuiet(c, id)
+                }
+                for (r in d.add) {
+                    if (r.optString("name") in refused) continue
+                    guard()
+                    try {
+                        c.addRule(r)
+                    } catch (e: TpLinkException) {
+                        when (e.code) {
+                            TpLinkClient.ERR_AMBIGUOUS -> Unit
+                            ERR_CONFLICT -> refused += r.optString("name")
+                            else -> throw e
+                        }
+                    }
                 }
                 for (id in d.deleteIds) {
+                    if (id in first) continue
                     guard()
-                    try { c.deleteRule(id) } catch (e: TpLinkException) { if (e.code != TpLinkClient.ERR_AMBIGUOUS) throw e }
+                    deleteQuiet(c, id)
                 }
                 have = c.rules()
                 d = LegacyPlan.diff(want, have.list)
@@ -193,7 +215,19 @@ object RuleSync {
                 have = c.rules()
                 if (!have.enabled) problems += "Schedules are switched off on this switch, so its rules won't run. Turn Schedule on for it in the Kasa app."
             }
-            if (d.add.isNotEmpty()) problems += "${d.add.size} rule(s) didn't read back from the switch the way they were written."
+            for (b in d.blocked) {
+                val who = b.other.optString("name").ifBlank { "a schedule" }
+                val act = if (b.rule.optInt("sact") == 1) "on" else "off"
+                problems += "Not written: $act at ${LegacyPlan.whenText(b.rule)}, because \"$who\" from the Kasa / Tapo app already fires " +
+                    "at that time and the switch keeps only one rule per time. Delete or move that schedule in the app."
+            }
+            val stillRefused = d.add.filter { it.optString("name") in refused }
+            val notBack = d.add.filter { it.optString("name") !in refused }
+            if (stillRefused.isNotEmpty()) {
+                problems += "The switch refused ${stillRefused.joinToString { LegacyPlan.whenText(it) }}: it already holds a rule at " +
+                    "that time. Tap Show rules on this switch to see it."
+            }
+            if (notBack.isNotEmpty()) problems += "${notBack.size} rule(s) didn't read back from the switch the way they were written."
             if (d.deleteIds.isNotEmpty()) problems += "${d.deleteIds.size} old CamDeck rule(s) are still on the switch."
             if (want.isNotEmpty()) {
                 notes += "If ${dev.name} also has a Smart Action in the Tapo / Kasa app, turn that one off so it doesn't fire as well."
@@ -219,6 +253,11 @@ object RuleSync {
                 "Something went wrong while talking to it (${e.message ?: e.javaClass.simpleName}); it will be tried again.", planned
             )
         }
+    }
+
+    /** Deletes one rule; a lost answer is left to the read-back that follows. */
+    private fun deleteQuiet(c: LegacyKasaClient, id: String) {
+        try { c.deleteRule(id) } catch (e: TpLinkException) { if (e.code != TpLinkClient.ERR_AMBIGUOUS) throw e }
     }
 
     // ------------------------------------------------------------------ brightness
