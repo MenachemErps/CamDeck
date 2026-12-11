@@ -67,6 +67,8 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  *    the saved copy, and its songs came back after a restart.
  *  - Saving is serialized and always writes the newest list ([persist]), so two jobs saving at the same moment can't leave an
  *    older list on disk.
+ *  - Switching Zemer back on shows the saved copy again. Before, it was only read at app start, so after off -> on the list stayed
+ *    empty until a sync, and for good while Zemer wasn't connected.
  *  - An unexpected error in one of these jobs is written to Settings \u2192 Diagnostics. Before, it closed the app.
  */
 object ZemerLibrary {
@@ -135,6 +137,8 @@ object ZemerLibrary {
             } catch (e: Exception) {
                 EventLog.log("Zemer", "The saved list of Zemer songs couldn't be read")
             }
+            // True after Zemer was switched off, until it is switched on again. Only this collector uses it, one block at a time.
+            var wasOff = false
             combine(
                 ZemerRemote.state.map { it.link },
                 ZemerPrefs.config.map { it.enabled to it.approved },
@@ -145,9 +149,20 @@ object ZemerLibrary {
                     val (enabled, approved) = cfg
                     if (!enabled) {
                         // Hidden, not forgotten: the saved copy stays, so switching Zemer back on shows the songs before the next sync.
+                        wasOff = true
                         _tracks.value = emptyList()
                         _sync.value = ZemerSync()
                         return@collectLatest
+                    }
+                    if (wasOff) {
+                        // Switched back on: show the saved copy (only the approved artists') until the sync below, or for as long as
+                        // Zemer isn't connected. Before, it was only read at app start, so the list stayed empty.
+                        wasOff = false
+                        try {
+                            loadSaved()
+                        } catch (e: Exception) {
+                            EventLog.log("Zemer", "The saved list of Zemer songs couldn't be read")
+                        }
                     }
                     // An artist taken off the approved list loses its songs at once, on screen and in the saved copy.
                     var removed = false
