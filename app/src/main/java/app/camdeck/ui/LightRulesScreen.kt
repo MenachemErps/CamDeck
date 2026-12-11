@@ -209,8 +209,8 @@ internal fun LegacySwitchesSection(cfg: LightConfig, others: Int = 0) {
         )
         if (others > 0) {
             RHint(
-                "$others switch(es) from the Kasa-account screen aren't used here; they stay with the older plan. Any of them that " +
-                    "answers on port 9999 moves here at the next \"Write and check now\"."
+                "$others switch(es) from the Kasa-account screen aren't used here; they stay with the older plan. If one of them " +
+                    "answers on port 9999 (like an HS220 added before this change), press Find switches or add it by IP and it moves here."
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
