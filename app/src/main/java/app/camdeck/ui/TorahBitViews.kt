@@ -8,11 +8,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -29,9 +31,20 @@ import java.time.LocalDate
 @Composable
 fun TorahChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val vort = label.contains("vort", ignoreCase = true) || label.contains("\uD83D\uDCDC")
+    val kids = label.contains("kid", ignoreCase = true)
     IconButton(onClick = onClick, modifier = modifier.size(36.dp)) {
-        if (vort) VortIcon(28.dp, description = "Friday vort") else FactIcon(28.dp, description = "Fact about this Hebrew date")
+        when {
+            kids -> KidsIcon(28.dp, description = "Fact for the children")
+            vort -> VortIcon(28.dp, description = "Friday vort")
+            else -> FactIcon(28.dp, description = "Fact about this Hebrew date")
+        }
     }
+}
+
+/** Icon for the kids' fact: a star, tinted like the other Torah icons' container content. */
+@Composable
+fun KidsIcon(size: Dp, description: String? = null) {
+    Icon(Icons.Filled.Star, contentDescription = description, modifier = Modifier.size(size), tint = Palette.Accent)
 }
 
 fun isVortDay(today: LocalDate = LocalDate.now()): Boolean = today.dayOfWeek == DayOfWeek.FRIDAY || ExtraPrefs.current.vortTestMode
@@ -54,13 +67,16 @@ private fun TorahBitDialogContent(kind: TorahBits.Kind, date: LocalDate, rolledE
     val scope = rememberCoroutineScope()
     val tick by TorahBits.tick.collectAsState()
     val vort = kind == TorahBits.Kind.VORT
-    val key = if (vort) TorahBits.vortKey(date) else TorahBits.factKey(date)
+    val kids = kind == TorahBits.Kind.KIDS
+    val key = TorahBits.keyFor(kind, date)
+    val limit = TorahBits.limit(kind)
     var bit by remember(key) { mutableStateOf(TorahBits.saved(key)) }
     var loading by remember(key) { mutableStateOf(false) }
     var error by remember(key) { mutableStateOf("") }
     val left = remember(tick, kind) { TorahBits.left(kind) }
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
+    val noun = when (kind) { TorahBits.Kind.VORT -> "vorts"; TorahBits.Kind.KIDS -> "kids' facts"; else -> "facts" }
 
     fun request() {
         if (loading) return
@@ -68,7 +84,11 @@ private fun TorahBitDialogContent(kind: TorahBits.Kind, date: LocalDate, rolledE
         error = ""
         scope.launch {
             try {
-                bit = if (vort) TorahBits.newVort(Prefs.current, date) else TorahBits.newFact(Prefs.current, date, rolledEvening)
+                bit = when (kind) {
+                    TorahBits.Kind.VORT -> TorahBits.newVort(Prefs.current, date)
+                    TorahBits.Kind.KIDS -> TorahBits.newKids(Prefs.current, date)
+                    TorahBits.Kind.FACT -> TorahBits.newFact(Prefs.current, date, rolledEvening)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -84,11 +104,17 @@ private fun TorahBitDialogContent(kind: TorahBits.Kind, date: LocalDate, rolledE
             Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
-                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { if (vort) VortIcon(28.dp) else FactIcon(28.dp) }
+                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            when (kind) {
+                                TorahBits.Kind.VORT -> VortIcon(28.dp)
+                                TorahBits.Kind.KIDS -> KidsIcon(28.dp)
+                                TorahBits.Kind.FACT -> FactIcon(28.dp)
+                            }
+                        }
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(if (vort) "Friday vort" else "On this Hebrew date", style = type.titleMedium)
-                        bit?.forLabel?.takeIf { it.isNotBlank() }?.let { Text(Bidi.ltrLine(it), color = colors.onSurfaceVariant, style = type.bodySmall) }
+                        Text(when (kind) { TorahBits.Kind.VORT -> "Friday vort"; TorahBits.Kind.KIDS -> "For the children"; else -> "On this Hebrew date" }, style = type.titleMedium)
+                        bit?.forLabel?.takeIf { it.isNotBlank() && !kids }?.let { Text(Bidi.ltrLine(it), color = colors.onSurfaceVariant, style = type.bodySmall) }
                     }
                     IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close") }
                 }
@@ -97,7 +123,7 @@ private fun TorahBitDialogContent(kind: TorahBits.Kind, date: LocalDate, rolledE
                     when {
                         loading -> Row(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(strokeWidth = 3.dp, modifier = Modifier.size(24.dp))
-                            Text(if (vort) "Preparing a vort\u2026" else "Looking up this date\u2026", style = type.bodyMedium)
+                            Text(when (kind) { TorahBits.Kind.VORT -> "Preparing a vort\u2026"; TorahBits.Kind.KIDS -> "Finding something fun\u2026"; else -> "Looking up this date\u2026" }, style = type.bodyMedium)
                         }
                         b != null -> {
                             Text(b.title, style = type.headlineSmall.merge(Bidi.style(b.title)), modifier = Modifier.fillMaxWidth())
@@ -108,17 +134,29 @@ private fun TorahBitDialogContent(kind: TorahBits.Kind, date: LocalDate, rolledE
                                 }
                             }
                             Text(b.body, style = type.bodyLarge.merge(Bidi.style(b.body)), modifier = Modifier.padding(top = 12.dp).fillMaxWidth())
-                            if (b.takeaway.isNotBlank()) Text(b.takeaway, color = colors.primary, style = type.titleSmall.merge(Bidi.style(b.takeaway)), modifier = Modifier.padding(top = 12.dp).fillMaxWidth())
-                            val meta = Bidi.join(listOf(if (!vort) b.extra else "", if (b.source.isNotBlank()) "Source: " + Bidi.inLtr(b.source) else "").filter { it.isNotBlank() }, "  \u00B7  ", rtl = false)
+                            if (b.takeaway.isNotBlank()) {
+                                if (kids) {
+                                    Surface(modifier = Modifier.padding(top = 12.dp).fillMaxWidth(), shape = MaterialTheme.shapes.medium,
+                                        color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text("Ask the children", style = type.labelMedium)
+                                            Text(b.takeaway, style = type.titleSmall.merge(Bidi.style(b.takeaway)))
+                                        }
+                                    }
+                                } else {
+                                    Text(b.takeaway, color = colors.primary, style = type.titleSmall.merge(Bidi.style(b.takeaway)), modifier = Modifier.padding(top = 12.dp).fillMaxWidth())
+                                }
+                            }
+                            val meta = Bidi.join(listOf(if (kind == TorahBits.Kind.FACT) b.extra else "", if (b.source.isNotBlank()) "Source: " + Bidi.inLtr(b.source) else "").filter { it.isNotBlank() }, "  \u00B7  ", rtl = false)
                             if (meta.isNotBlank()) Text(meta, color = colors.onSurfaceVariant, style = type.bodySmall, modifier = Modifier.padding(top = 12.dp))
                             Text("Written by AI. Check the facts and sources before sharing.", color = colors.onSurfaceVariant, style = type.bodySmall, modifier = Modifier.padding(top = 8.dp))
                         }
-                        left <= 0 -> Text("You've used today's ${TorahBits.DAILY_LIMIT} ${if (vort) "vorts" else "facts"}. More tomorrow, or reset in Settings \u2192 Zmanim.",
+                        left <= 0 -> Text("You've used today's $limit $noun. More tomorrow, or reset in Settings \u2192 Zmanim.",
                             color = colors.onSurfaceVariant, style = type.bodyMedium, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp))
                     }
                     if (error.isNotBlank()) Text(error, color = colors.error, style = type.bodyMedium, modifier = Modifier.padding(top = 12.dp))
                 }
-                Text("$left of ${TorahBits.DAILY_LIMIT} left today", color = colors.onSurfaceVariant, style = type.bodySmall, modifier = Modifier.padding(top = 12.dp))
+                Text("$left of $limit left today", color = colors.onSurfaceVariant, style = type.bodySmall, modifier = Modifier.padding(top = 12.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     if (bit != null || error.isNotBlank()) {
                         OutlinedButton(onClick = { request() }, enabled = left > 0 && !loading) { Text(if (error.isNotBlank() && bit == null) "Try again" else "Another one") }
@@ -135,14 +173,18 @@ fun TorahBitsSettings() {
     val tick by TorahBits.tick.collectAsState()
     val factLeft = remember(tick) { TorahBits.left(TorahBits.Kind.FACT) }
     val vortLeft = remember(tick) { TorahBits.left(TorahBits.Kind.VORT) }
+    val kidsLeft = remember(tick) { TorahBits.left(TorahBits.Kind.KIDS) }
+    val kidsOn by TorahBits.kidsButton.collectAsState()
     val hasKey = AiKeys.hasAny(Prefs.current)
     val x = ExtraPrefs.current
     var testing by remember { mutableStateOf(false) }
+    var testingKids by remember { mutableStateOf(false) }
     if (testing) TorahBitDialog(TorahBits.Kind.VORT, vortDate(), false) { testing = false }
-    SectionHeader("5. Fact of the day & Friday vort", "Tap the fact icon beside the Hebrew date. On Fridays or in test mode the vort icon appears under it.")
+    if (testingKids) TorahBitDialog(TorahBits.Kind.KIDS, LocalDate.now(), false) { testingKids = false }
+    SectionHeader("5. Fact of the day, Friday vort & kids' fact", "Tap the fact icon beside the Hebrew date. On Fridays or in test mode the vort icon appears under it. The kids' star shows when turned on below.")
     SettingsCard {
-        Text("Left today: $factLeft of ${TorahBits.DAILY_LIMIT} facts \u00B7 $vortLeft of ${TorahBits.DAILY_LIMIT} vorts", color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
-        Hint("Each is limited to ${TorahBits.DAILY_LIMIT} new requests a day. Reopening a saved answer doesn't count. Manage provider and backup keys in Settings \u2192 AI & API keys.")
+        Text("Left today: $factLeft of ${TorahBits.DAILY_LIMIT} facts \u00B7 $vortLeft of ${TorahBits.DAILY_LIMIT} vorts \u00B7 $kidsLeft of ${TorahBits.KIDS_LIMIT} kids' facts", color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+        Hint("Facts and vorts are limited to ${TorahBits.DAILY_LIMIT} new requests a day, kids' facts to ${TorahBits.KIDS_LIMIT}. Reopening a saved answer doesn't count. Manage provider and backup keys in Settings \u2192 AI & API keys.")
         if (!hasKey) Hint("No AI key set yet. Set one up in AI & API keys.")
         OutlinedButton(onClick = { TorahBits.resetLimits() }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Reset today's limits") }
         ThinDivider()
@@ -150,6 +192,12 @@ fun TorahBitsSettings() {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = { testing = true }) { Text("Try a vort now") }
             Text("Uses one request unless this week's vort is already saved.", color = Palette.TextDim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        }
+        ThinDivider()
+        SwitchRow("Kids' fact button", "A star on the clock with a short, fun fact for children: Torah stories, mitzvos, Yamim Tovim, the Aleph-Beis, or a wonder of Hashem's world. Written to fit a Torah outlook; topics like the age of the world, other religions or pop culture are left out.", kidsOn) { v -> TorahBits.setKidsButton(v) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = { testingKids = true }) { Text("Try a kids' fact") }
+            Text("Uses one request unless today's is already saved.", color = Palette.TextDim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
         }
     }
 }
