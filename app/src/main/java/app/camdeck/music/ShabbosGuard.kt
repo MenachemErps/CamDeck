@@ -28,10 +28,10 @@ import java.time.YearMonth
  *
  * When in doubt it locks: a wrong lock costs a song; a missed one is exactly what this prevents.
  *
- * [blockedNow] and [nextWindow] never throw. Every caller (CamDeck's own player, the Zemer remote, backup restore) relies on
- * that, so the fail-safe lives here once instead of in each caller. If the full calculation fails, only the safety net of
- * step 2 is used (worked out the same way, with the same margins); if even that fails, Friday noon to Saturday 11:59 PM.
- * If the setting itself can't be read, the lock counts as on.
+ * [blockedNow], [windowNow] and [nextWindow] never throw. Every caller (CamDeck's own player, the Zemer remote, backup restore,
+ * the Shabbos home layout) relies on that, so the fail-safe lives here once instead of in each caller. If the full calculation
+ * fails, only the safety net of step 2 is used (worked out the same way, with the same margins); if even that fails, Friday noon
+ * to Saturday 11:59 PM. If the setting itself can't be read, the lock counts as on.
  *
  * The windows only change with the date, the settings or newly loaded Hebcal data, so they are
  * worked out once and reused (the player asks twice a second while music plays).
@@ -48,11 +48,12 @@ object ShabbosGuard {
         val lat: Double?,
         val lon: Double?,
         val candleMinutes: Int,
-        val extras: Extras,
+        val before: Int,
+        val after: Int,
         val data: Any?,
     ) {
         fun same(o: CacheKey?): Boolean = o != null && o.day == day && o.lat == lat && o.lon == lon &&
-            o.candleMinutes == candleMinutes && o.extras == extras && o.data === data
+            o.candleMinutes == candleMinutes && o.before == before && o.after == after && o.data === data
     }
 
     /** Windows together with the inputs they were worked out from; replaced as a whole, never field by field. */
@@ -70,7 +71,9 @@ object ShabbosGuard {
         x: Extras = ExtraPrefs.current,
     ): List<Window> {
         val data = HebcalMonth.data.value
-        val key = CacheKey(now.toLocalDate(), s.weatherLat, s.weatherLon, s.candleMinutes, x, data)
+        // Keyed on the two margins only, not the whole Extras: before, any unrelated setting change (a home-screen edit, a photo
+        // setting) made the next check work everything out again.
+        val key = CacheKey(now.toLocalDate(), s.weatherLat, s.weatherLon, s.candleMinutes, x.musicBlockBeforeMin, x.musicBlockAfterMin, data)
         val c = cached
         if (c != null && key.same(c.key)) return c.windows
         val w = compute(now, s, x, data)
@@ -173,10 +176,17 @@ object ShabbosGuard {
         true
     }
 
+    /**
+     * The Shabbos / Yom Tov window [now] is in (with the music lock's margins), whether or not the music lock is switched on.
+     * Used by the Shabbos home layout. Never throws.
+     */
+    fun windowNow(now: LocalDateTime = LocalDateTime.now()): Window? =
+        safeWindows(now).filter { !now.isBefore(it.start) && now.isBefore(it.end) }.maxByOrNull { it.end }
+
     /** The lock in effect now, or null. Null also when the lock is turned off in Settings. Never throws. */
     fun blockedNow(now: LocalDateTime = LocalDateTime.now()): Window? {
         if (!lockOn()) return null
-        return safeWindows(now).filter { !now.isBefore(it.start) && now.isBefore(it.end) }.maxByOrNull { it.end }
+        return windowNow(now)
     }
 
     /** The next lock to start after [now], or null. Never throws. */
