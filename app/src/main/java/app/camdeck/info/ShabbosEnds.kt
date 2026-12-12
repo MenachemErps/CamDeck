@@ -41,10 +41,12 @@ object ShabbosEnds {
         val nextEnd = all.firstOrNull { it.isAfter(now) }
         val lastCandle = candles.filter { !it.isAfter(now) }.maxOrNull()
         val lastEnd = all.lastOrNull { !it.isAfter(now) }
-        // Candles lit on the same date as an end belong to a Yom Tov that starts right after it (motzei Shabbos into Yom Tov).
-        val started = lastCandle != null && (lastEnd == null || lastCandle.isAfter(lastEnd) || lastCandle.toLocalDate() == lastEnd.toLocalDate())
-        if (nextEnd != null && started && Duration.between(lastCandle, nextEnd).toHours() < MAX_HOURS) {
-            return Pick(nextEnd, true, nextEnd.dayOfWeek != DayOfWeek.SATURDAY)
+        if (nextEnd != null && lastCandle != null) {
+            // Candles lit on the same date as an end belong to a Yom Tov that starts right after it (motzei Shabbos into Yom Tov).
+            val started = lastEnd == null || lastCandle.isAfter(lastEnd) || lastCandle.toLocalDate() == lastEnd.toLocalDate()
+            if (started && Duration.between(lastCandle, nextEnd).toHours() < MAX_HOURS) {
+                return Pick(nextEnd, true, nextEnd.dayOfWeek != DayOfWeek.SATURDAY)
+            }
         }
         val shabbos = all.filter { it.dayOfWeek == DayOfWeek.SATURDAY }
         val t = shabbos.firstOrNull { it.toLocalDate() == today } ?: shabbos.firstOrNull { it.isAfter(now) } ?: return null
