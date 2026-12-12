@@ -3,6 +3,7 @@
 package app.camdeck.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +34,7 @@ import app.camdeck.data.*
 import app.camdeck.info.DailyZmanim
 import app.camdeck.info.HebcalMonth
 import app.camdeck.info.HolidayItem
+import app.camdeck.info.ShabbosEnds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Duration
@@ -63,10 +65,33 @@ internal fun weeklyTimes(all: Map<String, List<HolidayItem>>, now: LocalDateTime
     }
 }
 
+/**
+ * Every known time for [key]: the zmanim source's (preloaded days, yesterday included) and, for dates the source
+ * doesn't cover, Hebcal's calendar [category]. One time per date per source, so two sources never disagree on a day.
+ */
+private fun holyTimes(months: Map<String, List<HolidayItem>>, now: LocalDateTime, key: String, category: String): List<LocalDateTime> {
+    val ym = YearMonth.from(now)
+    val cal = listOf(ym.minusMonths(1), ym, ym.plusMonths(1)).flatMap { months[it.toString()].orEmpty() }
+        .mapNotNull { if (it.category == category) it.time else null }
+    val st = DailyZmanim.state.value
+    val src = (st.days.values + listOfNotNull(st.day)).flatMap { d -> d.entries.filter { it.key == key }.map { it.time } }
+    val srcDates = src.map { it.toLocalDate() }.toSet()
+    return (src + cal.filter { it.toLocalDate() !in srcDates }).distinct().sorted()
+}
+
+/** The "Shabbos/Yom Tov ends" time to show (see [ShabbosEnds]), with the minutes-after-shkiah custom from Settings \u2192 Zmanim. */
+internal fun shabbosEndsPick(months: Map<String, List<HolidayItem>>, now: LocalDateTime = LocalDateTime.now()): ShabbosEnds.Pick? =
+    ShabbosEnds.pick(
+        holyTimes(months, now, "shabbosEnds", "havdalah"),
+        holyTimes(months, now, "candles", "candles"),
+        now, ExtraPrefs.current.zMotzeiMin,
+    ) { date -> DailyZmanim.cached(date)?.entries?.firstOrNull { it.key == "shkiah" }?.time }
+
 internal fun upcomingTimes(months: Map<String, List<HolidayItem>>, now: LocalDateTime = LocalDateTime.now()): Map<String, LocalDateTime> {
     val hebcal = weeklyTimes(months, now)
     return buildMap {
-        for (k in DailyZmanim.WEEKLY_KEYS) (DailyZmanim.upcoming(k, now) ?: hebcal[k])?.let { put(k, it) }
+        (DailyZmanim.upcoming("candles", now) ?: hebcal["candles"])?.let { put("candles", it) }
+        shabbosEndsPick(months, now)?.let { put("shabbosEnds", it.time) }
     }
 }
 
@@ -77,7 +102,16 @@ internal fun weeklyVisible(weekly: Map<String, LocalDateTime>, today: LocalDate,
     }
 }
 
-private fun zRows(s: AppSettings, day: DailyZmanim.Day?, spot: ZSpot, weekly: Map<String, LocalDateTime>, today: LocalDate): List<ZRow> {
+/** "Shabbos ends" / "Yom Tov ends", so the chip says which one it is. */
+private fun endsLabel(ends: ShabbosEnds.Pick, hebrew: Boolean): String = when {
+    ends.yomTov && hebrew -> "\u05DE\u05D5\u05E6\u05D0\u05D9 \u05D9\u05D5\u05F4\u05D8"
+    ends.yomTov -> "Yom Tov ends"
+    hebrew -> "\u05DE\u05D5\u05E6\u05D0\u05D9 \u05E9\u05D1\u05EA"
+    else -> "Shabbos ends"
+}
+
+private fun zRows(s: AppSettings, day: DailyZmanim.Day?, spot: ZSpot, weekly: Map<String, LocalDateTime>, today: LocalDate,
+    ends: ShabbosEnds.Pick?): List<ZRow> {
     val hebrew = s.zNames == ZNames.HEBREW
     val weeklyOn = weeklyVisible(weekly, today)
     return s.zFields.filter { it.spot == spot }.distinctBy { it.ck() }.mapNotNull { f ->
@@ -85,7 +119,7 @@ private fun zRows(s: AppSettings, day: DailyZmanim.Day?, spot: ZSpot, weekly: Ma
         if (key in DailyZmanim.WEEKLY_KEYS) {
             if (!weeklyOn) return@mapNotNull null
             val t = weekly[key] ?: return@mapNotNull null
-            val base = f.label.ifBlank { DailyZmanim.label(key, hebrew) }
+            val base = f.label.ifBlank { if (key == "shabbosEnds" && ends != null) endsLabel(ends, hebrew) else DailyZmanim.label(key, hebrew) }
             val dayTag = when {
                 t.toLocalDate() == today -> ""
                 hebrew -> " " + HE_DAYS[t.dayOfWeek.value]
@@ -149,12 +183,14 @@ fun SpreadRow(modifier: Modifier = Modifier, fill: Boolean = true, minGap: Dp = 
     }
 }
 
-private fun nextToHighlight(rows: List<ZRow>, weekly: Map<String, LocalDateTime>, now: LocalDateTime): ZRow? {
+/**
+ * The first zman still ahead today. "Shabbos/Yom Tov ends" is highlighted separately for the whole Shabbos / Yom Tov
+ * ([ShabbosEnds.Pick.inProgress]); before, that check used the coming candle lighting, which on Shabbos day is already
+ * next Friday's, so nothing was highlighted on Shabbos.
+ */
+private fun nextToHighlight(rows: List<ZRow>, now: LocalDateTime): ZRow? {
     val today = now.toLocalDate()
-    val candles = weekly["candles"]
-    val ends = weekly["shabbosEnds"]
-    val inShabbos = candles != null && ends != null && !candles.isAfter(now) && ends.isAfter(now) && Duration.between(candles, ends).toHours() < 80
-    return rows.filter { it.time.isAfter(now) && (it.time.toLocalDate() == today || (inShabbos && it.key == "shabbosEnds")) }.minByOrNull { it.time }
+    return rows.filter { it.time.isAfter(now) && it.time.toLocalDate() == today }.minByOrNull { it.time }
 }
 
 private fun countdown(now: LocalDateTime, t: LocalDateTime): String {
@@ -229,6 +265,10 @@ private fun <T> balanced(items: List<T>, rowCount: Int): List<List<T>> {
 /**
  * One zman. [chipTint] and [nextTint] are the colors chosen in Settings \u2192 Colors for the Zmanim card's time boxes and
  * next-time box; null means the theme colors, as before.
+ *
+ * Candle lighting and Shabbos ends used to be filled with the secondary container, which is also the Zmanim card's own
+ * default color, so on the card they looked like loose text with no box. They now use the same box as the other zmanim,
+ * with a thin accent edge to set them apart.
  */
 @Composable
 private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now: LocalDateTime, twoLine: Boolean, size: Int, onVideo: Boolean,
@@ -242,7 +282,6 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
         isNext && nextTint != null -> nextTint.fill
         isNext -> colors.tertiaryContainer
         chipTint != null -> if (past) chipTint.fill.let { it.copy(alpha = it.alpha * 0.55f) } else chipTint.fill
-        weekly && !past -> colors.secondaryContainer
         past -> colors.surfaceContainerLow
         else -> colors.surfaceContainerHigh
     }
@@ -251,17 +290,17 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
         isNext && nextTint != null -> nextTint.ink
         isNext -> colors.onTertiaryContainer
         chipTint != null -> if (past) chipTint.ink.copy(alpha = 0.65f) else chipTint.ink
-        weekly && !past -> colors.onSecondaryContainer
         past -> colors.onSurfaceVariant
         else -> colors.onSurface
     }
     val cd = if (isNext && showCountdown) countdown(now, r.time) else ""
     val time = full(r.time, use24h)
     val shape = RoundedCornerShape(14.dp)
+    val edge = if (weekly && !onVideo && !isNext && !past) Modifier.border(1.dp, colors.secondary.copy(alpha = 0.7f), shape) else Modifier
     if (twoLine) {
         val box = if (fill) modifier else Modifier.widthIn(min = 70.dp, max = 180.dp)
         val pad = if (fill) Modifier.padding(horizontal = 4.dp, vertical = 3.dp) else Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        Column(box.clip(shape).background(bg).then(pad),
+        Column(box.clip(shape).background(bg).then(edge).then(pad),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text(r.label, fontSize = (size - 1).sp, lineHeight = ((size - 1) * 1.2f).sp, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -273,7 +312,7 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
     } else {
         Text(Bidi.ltrLine("${r.label}  $time" + if (cd.isBlank()) "" else " ($cd)"), color = ink,
             fontSize = size.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.clip(shape).background(bg).padding(horizontal = 7.dp, vertical = 3.dp))
+            modifier = Modifier.clip(shape).background(bg).then(edge).padding(horizontal = 7.dp, vertical = 3.dp))
     }
 }
 
@@ -285,10 +324,14 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) { while (true) { delay(20_000); now = LocalDateTime.now() } }
     val today = now.toLocalDate()
-    val weekly = remember(st, months, now) { upcomingTimes(months, now) }
+    val motzeiMin = ExtraPrefs.current.zMotzeiMin
+    val weekly = remember(st, months, now, motzeiMin) { upcomingTimes(months, now) }
+    val ends = remember(st, months, now, motzeiMin) { shabbosEndsPick(months, now) }
+    val holyNow = ends?.inProgress == true
     val day = DailyZmanim.current(st, today)
-    val rows = zRows(s, day, spot, weekly, today)
-    val next = nextToHighlight(rows, weekly, now)
+    val rows = zRows(s, day, spot, weekly, today, ends)
+    val next = nextToHighlight(rows, now)
+    fun highlighted(r: ZRow) = r === next || (holyNow && r.key == "shabbosEnds" && r.time.isAfter(now))
     val note = staleNote(day, st.error, s)
     val warning = if (onVideo) Color(0xFFFFDEA0) else Palette.Warn
     val dir = if (s.zNames == ZNames.HEBREW) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -299,7 +342,7 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
     val nextTint = if (onCard && tintCustom(TintSlot.ZMAN_NEXT)) blockColors(TintSlot.ZMAN_NEXT) else null
     // The card passes its real size, so the chips are laid out in a balanced grid sized to it.
     val plan = if (twoLine && fitWidthDp > 0f && rows.isNotEmpty()) {
-        val countdownShown = next?.let { countdown(now, it.time).isNotBlank() } == true
+        val countdownShown = rows.any { highlighted(it) && countdown(now, it.time).isNotBlank() }
         val gridHeight = if (fitHeightDp > 0f) (fitHeightDp - if (note.isNotBlank()) 24f else 0f).coerceAtLeast(40f) else 0f
         planGrid(rows.size, rows.maxOf { it.label.length }, size, fitWidthDp, gridHeight, fontScale, countdownShown)
     } else null
@@ -321,7 +364,7 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
                     Row(Modifier.fillMaxWidth().height(plan.rowH.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         line.forEach { r ->
                             val past = s.zDimPast && !r.time.isAfter(now) && r.time.toLocalDate() == today
-                            ZChip(r, r === next, past, s.use24h, now, true, plan.size, onVideo, Modifier.weight(1f).fillMaxHeight(), fill = true,
+                            ZChip(r, highlighted(r), past, s.use24h, now, true, plan.size, onVideo, Modifier.weight(1f).fillMaxHeight(), fill = true,
                                 showCountdown = plan.countdown, chipTint = chipTint, nextTint = nextTint)
                         }
                     }
@@ -332,7 +375,7 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
                 if (note.isNotBlank()) Text(note, color = warning, fontSize = (size - 1).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 rows.forEach { r ->
                     val past = s.zDimPast && !r.time.isAfter(now) && r.time.toLocalDate() == today
-                    ZChip(r, r === next, past, s.use24h, now, twoLine, size, onVideo)
+                    ZChip(r, highlighted(r), past, s.use24h, now, twoLine, size, onVideo)
                 }
             }
         }
@@ -376,12 +419,12 @@ fun ZmanimSettings(s: AppSettings) {
     val scope = rememberCoroutineScope()
     val st by DailyZmanim.state.collectAsState()
     val months by HebcalMonth.data.collectAsState()
-    val weekly = remember(st, months) { upcomingTimes(months) }
+    val extras = ExtraPrefs.current
+    val weekly = remember(st, months, extras.zMotzeiMin) { upcomingTimes(months) }
     var zipDraft by remember(s.zZip) { mutableStateOf(s.zZip) }
     var cityDraft by remember(s.zCityId) { mutableStateOf(s.zCityId) }
     var note by remember { mutableStateOf("") }
     val hebrew = s.zNames == ZNames.HEBREW
-    val extras = ExtraPrefs.current
     SectionHeader("Zmanim", "Pick which times you want and where each one shows.")
     SettingsCard {
         Text("1. Where the times come from", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -409,6 +452,9 @@ fun ZmanimSettings(s: AppSettings) {
         Hint("Today plus the next ${DailyZmanim.AHEAD} days are downloaded for upcoming times, the full calendar and offline use (${remember(st) { DailyZmanim.preloadedCount() }} of ${DailyZmanim.AHEAD} ready now).")
         ChoiceRow("Candle lighting, minutes before shkiah", listOf(18, 20, 22, 30, 40).map { it to "$it" }, s.candleMinutes) { v -> Prefs.update { it.copy(candleMinutes = v) } }
         Hint("Used when the source doesn't supply candle lighting and in the calendar. Chabad.org uses its own rule.")
+        ChoiceRow("Shabbos ends, minutes after shkiah", listOf(0 to "Source", 40 to "40", 42 to "42", 45 to "45", 50 to "50", 60 to "60", 72 to "72"),
+            extras.zMotzeiMin) { v -> ExtraPrefs.update { it.copy(zMotzeiMin = v) } }
+        Hint("Pick your community's custom (72 is Rabbeinu Tam). \"Source\" keeps the zmanim source's own time. Applies to Yom Tov endings too.")
     }
     SettingsCard {
         Text("2. How they look", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -417,7 +463,7 @@ fun ZmanimSettings(s: AppSettings) {
         SwitchRow("Dim times that passed; highlight the next one with a countdown", null, s.zDimPast) { v -> Prefs.update { it.copy(zDimPast = v) } }
         ChoiceRow("Candle lighting & Shabbos ends: show", listOf(7 to "All week", 2 to "From 2 days before", 1 to "From the day before", 0 to "Only Erev Shabbos & Shabbos"),
             extras.zShabbosDays) { v -> ExtraPrefs.update { it.copy(zShabbosDays = v) } }
-        Hint("Yom Tov works the same way. The card's colors are in Settings \u2192 Colors.")
+        Hint("Shabbos ends shows the coming Shabbos; a Yom Tov's end shows only during that Yom Tov, and is highlighted until it ends. The card's colors are in Settings \u2192 Colors.")
     }
     SettingsCard {
         Text("3. Where they show", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)

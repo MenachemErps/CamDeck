@@ -14,6 +14,8 @@ data class Extras(
     val musicBlockBeforeMin: Int = 20,
     val musicBlockAfterMin: Int = 10,
     val zShabbosDays: Int = 7,
+    /** "Shabbos ends": 0 = the zmanim source's own time; otherwise this many minutes after that day's shkiah. */
+    val zMotzeiMin: Int = 0,
     val vortTestMode: Boolean = false,
     val inviteDailyLimit: Int = 0,
     val inviteMonthlyLimit: Int = 0,
@@ -43,7 +45,7 @@ data class Extras(
     fun toJson(): JSONObject = JSONObject()
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
         .put("musicBlockBeforeMin", musicBlockBeforeMin).put("musicBlockAfterMin", musicBlockAfterMin)
-        .put("zShabbosDays", zShabbosDays).put("vortTestMode", vortTestMode)
+        .put("zShabbosDays", zShabbosDays).put("zMotzeiMin", zMotzeiMin).put("vortTestMode", vortTestMode)
         .put("inviteDailyLimit", inviteDailyLimit).put("inviteMonthlyLimit", inviteMonthlyLimit)
         .put("musicCacheMb", musicCacheMb)
         .put("immichPlacement", immichPlacement.name).put("immichUrl", immichUrl)
@@ -80,6 +82,7 @@ data class Extras(
                 musicBlockBeforeMin = o.optInt("musicBlockBeforeMin", d.musicBlockBeforeMin),
                 musicBlockAfterMin = o.optInt("musicBlockAfterMin", d.musicBlockAfterMin),
                 zShabbosDays = o.optInt("zShabbosDays", d.zShabbosDays),
+                zMotzeiMin = o.optInt("zMotzeiMin", d.zMotzeiMin).coerceIn(0, 90),
                 vortTestMode = o.optBoolean("vortTestMode", d.vortTestMode),
                 inviteDailyLimit = o.optInt("inviteDailyLimit", d.inviteDailyLimit).coerceAtLeast(0),
                 inviteMonthlyLimit = o.optInt("inviteMonthlyLimit", d.inviteMonthlyLimit).coerceAtLeast(0),

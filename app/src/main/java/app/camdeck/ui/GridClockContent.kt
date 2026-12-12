@@ -1,15 +1,22 @@
 package app.camdeck.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
@@ -123,30 +130,42 @@ internal fun gridClockEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean
 }
 
 /**
- * One round action button, exactly [size] big. Material's IconButton always reserves a 48 dp touch area, which is what
- * pushed two stacked buttons apart and against the text. On the dark theme the picture fills the button; on a light
- * theme a soft dark disc sits behind a slightly smaller picture, because the pastel gradient would otherwise be hard
- * to see on a pale block.
+ * One action button, exactly [size] big (Material's IconButton always reserves a 48 dp touch area, which pushed two
+ * stacked buttons apart and against the text). Drawn as a framed rounded square: a slightly different shade from the
+ * block behind it, a thin edge and a soft shadow, so it reads as a button. It shrinks a little while pressed. On a light
+ * theme the tile is a soft dark one, because the pastel picture would otherwise be hard to see on a pale block.
  */
 @Composable
 private fun TorahActionButton(size: Dp, description: String, onClick: () -> Unit, icon: @Composable (Dp) -> Unit) {
-    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val colors = MaterialTheme.colorScheme
+    val light = colors.background.luminance() > 0.5f
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.9f else 1f, label = "torahPress")
+    val shape = RoundedCornerShape(size * 0.28f)
+    val fill = if (light) Color.Black.copy(alpha = 0.55f) else colors.surfaceContainerHighest
+    val edge = if (light) Color.White.copy(alpha = 0.35f) else colors.outlineVariant
     Box(
-        Modifier.size(size).clip(CircleShape)
-            .then(if (light) Modifier.background(Color.Black.copy(alpha = 0.55f)) else Modifier)
-            .clickable(onClickLabel = description, role = Role.Button, onClick = onClick),
+        Modifier.size(size)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .shadow(if (pressed) 0.dp else 3.dp, shape)
+            .clip(shape)
+            .background(fill)
+            .border(1.dp, edge, shape)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current,
+                onClickLabel = description, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
-    ) { icon(if (light) size * 0.8f else size) }
+    ) { icon(size * 0.74f) }
 }
 
-/** Size of one icon when the fact and vort icons are stacked at the end of the Hebrew block, and when only the fact icon is shown. */
-internal val TorahPairIcon = 28.dp
-internal val TorahSingleIcon = 38.dp
+/** Size of one button when the fact and vort buttons are stacked at the end of the Hebrew block, and when only the fact button is shown. */
+internal val TorahPairIcon = 30.dp
+internal val TorahSingleIcon = 40.dp
 
 /**
- * The shortcuts beside the Hebrew date: the fact icon, and on Fridays (or in vort test mode) the vort icon too.
+ * The shortcuts beside the Hebrew date: the fact button, and on Fridays (or in vort test mode) the vort button too.
  * [stacked] puts them one above the other at the end of the Hebrew date block (fact on top); otherwise they sit side
- * by side. A lone fact icon is drawn larger than one of a pair.
+ * by side. A lone fact button is drawn larger than one of a pair.
  */
 @Composable
 internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = false) {
@@ -156,8 +175,8 @@ internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = fa
         val date = if (kind == TorahBits.Kind.VORT) vortDate(clock.today) else if (clock.rolled) clock.today.plusDays(1) else clock.today
         request = Triple(kind, date, clock.rolled)
     }
-    val factSize = if (stacked) (if (showVort) TorahPairIcon else TorahSingleIcon) else 30.dp
-    val vortSize = if (stacked) TorahPairIcon else 30.dp
+    val factSize = if (stacked) (if (showVort) TorahPairIcon else TorahSingleIcon) else 34.dp
+    val vortSize = if (stacked) TorahPairIcon else 34.dp
     val fact: @Composable () -> Unit = {
         TorahActionButton(factSize, "Fact about this Hebrew date", { open(TorahBits.Kind.FACT) }) {
             FactIcon(it, description = "Fact about this Hebrew date")
@@ -168,10 +187,10 @@ internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = fa
             VortIcon(it, description = "Friday vort")
         }
     }
-    if (stacked) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    if (stacked) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         fact()
         if (showVort) vort()
-    } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         fact()
         if (showVort) vort()
     }

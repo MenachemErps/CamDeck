@@ -401,6 +401,9 @@ internal fun LightRulesSection(cfg: LightConfig) {
                 val next = upcomingHoly(LightSync.planner(), 1).firstOrNull() ?: LocalDate.now()
                 editing = SmartRule(UUID.randomUUID().toString(), "", RuleScope.OneHoly(next, DayPart.EVE), RuleTime(TimeBase.CANDLES, 0), emptyList())
             }) { Text("+ Change one Shabbos / Yom Tov") }
+            OutlinedButton(onClick = {
+                editing = SmartRule(UUID.randomUUID().toString(), "", RuleScope.Once(LocalDate.now()), RuleTime(TimeBase.CLOCK, 21 * 60 + 30), emptyList())
+            }) { Text("+ Any date") }
         }
         if (cfg.devices.isEmpty()) RHint("Add switches first, then choose them in each rule.")
     }
@@ -431,6 +434,7 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
     val s0 = start.scope
     val planner = remember { LightSync.planner() }
     val holyDays = remember { upcomingHoly(planner, 16) }
+    val opened = remember { LocalDateTime.now() }
     var name by remember { mutableStateOf(start.name) }
     var kind by remember {
         mutableStateOf(
@@ -469,11 +473,14 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
     var minutes by remember { mutableIntStateOf(start.time.minutes) }
     var actions by remember { mutableStateOf(start.actions) }
     var backup by remember { mutableStateOf(start.backup) }
+    var pickDate by remember { mutableStateOf(false) }
+    var pickTime by remember { mutableStateOf(false) }
     val holyKind = kind == RKind.SHABBOS || kind == RKind.YOMTOV || kind == RKind.ONE
     val eve = holyKind && part == DayPart.EVE
     val canSkip = kind == RKind.ONE || kind == RKind.YOMTOV
 
-    fun build(): SmartRule? {
+    /** [override] replaces the chosen switches (the preview uses a stand-in so it works before any switch is picked). */
+    fun build(override: List<RuleAction>? = null): SmartRule? {
         val scope: RuleScope = when (kind) {
             RKind.WEEKLY -> if (days.isEmpty()) return null else RuleScope.Weekly(days, exceptHoly)
             RKind.ONCE -> RuleScope.Once(date)
@@ -481,10 +488,21 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
             RKind.YOMTOV -> RuleScope.AllYomTov(part, ytDay)
             RKind.ONE -> RuleScope.OneHoly(date, part)
         }
-        val acts = actions.filter { !it.skip || canSkip }
+        val acts = override ?: actions.filter { !it.skip || canSkip }
         if (acts.isEmpty()) return null
         val m = if (base == TimeBase.CLOCK) ((minutes % 1440) + 1440) % 1440 else minutes.coerceIn(-720, 720)
         return SmartRule(start.id, name.trim(), scope, RuleTime(base, m), acts, start.enabled, backup)
+    }
+
+    // Exactly when this rule will run (day, date, AM/PM), from the same compiler the switches get their orders from.
+    val nextTimes = remember(kind, days, exceptHoly, date, part, ytDay, base, minutes) {
+        val probe = build(listOf(RuleAction("preview", on = true)))?.copy(enabled = true)
+        if (probe == null) emptyList() else try {
+            RuleCompiler.compile(listOf(probe), PlannerCalendar(planner), opened, opened.plusDays(60)).events
+                .map { it.at }.distinct().sorted().take(3)
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -512,9 +530,11 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
                     RKind.ONCE -> Row(verticalAlignment = Alignment.CenterVertically) {
                         RChip("\u22127", false) { date = date.minusDays(7) }
                         RChip("\u22121", false) { date = date.minusDays(1) }
-                        Text(date.format(RDATE), color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp))
+                        Text(date.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US)), color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp))
                         RChip("+1", false) { date = date.plusDays(1) }
                         RChip("+7", false) { date = date.plusDays(7) }
+                        RChip("\uD83D\uDCC5 Pick a date\u2026", false) { pickDate = true }
                     }
                     RKind.ONE -> {
                         RHint("Which day (the Shabbos or Yom Tov day itself):")
@@ -561,6 +581,8 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
                     )
                     listOf(1, 5, 15, 60).forEach { d -> RChip(if (d == 60) "+1h" else "+$d", false) { bump(d) } }
                 }
+                if (base == TimeBase.CLOCK) RChip("\uD83D\uDD52 Pick a time\u2026", false) { pickTime = true }
+                LightWhenPreview(nextTimes, if (base == TimeBase.CLOCK) minutes else null)
 
                 Text("Switches", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                 if (devices.isEmpty()) RHint("No switches yet: add them under Switches first.")
@@ -607,6 +629,8 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
             }
         }
     }
+    if (pickDate) LightDatePickerDialog(date, onPick = { date = it; pickDate = false }, onDismiss = { pickDate = false })
+    if (pickTime) LightTimePickerDialog(minutes, onPick = { minutes = it; pickTime = false }, onDismiss = { pickTime = false })
 }
 
 // ------------------------------------------------------------------ preview
@@ -643,9 +667,10 @@ internal fun LightRulesPreviewSection(cfg: LightConfig) {
                 val dn = cfg.devices.firstOrNull { it.id == e.deviceId }?.name ?: e.deviceId
                 val what = if (!e.on) "off" else if (e.brightness != null) "on ${e.brightness}%" else "on"
                 val rn = names[e.ruleId].orEmpty()
+                val warn = if (LightWhen.nearMidnight(e.at)) "   \u26A0 near midnight" else ""
                 Text(
-                    "${e.at.format(timeF).lowercase()}   $dn \u2192 $what" + if (rn.isNotBlank()) "   \u00B7 $rn" else "",
-                    color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp
+                    "${e.at.format(timeF)}   $dn \u2192 $what" + (if (rn.isNotBlank()) "   \u00B7 $rn" else "") + warn,
+                    color = if (warn.isEmpty()) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp
                 )
             }
         }
@@ -674,78 +699,77 @@ private fun RulesLightingDialog(onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var note by remember { mutableStateOf("") }
     ReturnWhenIdle(900) { onDismiss() }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().trackTouches(), color = MaterialTheme.colorScheme.surface) {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Shabbos lighting", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("Close") }
-                }
-                RHint(
-                    "CamDeck writes the coming 7 days into each switch as one-time rules (plus any backup rules) and reads them back. " +
-                        "It sets the brightness of the next ON while the light is off. It writes no rules from an hour before candle lighting until " +
-                        "after Shabbos or Yom Tov. Testing phase: keep your Tapo Smart Actions until this has worked for a few weeks, then turn the matching ones off."
-                )
-                RCard("Status") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Keep the switches up to date", color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp)
-                            RHint("After every change here and every 3 hours.")
-                        }
-                        Switch(checked = cfg.enabled, onCheckedChange = { v ->
-                            LightStore.update { it.copy(enabled = v) }
-                            LightSync.requestSync()
-                        })
-                    }
-                    val r = report
-                    if (r != null) {
-                        Text(r.summary, color = if (r.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp)
-                        r.devices.values.forEach { d ->
-                            val n = cfg.devices.firstOrNull { it.id == d.deviceId }?.name ?: d.deviceId
-                            Text("\u2022 $n: ${d.message}", color = if (d.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp)
-                            d.planned.forEach { RHint("      $it") }
-                            d.notes.forEach { w -> RHint("      \u2139 $w") }
-                        }
-                        r.notes.forEach { w -> Text("\u26A0 $w", color = Palette.Warn, fontSize = 13.sp) }
-                    } else if (LightStore.lastText().isNotBlank()) {
-                        Text(LightStore.lastText(), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(enabled = !busy, onClick = { LightSync.launch { LightSync.runOnce() } }) {
-                            Text(if (busy) "Writing\u2026" else "Write and check now")
-                        }
-                        OutlinedButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = {
-                            note = "Removing\u2026"
-                            val targets = cfg.devices
-                            scope.launch {
-                                LightStore.update { it.copy(enabled = false) }
-                                RuleSync.cancelPresets()
-                                val lines = ArrayList<String>()
-                                for (d in targets) {
-                                    lines += try { LegacyTools.clearDevice(d) } catch (e: Exception) { "${d.name}: ${e.message ?: "failed"}" }
-                                }
-                                lines += "\"Keep the switches up to date\" is now off, so CamDeck won't write rules again. Turn it back on to write them."
-                                note = lines.joinToString("\n")
-                            }
-                        }) { Text("Remove CamDeck's rules from all switches") }
-                    }
-                    if (note.isNotBlank()) RHint(note)
-                }
-                LightModeSection(true)
-                LegacySwitchesSection(cfg, others)
-                LightRulesSection(cfg)
-                LightRulesPreviewSection(cfg)
-                RCard("History") {
-                    if (log.isEmpty()) RHint("Nothing yet.")
-                    SelectionContainer {
-                        Column { log.asReversed().take(30).forEach { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontFamily = FontFamily.Monospace) } }
-                    }
-                }
-                Spacer(Modifier.padding(bottom = 24.dp))
+    // Rounded like the other dialogs and cards (it used to fill the screen with square corners).
+    LightSheet(onDismiss) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Shabbos lighting", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("Close") }
             }
+            RHint(
+                "CamDeck writes the coming 7 days into each switch as one-time rules (plus any backup rules) and reads them back. " +
+                    "It sets the brightness of the next ON while the light is off. It writes no rules from an hour before candle lighting until " +
+                    "after Shabbos or Yom Tov. Testing phase: keep your Tapo Smart Actions until this has worked for a few weeks, then turn the matching ones off."
+            )
+            RCard("Status") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Keep the switches up to date", color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp)
+                        RHint("After every change here and every 3 hours.")
+                    }
+                    Switch(checked = cfg.enabled, onCheckedChange = { v ->
+                        LightStore.update { it.copy(enabled = v) }
+                        LightSync.requestSync()
+                    })
+                }
+                val r = report
+                if (r != null) {
+                    Text(r.summary, color = if (r.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp)
+                    r.devices.values.forEach { d ->
+                        val n = cfg.devices.firstOrNull { it.id == d.deviceId }?.name ?: d.deviceId
+                        Text("\u2022 $n: ${d.message}", color = if (d.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp)
+                        d.planned.forEach { RHint("      $it") }
+                        d.notes.forEach { w -> RHint("      \u2139 $w") }
+                    }
+                    r.notes.forEach { w -> Text("\u26A0 $w", color = Palette.Warn, fontSize = 13.sp) }
+                } else if (LightStore.lastText().isNotBlank()) {
+                    Text(LightStore.lastText(), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(enabled = !busy, onClick = { LightSync.launch { LightSync.runOnce() } }) {
+                        Text(if (busy) "Writing\u2026" else "Write and check now")
+                    }
+                    OutlinedButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = {
+                        note = "Removing\u2026"
+                        val targets = cfg.devices
+                        scope.launch {
+                            LightStore.update { it.copy(enabled = false) }
+                            RuleSync.cancelPresets()
+                            val lines = ArrayList<String>()
+                            for (d in targets) {
+                                lines += try { LegacyTools.clearDevice(d) } catch (e: Exception) { "${d.name}: ${e.message ?: "failed"}" }
+                            }
+                            lines += "\"Keep the switches up to date\" is now off, so CamDeck won't write rules again. Turn it back on to write them."
+                            note = lines.joinToString("\n")
+                        }
+                    }) { Text("Remove CamDeck's rules from all switches") }
+                }
+                if (note.isNotBlank()) RHint(note)
+            }
+            LightModeSection(true)
+            LegacySwitchesSection(cfg, others)
+            LightRulesSection(cfg)
+            LightRulesPreviewSection(cfg)
+            RCard("History") {
+                if (log.isEmpty()) RHint("Nothing yet.")
+                SelectionContainer {
+                    Column { log.asReversed().take(30).forEach { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontFamily = FontFamily.Monospace) } }
+                }
+            }
+            Spacer(Modifier.padding(bottom = 24.dp))
         }
     }
 }
