@@ -83,8 +83,26 @@ fun CardOrderSettings(s: AppSettings) {
         }
         if (x.homeGrid) {
             Hint("To move or resize cards and widgets, tap Edit home screen in the bottom corner of the dashboard, or hold an empty spot. Drag a card's corner to resize it, then tap Done.")
+            ThinDivider()
+            SwitchRow(
+                "Separate Shabbos layout",
+                "A second home screen that comes on by itself on Shabbos and Yom Tov, from shortly before candle lighting until after havdalah.",
+                x.shabbosLayout,
+            ) { v -> ExtraPrefs.update { it.copy(shabbosLayout = v) } }
+            if (x.shabbosLayout) {
+                Hint(
+                    "To set it up, tap Edit home screen and choose Shabbos & Yom Tov at the bottom. Until you change it, it is the same as " +
+                        "the weekday layout. It uses the same times as the Shabbos music lock (${x.musicBlockBeforeMin} min before " +
+                        "candle lighting to ${x.musicBlockAfterMin} min after havdalah), even when that lock is off."
+                )
+                if (x.shabbosTiles.isNotEmpty()) {
+                    OutlinedButton(onClick = { ExtraPrefs.update { it.copy(shabbosTiles = emptyList()) } }, modifier = Modifier.padding(vertical = 4.dp)) {
+                        Text("Reset the Shabbos layout to the weekday one")
+                    }
+                }
+            }
         } else {
-            Hint("Classic card order and sizes apply only to the classic dashboard. Switching layouts keeps your saved grid.")
+            Hint("Classic card order and sizes apply only to the classic dashboard. Switching layouts keeps your saved grid. The separate Shabbos layout needs the grid.")
         }
     }
     if (x.homeGrid) return

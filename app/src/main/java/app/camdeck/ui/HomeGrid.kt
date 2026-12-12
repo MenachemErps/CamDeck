@@ -53,6 +53,7 @@ import androidx.compose.ui.zIndex
 import app.camdeck.AppState
 import app.camdeck.data.*
 import app.camdeck.kiosk.CrashGuard
+import app.camdeck.music.ShabbosGuard
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -63,9 +64,16 @@ internal fun classicCards(s: AppSettings): List<String> =
 /**
  * The saved tiles, without any whose key is no longer valid. That is how retired tiles (the old "zemer" tile; Zemer is now a tab of
  * the music player) disappear from a saved layout without a migration.
+ *
+ * [shabbos]: the Shabbos layout, when it is turned on and has been set up; otherwise the weekday one. So an untouched Shabbos layout
+ * is simply the weekday layout, and editing it the first time starts from a copy of it.
  */
-internal fun homeTiles(s: AppSettings, x: Extras): List<HomeTile> {
+internal fun homeTiles(s: AppSettings, x: Extras, shabbos: Boolean = false): List<HomeTile> {
     val valid = HomeLayout.BUILT_IN.toSet() + s.widgets.map { "w${it.id}" }
+    if (shabbos && x.shabbosLayout) {
+        val own = x.shabbosTiles.filter { it.key in valid }
+        if (own.isNotEmpty()) return own
+    }
     val stored = x.homeTiles.filter { it.key in valid }
     return if (stored.isEmpty()) HomeLayout.classic(s, classicCards(s)) else stored
 }
@@ -118,7 +126,15 @@ private class GridDrag {
     }
 }
 
-/** Dashboard grid. The fixed camera column keeps its composition while edit mode opens. */
+/**
+ * Dashboard grid. The fixed camera column keeps its composition while edit mode opens.
+ *
+ * With the Shabbos layout on (Settings → Appearance → Home screen), a second saved grid is shown from shortly before candle
+ * lighting until after havdalah on Shabbos and Yom Tov ([ShabbosGuard.windowNow], the same times as the music lock, whether or
+ * not that lock is on). It is checked every 30 seconds, which costs nothing: the Shabbos windows are worked out once a day.
+ * Edit mode edits the layout that is showing; with the Shabbos layout on, the toolbar has a Weekday / Shabbos choice so either
+ * one can be set up at any time. Switching keeps the changes made to the layout you leave.
+ */
 @Composable
 fun HomeGrid(
     activity: MainActivity,
@@ -134,8 +150,16 @@ fun HomeGrid(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val saved = homeTiles(settings, ExtraPrefs.current)
+    val x = ExtraPrefs.current
     var editing by remember { mutableStateOf(false) }
+    var editShabbos by remember { mutableStateOf(false) }
+    val shabbosNow by produceState(false, x.shabbosLayout) {
+        while (true) {
+            value = ExtraPrefs.current.shabbosLayout && ShabbosGuard.windowNow() != null
+            delay(30_000)
+        }
+    }
+    val saved = homeTiles(settings, x, if (editing) editShabbos else shabbosNow)
     var askPin by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
     var showPresets by remember { mutableStateOf(false) }
@@ -147,7 +171,8 @@ fun HomeGrid(
     val rightScroll = rememberScrollState()
 
     fun startEditing() {
-        draft.value = saved
+        editShabbos = ExtraPrefs.current.shabbosLayout && shabbosNow
+        draft.value = homeTiles(settings, ExtraPrefs.current, editShabbos)
         undo.clear()
         editing = true
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -159,18 +184,33 @@ fun HomeGrid(
         if (undo.size > 30) undo.removeAt(0)
         draft.value = next
     }
-    fun save() {
-        val hadZmanim = saved.any { it.key == "zmanim" }
-        val hasZmanim = draft.value.any { it.key == "zmanim" }
-        ExtraPrefs.update { it.copy(homeTiles = draft.value) }
+    // The zmanim card and the clock share one list of zmanim fields. They follow whether any layout in use has the card, so a
+    // card in the Shabbos layout isn't left empty because the weekday one has none.
+    fun anyZmanim(e: Extras): Boolean = homeTiles(settings, e).any { it.key == "zmanim" } ||
+        (e.shabbosLayout && homeTiles(settings, e, true).any { it.key == "zmanim" })
+    fun persist(shabbos: Boolean, tiles: List<HomeTile>) {
+        val hadZmanim = anyZmanim(ExtraPrefs.current)
+        ExtraPrefs.update { if (shabbos) it.copy(shabbosTiles = tiles) else it.copy(homeTiles = tiles) }
+        val hasZmanim = anyZmanim(ExtraPrefs.current)
         if (hadZmanim && !hasZmanim) zmanimTo(ZSpot.CLOCK, onlyFrom = ZSpot.CARD)
         if (!hadZmanim && hasZmanim) {
             val fields = Prefs.current.zFields.ifEmpty { DEFAULT_ZFIELDS }
             if (fields.none { it.spot == ZSpot.CARD }) zmanimTo(ZSpot.CARD)
         }
+    }
+    fun save() {
+        persist(editShabbos, draft.value)
         editing = false
         showAdd = false
         showPresets = false
+        drag.reset()
+    }
+    fun switchTarget(toShabbos: Boolean) {
+        if (toShabbos == editShabbos) return
+        persist(editShabbos, draft.value)
+        editShabbos = toShabbos
+        draft.value = homeTiles(settings, ExtraPrefs.current, toShabbos)
+        undo.clear()
         drag.reset()
     }
 
@@ -322,10 +362,13 @@ fun HomeGrid(
         }
         AnimatedVisibility(visible = editing, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp).zIndex(5f)) {
-            EditToolbar(canUndo = undo.isNotEmpty(), onAdd = { showAdd = true },
-                onUndo = { if (undo.isNotEmpty()) draft.value = undo.removeAt(undo.lastIndex) },
-                onTidy = { commit(HomeLayout.tidy(draft.value)) }, onLayouts = { showPresets = true },
-                onCancel = { editing = false; drag.reset() }, onDone = { save() })
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (x.shabbosLayout) LayoutChoice(editShabbos) { switchTarget(it) }
+                EditToolbar(canUndo = undo.isNotEmpty(), onAdd = { showAdd = true },
+                    onUndo = { if (undo.isNotEmpty()) draft.value = undo.removeAt(undo.lastIndex) },
+                    onTidy = { commit(HomeLayout.tidy(draft.value)) }, onLayouts = { showPresets = true },
+                    onCancel = { editing = false; drag.reset() }, onDone = { save() })
+            }
         }
     }
     if (showAdd) {
@@ -339,6 +382,19 @@ fun HomeGrid(
             val cards = draft.value.map { it.key }.filter { it != "camera" && it != "clock" }.ifEmpty { classicCards(settings) }
             commit(HomeLayout.preset(p, settings, cards)); showPresets = false
         }, onDismiss = { showPresets = false })
+    }
+}
+
+/** Weekday / Shabbos: which layout edit mode is changing. Shown only with the Shabbos layout turned on. */
+@Composable
+private fun LayoutChoice(shabbos: Boolean, onPick: (Boolean) -> Unit) {
+    Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp, shadowElevation = 8.dp) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Editing", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            FilterChip(selected = !shabbos, onClick = { onPick(false) }, label = { Text("Weekday") })
+            FilterChip(selected = shabbos, onClick = { onPick(true) }, label = { Text("Shabbos & Yom Tov") })
+        }
     }
 }
 
