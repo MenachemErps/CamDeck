@@ -11,7 +11,6 @@ import app.camdeck.data.AppSettings
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.HebChange
 import app.camdeck.data.Prefs
-import app.camdeck.ui.hebRolled
 import app.camdeck.util.EventLog
 import app.camdeck.util.HttpException
 import app.camdeck.util.NetBudget
@@ -57,6 +56,13 @@ import javax.crypto.spec.GCMParameterSpec
  *     an evening simcha lands on the right Hebrew day. That call needs the API key to have
  *     asset.read as well.
  *
+ *     The list itself changes at midnight: it is for the Hebrew date of today's daytime, so the
+ *     pictures on the dashboard don't swap in the evening while the family is still looking at them.
+ *
+ * Hidden pictures: [hide] takes a picture off the dashboard for good. Its id is remembered on the
+ * tablet ([HIDDEN_KEY]), it is removed from the current list and deleted from the tablet at once, and
+ * it is left out of every later list. [unhideAll] brings them all back at the next refresh.
+ *
  * Either way nothing else in the library can be reached from CamDeck: there are no albums, no
  * browsing, no originals, and [image] refuses any picture that is not in the current list.
  *
@@ -65,7 +71,7 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * Network use: memories mode downloads the list once a day (and again every 6 hours, or when you
  * tap Refresh). Hebrew-date mode asks one small question per earlier year, only when the Hebrew
- * date changes (once a day) or after 24 hours, paced with a short pause between questions, and it
+ * date changes (at midnight) or after 24 hours, paced with a short pause between questions, and it
  * skips years before your oldest picture (checked once a week). If the server is down, the last list
  * and the saved pictures keep showing. Every picture download is paced by [NetBudget.bulk].
  *
@@ -130,6 +136,9 @@ object ImmichMemories {
     private const val EARLIEST_KEY = "immich_earliest"
     private const val SECRET_KEY = "immich_key"
     private const val PRELOAD_KEY = "immich_preloaded"
+    private const val HIDDEN_KEY = "immich_hidden"
+    /** Plenty for years of hiding; the oldest ids drop off past this so the saved list stays small. */
+    private const val MAX_HIDDEN = 2000
     private const val MAX_PHOTOS = 80
     private const val MAX_DISK = 300L * 1024 * 1024
     private const val REFRESH_MS = 6 * 3600_000L
@@ -147,10 +156,15 @@ object ImmichMemories {
     private val _keyTick = MutableStateFlow(0)
     /** Goes up when the API key is saved or removed, so screens re-check [configured]. */
     val keyTick: StateFlow<Int> = _keyTick
+    private val _hiddenCount = MutableStateFlow(-1)
+    /** How many pictures are hidden, for the Settings line (-1 until first read). */
+    val hiddenCount: StateFlow<Int> = _hiddenCount
     private val lock = Mutex()
     private val preloadLock = Mutex()
     private val keyLock = Any()
+    private val hiddenLock = Any()
     private var restored = false
+    @Volatile private var hiddenCache: LinkedHashSet<String>? = null
 
     private val mem = object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -189,6 +203,7 @@ object ImmichMemories {
         }
     }
 
+    /** Removes the key and the saved list. The hidden pictures stay hidden (they are your choice, not the server's). */
     fun forget() {
         Prefs.removeCache(SECRET_KEY)
         Prefs.removeCache(CACHE_KEY)
@@ -234,6 +249,75 @@ object ImmichMemories {
         } catch (_: Exception) {
             null
         }
+    }
+
+    // ------------------------------------------------------------ hidden pictures
+
+    /** The ids hidden from the dashboard, oldest first. Read once from the tablet, then kept in memory. */
+    private fun hiddenIds(): LinkedHashSet<String> {
+        hiddenCache?.let { return it }
+        synchronized(hiddenLock) {
+            hiddenCache?.let { return it }
+            val set = LinkedHashSet<String>()
+            try {
+                val a = JSONArray(Prefs.getCache(HIDDEN_KEY) ?: "[]")
+                for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotBlank() }?.let { set += it }
+            } catch (_: Exception) {
+            }
+            hiddenCache = set
+            _hiddenCount.value = set.size
+            return set
+        }
+    }
+
+    private fun saveHidden(set: LinkedHashSet<String>) {
+        while (set.size > MAX_HIDDEN) set.remove(set.first())
+        val a = JSONArray()
+        set.forEach { a.put(it) }
+        Prefs.putCache(HIDDEN_KEY, a.toString())
+        hiddenCache = set
+        _hiddenCount.value = set.size
+    }
+
+    fun isHidden(id: String): Boolean = id in hiddenIds()
+
+    /** Reads the hidden count for the Settings screen. */
+    fun loadHiddenCount(): Int = hiddenIds().size
+
+    /**
+     * Takes a picture off the dashboard for good: remembered on the tablet, removed from the current list at once
+     * (and the saved list), and its saved copies deleted. Nothing is changed in Immich.
+     */
+    fun hide(context: Context, id: String) {
+        if (id.isBlank()) return
+        synchronized(hiddenLock) {
+            val next = LinkedHashSet(hiddenIds())
+            next.remove(id)
+            next += id
+            saveHidden(next)
+        }
+        val cur = _state.value
+        val left = cur.photos.filterNot { it.id == id }
+        if (left.size != cur.photos.size) {
+            val next = cur.copy(photos = left)
+            _state.value = next
+            try { persist(next, savedSig()) } catch (_: Exception) {}
+        }
+        mem.snapshot().keys.filter { it.startsWith("$id|") }.forEach { mem.remove(it) }
+        try {
+            file(context, id, true).delete()
+            file(context, id, false).delete()
+        } catch (_: Exception) {
+        }
+        EventLog.log("Photos", "A picture was hidden from the dashboard")
+    }
+
+    /** Shows every hidden picture again. The list is downloaded again at the next refresh so they can come back. */
+    fun unhideAll() {
+        synchronized(hiddenLock) { saveHidden(LinkedHashSet()) }
+        // Marks the list as old so the photo card's next check downloads it again.
+        _state.value = _state.value.copy(updatedAt = 0)
+        EventLog.log("Photos", "All hidden pictures shown again")
     }
 
     // ------------------------------------------------------------ HTTP
@@ -403,9 +487,11 @@ object ImmichMemories {
         }
     }
 
-    /** Not deleted, not hidden or locked, and (Hebrew-date mode only) not archived. */
+    /** Not deleted, not hidden or locked (in Immich or on this dashboard), and (Hebrew-date mode only) not archived. */
     private fun usable(x: JSONObject, hebrew: Boolean): Boolean {
-        if (x.optString("id").isBlank() || x.optBoolean("isTrashed")) return false
+        val id = x.optString("id")
+        if (id.isBlank() || x.optBoolean("isTrashed")) return false
+        if (id in hiddenIds()) return false
         val vis = x.optString("visibility")
         if (vis == "hidden" || vis == "locked") return false
         if (hebrew && (vis == "archive" || x.optBoolean("isArchived"))) return false
@@ -432,7 +518,9 @@ object ImmichMemories {
         try {
             val o = JSONObject(Prefs.getCache(CACHE_KEY) ?: return)
             val a = o.getJSONArray("photos")
+            val hidden = hiddenIds()
             val list = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { j -> try { Photo.fromJson(j) } catch (_: Exception) { null } } }
+                .filterNot { it.id in hidden }
             _state.value = State(
                 photos = list, updatedAt = o.optLong("at"),
                 forDate = o.optString("for").takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) },
@@ -485,7 +573,7 @@ object ImmichMemories {
     /**
      * Downloads the list when it is due, otherwise only the saved list is shown (no network at all).
      * Memories mode: a new day, 6 hours old, a different server or range, or [force]. Hebrew-date
-     * mode: a different Hebrew date (it changes once a day), different settings, 24 hours old, or [force].
+     * mode: a different Hebrew date (at midnight), different settings, 24 hours old, or [force].
      *
      * Once the new list is shown it stays: a failure afterwards (saving it, cleaning the folder, a thumbnail) is only logged.
      * Before, such a failure put the old list back on screen with an error.
@@ -499,7 +587,10 @@ object ImmichMemories {
             val hebrew = x.immichMode == 1
             val week = !hebrew && x.immichRange == 1
             val today = LocalDate.now()
-            val target = if (hebrew) HebrewDate.parts(System.currentTimeMillis(), hebRolled(s)) else null
+            // The Hebrew date of today's daytime, so the list changes at midnight. Before, it followed the
+            // dashboard's Hebrew date, which moves on at shkiah, and the pictures swapped in the evening.
+            // Each earlier year's search still covers the whole Hebrew day (evening to evening), see [window].
+            val target = if (hebrew) HebrewDate.partsOf(today) else null
             val sig = if (target != null) "$base|heb|${target.year}.${target.month}.${target.day}|${x.immichHebYears}|${x.immichHebPerYear}|${s.hebChange}"
                 else "$base|$week"
             val cur = _state.value
@@ -580,7 +671,7 @@ object ImmichMemories {
             withContext(Dispatchers.IO) {
                 for (p in photos) {
                     if (!anyTime && !inNightWindow()) { stopped = true; break }
-                    if (_state.value.photos.none { it.id == p.id }) { stopped = true; break }   // the list changed meanwhile
+                    if (_state.value.photos.none { it.id == p.id }) continue   // hidden meanwhile, or the list changed
                     NetBudget.awaitQuiet(20_000)
                     try {
                         fetchToDisk(context, base, key, p.id, true)
@@ -704,7 +795,8 @@ object ImmichMemories {
 
     /**
      * Pictures from the same Hebrew date in each of the last [years] Hebrew years. At most [perYear] from
-     * any year, spread evenly across that day when there are more.
+     * any year, spread evenly across that day when there are more. Hidden pictures are left out before
+     * sampling, so hiding one lets another from that day take its place.
      */
     private suspend fun downloadHebrew(base: String, key: String, target: HebrewDate.Parts, today: LocalDate, years: Int, perYear: Int, s: AppSettings): List<Photo> {
         val earliest = earliestYear(base, key)
