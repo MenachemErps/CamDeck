@@ -34,6 +34,10 @@ data class Extras(
     val cardOrder: List<String> = emptyList(),
     val homeGrid: Boolean = true,
     val homeTiles: List<HomeTile> = emptyList(),
+    /** A second home-screen grid shown on Shabbos and Yom Tov (see ShabbosGuard.windowNow). Off by default. */
+    val shabbosLayout: Boolean = false,
+    /** The Shabbos grid. Empty = not changed yet, so the weekday grid is used (and copied when first edited). */
+    val shabbosTiles: List<HomeTile> = emptyList(),
     val theme: DeckTheme = DeckTheme.DARK,
     val wallpaperColors: Boolean = true,
     val textSizes: Map<String, Int> = emptyMap(),
@@ -54,6 +58,8 @@ data class Extras(
         .put("cardOrder", org.json.JSONArray(cardOrder))
         .put("homeGrid", homeGrid)
         .put("homeTiles", HomeLayout.toJson(homeTiles))
+        .put("shabbosLayout", shabbosLayout)
+        .put("shabbosTiles", HomeLayout.toJson(shabbosTiles))
         .put("theme", theme.name)
         .put("wallpaperColors", wallpaperColors)
         .put("textSizes", JSONObject(textSizes))
@@ -98,6 +104,8 @@ data class Extras(
                 cardOrder = o.optJSONArray("cardOrder")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.distinct() } ?: d.cardOrder,
                 homeGrid = o.optBoolean("homeGrid", d.homeGrid),
                 homeTiles = HomeLayout.fromJson(o.optJSONArray("homeTiles")),
+                shabbosLayout = o.optBoolean("shabbosLayout", d.shabbosLayout),
+                shabbosTiles = HomeLayout.fromJson(o.optJSONArray("shabbosTiles")),
                 theme = enumOr(o.optString("theme"), d.theme),
                 wallpaperColors = o.optBoolean("wallpaperColors", d.wallpaperColors),
                 textSizes = sizes,
