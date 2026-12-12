@@ -65,8 +65,9 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * Private album: one Immich album can be chosen ([setPrivateAlbum]) whose pictures are never shown, for family-only
  * pictures such as swimming or bath time. Only that album's list of picture ids is read (GET /api/albums/{id}, needs
- * album.read), each time the photo list is updated. If the album can't be read and its ids were never read, the photo
- * list is not updated at all (the last list stays), so a picture from it can't slip through.
+ * album.read), each time the photo list is updated. It fails closed: while the album's ids have never been read, no
+ * photos are shown at all (the list and the saved pictures are cleared), so a picture from it can't slip through.
+ * Once read, the saved ids are used if a later read fails.
  *
  * Either way nothing else in the library can be reached from CamDeck: there is no browsing, no originals, and [image]
  * refuses any picture that is not in the current list.
@@ -329,6 +330,21 @@ object ImmichMemories {
     }
 
     /**
+     * Fail-closed for the private album: takes every picture off the dashboard and deletes the saved list and the saved
+     * pictures, so nothing from an album that couldn't be read stays on screen. The next successful update fills it again.
+     */
+    private fun blankList(context: Context, status: String) {
+        _state.value = State(status = status)
+        try {
+            Prefs.removeCache(CACHE_KEY)
+            Prefs.removeCache(PRELOAD_KEY)
+        } catch (_: Exception) {
+        }
+        mem.evictAll()
+        try { dir(context).listFiles()?.forEach { it.delete() } } catch (_: Exception) {}
+    }
+
+    /**
      * Takes a picture off the dashboard for good: remembered on the tablet, removed from the current list at once
      * (and the saved list), and its saved copies deleted. Nothing is changed in Immich.
      */
@@ -390,6 +406,12 @@ object ImmichMemories {
         return _privateAlbum.value
     }
 
+    /** True when a private album is chosen but its picture ids have never been read: nothing may be shown then. */
+    private fun privateUnread(): Boolean {
+        val a = _privateAlbum.value ?: return false
+        return privateIdsAlbum != a.id
+    }
+
     /** Reads the private album's picture ids from Immich and saves them. Throws on failure. */
     private fun fetchPrivateIds(base: String, key: String, album: Album) {
         val o = JSONObject(getText("$base/api/albums/${album.id}?withoutAssets=false", key))
@@ -431,7 +453,8 @@ object ImmichMemories {
 
     /**
      * Chooses the album whose pictures are never shown ([album] = null: stop using one). Its picture ids are read at once, and
-     * any of them in the current list are taken off the dashboard and deleted from the tablet. Returns a line for the screen.
+     * any of them in the current list are taken off the dashboard and deleted from the tablet. If they can't be read, every
+     * picture is taken off the dashboard until they can (fail closed). Returns a line for the screen.
      */
     suspend fun setPrivateAlbum(context: Context, album: Album?): String {
         loadPrivate()
@@ -450,7 +473,11 @@ object ImmichMemories {
             return "No album is kept off the dashboard now."
         }
         val base = cleanUrl(ExtraPrefs.current.immichUrl)
-        val key = apiKey() ?: return "Save the API key first."
+        val key = apiKey()
+        if (base.isEmpty() || key == null) {
+            blankList(context, "Save the Immich address and API key, then choose the album again.")
+            return "Save the API key first."
+        }
         return try {
             withContext(Dispatchers.IO) { fetchPrivateIds(base, key, album) }
             dropFromList(context, privateIds)
@@ -460,7 +487,9 @@ object ImmichMemories {
             throw e
         } catch (e: Exception) {
             EventLog.log("Photos", "Couldn't read the private album: ${e.javaClass.simpleName}")
-            "Couldn't read that album: " + albumError(e) + " The photos won't update until it can be read."
+            val why = albumError(e)
+            blankList(context, "Couldn't read the album kept off the dashboard: $why")
+            "Couldn't read that album: $why No photos are shown until it can be read."
         }
     }
 
@@ -664,6 +693,8 @@ object ImmichMemories {
         if (restored || !Prefs.ready) return
         restored = true
         loadPrivate()
+        // A private album whose ids were never read: the saved list could hold its pictures, so it isn't shown.
+        if (privateUnread()) return
         try {
             val o = JSONObject(Prefs.getCache(CACHE_KEY) ?: return)
             val a = o.getJSONArray("photos")
@@ -726,7 +757,7 @@ object ImmichMemories {
      * mode: a different Hebrew date (at midnight), different settings, 24 hours old, or [force].
      *
      * With a private album chosen, its picture ids are read first. If that fails and they were never read for this album,
-     * the list is not updated (the last one stays), so none of its pictures can slip through.
+     * every picture is taken off the dashboard (fail closed) until they can be read.
      *
      * Once the new list is shown it stays: a failure afterwards (saving it, cleaning the folder, a thumbnail) is only logged.
      * Before, such a failure put the old list back on screen with an error.
@@ -755,7 +786,7 @@ object ImmichMemories {
                 return
             }
             val age = System.currentTimeMillis() - cur.updatedAt
-            val due = force || savedSig() != sig ||
+            val due = force || privateUnread() || savedSig() != sig ||
                 if (hebrew) age > HEB_REFRESH_MS else (cur.forDate != today || age > REFRESH_MS)
             if (!due) return
             // A scheduled refresh waits for the cameras to settle; Refresh in Settings goes now.
@@ -768,14 +799,17 @@ object ImmichMemories {
                 } catch (e: Exception) {
                     EventLog.log("Photos", "Couldn't read the private album: ${e.javaClass.simpleName}")
                     if (privateIdsAlbum != album.id) {
-                        _state.value = cur.copy(loading = false, status = "Couldn't read the album kept off the dashboard: " + albumError(e) +
-                            " The photos aren't updated until it can be read.")
+                        blankList(context, "Couldn't read the album kept off the dashboard: " + albumError(e) +
+                            " No photos are shown until it can be read.")
                         return
                     }
                     // Read before: the saved ids are used.
                 }
+                // Anything from the album that is still on screen goes now, even if the download below fails.
+                dropFromList(context, privateIds)
             }
-            _state.value = cur.copy(loading = true)
+            val shown = _state.value
+            _state.value = shown.copy(loading = true)
             val list = try {
                 withContext(Dispatchers.IO) {
                     if (target != null) downloadHebrew(base, key, target, today, x.immichHebYears, x.immichHebPerYear, s)
@@ -787,7 +821,7 @@ object ImmichMemories {
             } catch (e: Exception) {
                 EventLog.log("Photos", "Immich photos failed: ${e.javaClass.simpleName}")
                 val why = if (hebrew && e is HttpException && e.code == 403) NEEDS_READ else friendly(e)
-                _state.value = cur.copy(loading = false, status = why + if (cur.photos.isNotEmpty()) " Showing the last saved photos." else "")
+                _state.value = shown.copy(loading = false, status = why + if (shown.photos.isNotEmpty()) " Showing the last saved photos." else "")
                 return
             }
             val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew)
