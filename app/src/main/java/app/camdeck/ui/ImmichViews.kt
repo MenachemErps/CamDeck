@@ -389,12 +389,19 @@ fun ImmichSettings() {
     val st by ImmichMemories.state.collectAsState()
     val keyTick by ImmichMemories.keyTick.collectAsState()
     val hiddenN by ImmichMemories.hiddenCount.collectAsState()
-    LaunchedEffect(Unit) { ImmichMemories.loadHiddenCount() }
+    val privAlbum by ImmichMemories.privateAlbum.collectAsState()
+    LaunchedEffect(Unit) {
+        ImmichMemories.loadHiddenCount()
+        ImmichMemories.privateAlbumNow()
+    }
     val hasKey = remember(keyTick) { ImmichMemories.hasKey() }
     var url by remember { mutableStateOf(x.immichUrl) }
     var key by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var albums by remember { mutableStateOf<List<ImmichMemories.Album>?>(null) }
+    var albumMsg by remember { mutableStateOf("") }
+    var albumBusy by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     SectionHeader("Photos from Immich", "Show Immich's featured memories, or pictures from the same Hebrew date in earlier years. CamDeck does not browse the rest of your library.")
     SettingsCard {
@@ -427,7 +434,7 @@ fun ImmichSettings() {
             }, enabled = !busy) { Text("Remove key") } }
         ))
         if (result.isNotBlank()) Text(result, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        Hint("In Immich, open Account settings \u2192 API keys \u2192 New API key. Select memory.read and asset.view. For Hebrew-date photos also select asset.read. The key stays encrypted on this tablet and is not included in backups or exports.")
+        Hint("In Immich, open Account settings \u2192 API keys \u2192 New API key. Select memory.read and asset.view. For Hebrew-date photos also select asset.read, and for a private album (below) album.read. The key stays encrypted on this tablet and is not included in backups or exports.")
     }
     SectionHeader("Which photos")
     SettingsCard {
@@ -450,6 +457,68 @@ fun ImmichSettings() {
                 ExtraPrefs.update { it.copy(immichRange = range) }
             }
         }
+    }
+    SectionHeader("Private album", "Pictures that are for the family only, kept off the dashboard.")
+    SettingsCard {
+        Text(
+            privAlbum?.let { "Never shown: everything in \u201C${it.name}\u201D (${it.count} ${if (it.count == 1) "picture" else "pictures"})." }
+                ?: "No album chosen.",
+            color = Palette.Text, style = MaterialTheme.typography.bodyLarge
+        )
+        FlowRowSimple(listOf<@Composable () -> Unit>(
+            { OutlinedButton(onClick = {
+                albumBusy = true
+                albumMsg = "Loading albums\u2026"
+                scope.launch {
+                    try {
+                        val (list, err) = ImmichMemories.listAlbums()
+                        albums = list
+                        albumMsg = err ?: if (list.isEmpty()) "No albums on the server yet. Create one in Immich first." else "Tap the album to keep off the dashboard."
+                    } finally { albumBusy = false }
+                }
+            }, enabled = !albumBusy && hasKey) { Text(if (privAlbum == null) "Choose album" else "Change album") } },
+            { if (privAlbum != null) TextButton(onClick = {
+                albumBusy = true
+                scope.launch {
+                    try {
+                        albumMsg = ImmichMemories.setPrivateAlbum(context, null)
+                        albums = null
+                        ImmichMemories.refresh(context, force = true)
+                    } finally { albumBusy = false }
+                }
+            }, enabled = !albumBusy) { Text("Stop using it") } },
+        ))
+        albums?.takeIf { it.isNotEmpty() }?.let { list ->
+            Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScrollCompat()) {
+                list.forEach { a ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(12.dp))
+                        .background(if (a.id == privAlbum?.id) colors.secondaryContainer else colors.surfaceContainerHighest)
+                        .clickable(enabled = !albumBusy) {
+                            albumBusy = true
+                            albumMsg = "Reading \u201C${a.name}\u201D\u2026"
+                            scope.launch {
+                                try {
+                                    albumMsg = ImmichMemories.setPrivateAlbum(context, a)
+                                    albums = null
+                                } finally { albumBusy = false }
+                            }
+                        }.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(a.name, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text("${a.count}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        if (albumMsg.isNotBlank()) Text(albumMsg, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Hint(
+            "CamDeck can't tell what is in a picture by itself. Put the pictures that are only for the family (swimming, bath time " +
+                "and the like) into one album in Immich, for example \u201CNot on dashboard\u201D, and choose it here. CamDeck reads only that " +
+                "album's list of pictures, each time it updates the photos, and never shows any of them. Pictures you add to the album " +
+                "later go at the next update (or tap Refresh now). If the album can't be read, the photos aren't updated until it can, " +
+                "so nothing from it slips through. The API key needs album.read for this."
+        )
     }
     SectionHeader("Hidden pictures")
     SettingsCard {
@@ -498,3 +567,8 @@ fun ImmichSettings() {
         }
     }
 }
+
+/** A scrolling column inside the (already scrolling) settings page, for the album list. */
+@Composable
+private fun Modifier.verticalScrollCompat(): Modifier =
+    this.then(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()))
