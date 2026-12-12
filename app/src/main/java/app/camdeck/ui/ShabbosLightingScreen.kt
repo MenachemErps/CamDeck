@@ -71,7 +71,7 @@ import kotlin.math.abs
 /**
  * "Shabbos lighting": the plan for the Kasa switches, kept on the switches themselves.
  * Opened from the Set Shabbos lighting tile, after the PIN. Every change is pushed to the
- * switches a few seconds later and read back.
+ * switches a few seconds later and read back. Opens as a rounded sheet ([LightSheet]) like the other windows.
  */
 @Composable
 fun ShabbosLightingDialog(onDismiss: () -> Unit) {
@@ -81,35 +81,33 @@ fun ShabbosLightingDialog(onDismiss: () -> Unit) {
     val report by LightSync.report.collectAsState()
     val busy by LightSync.busy.collectAsState()
     ReturnWhenIdle(900) { onDismiss() }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().trackTouches(), color = MaterialTheme.colorScheme.surface) {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Shabbos lighting", style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = onDismiss) { Text("Close") }
-                }
-                LHint(
-                    "The times are written into each Kasa switch's own schedule, so once written they run without this " +
-                        "tablet, the internet or TP-Link's servers (the switch still needs its own clock to be right). " +
-                        "CamDeck keeps the coming 7 days on each switch and reads every rule back to compare it with the plan. " +
-                        "It writes nothing from an hour before candle lighting until after Shabbos or Yom Tov. It only changes " +
-                        "rules it wrote itself; your Kasa app schedules and Smart Actions stay as they are. " +
-                        "This is new: keep your Smart Actions on until it has worked for a few weeks."
+    LightSheet(onDismiss) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Shabbos lighting", style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f)
                 )
-                StatusSection(cfg, report, busy)
-                AccountSection(cfg)
-                DevicesSection(cfg)
-                PlanSection(cfg)
-                PreviewSection(cfg)
-                HistorySection()
-                Spacer(Modifier.padding(bottom = 24.dp))
+                TextButton(onClick = onDismiss) { Text("Close") }
             }
+            LHint(
+                "The times are written into each Kasa switch's own schedule, so once written they run without this " +
+                    "tablet, the internet or TP-Link's servers (the switch still needs its own clock to be right). " +
+                    "CamDeck keeps the coming 7 days on each switch and reads every rule back to compare it with the plan. " +
+                    "It writes nothing from an hour before candle lighting until after Shabbos or Yom Tov. It only changes " +
+                    "rules it wrote itself; your Kasa app schedules and Smart Actions stay as they are. " +
+                    "This is new: keep your Smart Actions on until it has worked for a few weeks."
+            )
+            StatusSection(cfg, report, busy)
+            AccountSection(cfg)
+            DevicesSection(cfg)
+            PlanSection(cfg)
+            PreviewSection(cfg)
+            HistorySection()
+            Spacer(Modifier.padding(bottom = 24.dp))
         }
     }
 }
@@ -505,7 +503,7 @@ private fun lightPartLabel(p: Part, occ: Occasion): String = when {
 }
 
 private fun lightClock(m: Int): String =
-    LocalTime.of((m / 60) % 24, m % 60).format(DateTimeFormatter.ofPattern("h:mm a", Locale.US)).lowercase()
+    LocalTime.of((m / 60) % 24, m % 60).format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
 
 private fun lightStepTime(s: LightStep): String = when (s.anchor) {
     Anchor.CLOCK -> lightClock(s.minutes) + if (s.part == Part.EVE && s.minutes < 12 * 60) " (after midnight)" else ""
@@ -528,7 +526,7 @@ private fun PlanSection(cfg: LightConfig) {
     LCard("3. The plan") {
         LHint(
             "Each step is a moment and what each switch does then. Times can be set times or minutes before / after a zman. " +
-                "Friday night set times before noon count as after midnight."
+                "Friday night set times before noon count as after midnight. Check \"Coming up\" below for the exact day and time each one lands on."
         )
         FlowRowSimple(Occasion.entries.map { o -> @Composable { LChip(o.label, occ == o) { occ = o } } })
         val steps = cfg.steps.filter { it.occasion == occ }
@@ -554,6 +552,7 @@ private fun PlanSection(cfg: LightConfig) {
 
 @Composable
 private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
+    var picking by remember(s.id) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -587,18 +586,38 @@ private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
                 }
             }
         })
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val clock = s.anchor == Anchor.CLOCK
-            fun bump(d: Int) {
-                val m = if (clock) ((s.minutes + d) % 1440 + 1440) % 1440 else (s.minutes + d).coerceIn(-600, 600)
-                saveLightStep(s.copy(minutes = m))
+        val clock = s.anchor == Anchor.CLOCK
+        fun bump(d: Int) {
+            val m = if (clock) ((s.minutes + d) % 1440 + 1440) % 1440 else (s.minutes + d).coerceIn(-600, 600)
+            saveLightStep(s.copy(minutes = m))
+        }
+        if (clock) {
+            // A set time: one big button opens the clock picker; the small chips still nudge it.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = { picking = true }) {
+                    Text(lightStepTime(s), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                }
+                LHint("Tap to pick the time")
             }
-            listOf(-60, -15, -5, -1).forEach { d -> LChip(if (abs(d) == 60) "\u22121h" else "\u2212${abs(d)}", false) { bump(d) } }
-            Text(
-                lightStepTime(s), color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 10.dp)
-            )
-            listOf(1, 5, 15, 60).forEach { d -> LChip(if (d == 60) "+1h" else "+$d", false) { bump(d) } }
+            FlowRowSimple((listOf(-15, -5, 5, 15)).map { d -> @Composable { LChip(if (d < 0) "\u2212${abs(d)} min" else "+$d min", false) { bump(d) } } })
+            if (LightWhen.nearMidnight(s.minutes)) {
+                // The if/else is in brackets: without them Kotlin reads the last sentence as part of the else, and
+                // night steps lost it.
+                val night = if (s.part == Part.EVE) "For the night, a time before noon counts as after midnight (the next morning). " else ""
+                Text(
+                    "\u26A0 Close to midnight. " + night + "Check that \"Coming up\" below shows the day you mean.",
+                    color = Palette.Warn, fontSize = 13.sp
+                )
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                listOf(-60, -15, -5, -1).forEach { d -> LChip(if (abs(d) == 60) "\u22121h" else "\u2212${abs(d)}", false) { bump(d) } }
+                Text(
+                    lightStepTime(s), color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp)
+                )
+                listOf(1, 5, 15, 60).forEach { d -> LChip(if (d == 60) "+1h" else "+$d", false) { bump(d) } }
+            }
         }
         devices.forEach { d ->
             val a = s.actions.firstOrNull { it.deviceId == d.id }
@@ -621,6 +640,7 @@ private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
             }
         }
     }
+    if (picking) LightTimePickerDialog(s.minutes, onPick = { m -> saveLightStep(s.copy(minutes = m)); picking = false }) { picking = false }
 }
 
 // ------------------------------------------------------------------ preview
@@ -640,14 +660,21 @@ private fun PreviewSection(cfg: LightConfig) {
         if (plan.events.isEmpty()) LHint("Nothing planned yet.")
         val dayF = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
         val timeF = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+        if (plan.events.any { LightWhen.nearMidnight(it.at) }) {
+            Text(
+                "\u26A0 Times marked \u26A0 are close to midnight. Check each is on the day you mean: after 12:00 AM it is already the next day.",
+                color = Palette.Warn, fontSize = 13.sp
+            )
+        }
         plan.events.groupBy { it.at.toLocalDate() }.forEach { (day, list) ->
             Text(day.format(dayF), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
             list.forEach { e ->
                 val name = cfg.devices.firstOrNull { it.id == e.deviceId }?.name ?: e.deviceId
                 val what = if (e.on) "on ${e.brightness}%" else "off"
+                val near = LightWhen.nearMidnight(e.at)
                 Text(
-                    "${e.at.format(timeF).lowercase()}   $name \u2192 $what" + if (e.stepName.isNotBlank()) "   \u00B7 ${e.stepName}" else "",
-                    color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp
+                    (if (near) "\u26A0 " else "") + "${e.at.format(timeF)}   $name \u2192 $what" + if (e.stepName.isNotBlank()) "   \u00B7 ${e.stepName}" else "",
+                    color = if (near) Palette.Warn else MaterialTheme.colorScheme.onSurface, fontSize = 14.sp
                 )
             }
         }
