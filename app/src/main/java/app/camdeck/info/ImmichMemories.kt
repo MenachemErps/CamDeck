@@ -63,8 +63,14 @@ import javax.crypto.spec.GCMParameterSpec
  * tablet ([HIDDEN_KEY]), it is removed from the current list and deleted from the tablet at once, and
  * it is left out of every later list. [unhideAll] brings them all back at the next refresh.
  *
- * Either way nothing else in the library can be reached from CamDeck: there are no albums, no
- * browsing, no originals, and [image] refuses any picture that is not in the current list.
+ * Private album: one Immich album can be chosen ([setPrivateAlbum]) whose pictures are never shown, for family-only
+ * pictures such as swimming or bath time. Only that album's list of picture ids is read (GET /api/albums/{id}, needs
+ * album.read), each time the photo list is updated. It fails closed: while the album's ids have never been read, no
+ * photos are shown at all (the list and the saved pictures are cleared), so a picture from it can't slip through.
+ * Once read, the saved ids are used if a later read fails.
+ *
+ * Either way nothing else in the library can be reached from CamDeck: there is no browsing, no originals, and [image]
+ * refuses any picture that is not in the current list.
  *
  * The API key is encrypted with a key kept in the Android Keystore (like the network-share
  * passwords), never logged, never in backups or exports.
@@ -129,6 +135,9 @@ object ImmichMemories {
         val hebrew: Boolean = false,
     )
 
+    /** An Immich album, for choosing the private album. [count] is how many pictures Immich says it holds. */
+    data class Album(val id: String, val name: String, val count: Int)
+
     private class HebTag(val d: Int, val m: Int, val y: Int, val ago: Int)
 
     private const val KEY_ALIAS = "camdeck_immich"
@@ -137,6 +146,8 @@ object ImmichMemories {
     private const val SECRET_KEY = "immich_key"
     private const val PRELOAD_KEY = "immich_preloaded"
     private const val HIDDEN_KEY = "immich_hidden"
+    private const val PRIVATE_ALBUM_KEY = "immich_private_album"
+    private const val PRIVATE_IDS_KEY = "immich_private_ids"
     /** Plenty for years of hiding; the oldest ids drop off past this so the saved list stays small. */
     private const val MAX_HIDDEN = 2000
     private const val MAX_PHOTOS = 80
@@ -148,6 +159,7 @@ object ImmichMemories {
     private const val NIGHT_START = 2
     private const val NIGHT_END = 5
     private const val NEEDS_READ = "To find photos by Hebrew date, the API key also needs the asset.read permission (Immich \u2192 Account settings \u2192 API keys)."
+    private const val NEEDS_ALBUM = "To keep an album off the dashboard, the API key also needs the album.read permission (Immich \u2192 Account settings \u2192 API keys)."
     /** Written in two parts so upload tools that rewrite web addresses leave this line alone. */
     private const val SCHEME_SEP = ":" + "//"
 
@@ -159,12 +171,20 @@ object ImmichMemories {
     private val _hiddenCount = MutableStateFlow(-1)
     /** How many pictures are hidden, for the Settings line (-1 until first read). */
     val hiddenCount: StateFlow<Int> = _hiddenCount
+    private val _privateAlbum = MutableStateFlow<Album?>(null)
+    /** The album whose pictures are never shown, or null. Call [privateAlbumNow] once so it is read from the tablet. */
+    val privateAlbum: StateFlow<Album?> = _privateAlbum
     private val lock = Mutex()
     private val preloadLock = Mutex()
     private val keyLock = Any()
     private val hiddenLock = Any()
+    private val privateLock = Any()
     private var restored = false
     @Volatile private var hiddenCache: LinkedHashSet<String>? = null
+    @Volatile private var privateLoaded = false
+    /** The private album's picture ids, and which album they were read for ("" = never read). */
+    @Volatile private var privateIds: Set<String> = emptySet()
+    @Volatile private var privateIdsAlbum: String = ""
 
     private val mem = object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -203,7 +223,10 @@ object ImmichMemories {
         }
     }
 
-    /** Removes the key and the saved list. The hidden pictures stay hidden (they are your choice, not the server's). */
+    /**
+     * Removes the key and the saved list. The hidden pictures and the private album stay (they are your choice, not the
+     * server's); the private album's saved ids stay too, so a new key can't show its pictures before they are read again.
+     */
     fun forget() {
         Prefs.removeCache(SECRET_KEY)
         Prefs.removeCache(CACHE_KEY)
@@ -284,6 +307,43 @@ object ImmichMemories {
     /** Reads the hidden count for the Settings screen. */
     fun loadHiddenCount(): Int = hiddenIds().size
 
+    /** Takes the pictures in [ids] out of the current list (and the saved list) and deletes their saved copies. */
+    private fun dropFromList(context: Context, ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val cur = _state.value
+        val left = cur.photos.filterNot { it.id in ids }
+        val gone = cur.photos.filter { it.id in ids }.map { it.id }
+        if (gone.isNotEmpty()) {
+            val next = cur.copy(photos = left)
+            _state.value = next
+            try { persist(next, savedSig()) } catch (_: Exception) {}
+        }
+        val keys = mem.snapshot().keys
+        for (id in gone) {
+            keys.filter { it.startsWith("$id|") }.forEach { mem.remove(it) }
+            try {
+                file(context, id, true).delete()
+                file(context, id, false).delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Fail-closed for the private album: takes every picture off the dashboard and deletes the saved list and the saved
+     * pictures, so nothing from an album that couldn't be read stays on screen. The next successful update fills it again.
+     */
+    private fun blankList(context: Context, status: String) {
+        _state.value = State(status = status)
+        try {
+            Prefs.removeCache(CACHE_KEY)
+            Prefs.removeCache(PRELOAD_KEY)
+        } catch (_: Exception) {
+        }
+        mem.evictAll()
+        try { dir(context).listFiles()?.forEach { it.delete() } } catch (_: Exception) {}
+    }
+
     /**
      * Takes a picture off the dashboard for good: remembered on the tablet, removed from the current list at once
      * (and the saved list), and its saved copies deleted. Nothing is changed in Immich.
@@ -296,19 +356,13 @@ object ImmichMemories {
             next += id
             saveHidden(next)
         }
-        val cur = _state.value
-        val left = cur.photos.filterNot { it.id == id }
-        if (left.size != cur.photos.size) {
-            val next = cur.copy(photos = left)
-            _state.value = next
-            try { persist(next, savedSig()) } catch (_: Exception) {}
-        }
         mem.snapshot().keys.filter { it.startsWith("$id|") }.forEach { mem.remove(it) }
         try {
             file(context, id, true).delete()
             file(context, id, false).delete()
         } catch (_: Exception) {
         }
+        dropFromList(context, setOf(id))
         EventLog.log("Photos", "A picture was hidden from the dashboard")
     }
 
@@ -318,6 +372,125 @@ object ImmichMemories {
         // Marks the list as old so the photo card's next check downloads it again.
         _state.value = _state.value.copy(updatedAt = 0)
         EventLog.log("Photos", "All hidden pictures shown again")
+    }
+
+    // ------------------------------------------------------------ private album
+
+    private fun loadPrivate() {
+        if (privateLoaded || !Prefs.ready) return
+        synchronized(privateLock) {
+            if (privateLoaded) return
+            privateLoaded = true
+            try {
+                val o = JSONObject(Prefs.getCache(PRIVATE_ALBUM_KEY) ?: "{}")
+                val id = o.optString("id")
+                if (id.isNotBlank()) _privateAlbum.value = Album(id, o.optString("name"), o.optInt("n"))
+            } catch (_: Exception) {
+            }
+            try {
+                val o = JSONObject(Prefs.getCache(PRIVATE_IDS_KEY) ?: "{}")
+                val album = o.optString("album")
+                if (album.isNotBlank() && album == _privateAlbum.value?.id) {
+                    val a = o.optJSONArray("ids")
+                    privateIds = (0 until (a?.length() ?: 0)).map { a!!.optString(it) }.filter { it.isNotBlank() }.toSet()
+                    privateIdsAlbum = album
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** The private album, read from the tablet the first time. */
+    fun privateAlbumNow(): Album? {
+        loadPrivate()
+        return _privateAlbum.value
+    }
+
+    /** True when a private album is chosen but its picture ids have never been read: nothing may be shown then. */
+    private fun privateUnread(): Boolean {
+        val a = _privateAlbum.value ?: return false
+        return privateIdsAlbum != a.id
+    }
+
+    /** Reads the private album's picture ids from Immich and saves them. Throws on failure. */
+    private fun fetchPrivateIds(base: String, key: String, album: Album) {
+        val o = JSONObject(getText("$base/api/albums/${album.id}?withoutAssets=false", key))
+        val a = o.optJSONArray("assets") ?: JSONArray()
+        val ids = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("id")?.takeIf { s -> s.isNotBlank() } }.toSet()
+        val name = o.optString("albumName").ifBlank { album.name }
+        synchronized(privateLock) {
+            if (_privateAlbum.value?.id != album.id) return   // changed meanwhile
+            privateIds = ids
+            privateIdsAlbum = album.id
+            Prefs.putCache(PRIVATE_IDS_KEY, JSONObject().put("album", album.id).put("at", System.currentTimeMillis())
+                .put("ids", JSONArray(ids.toList())).toString())
+            val updated = Album(album.id, name, ids.size)
+            _privateAlbum.value = updated
+            Prefs.putCache(PRIVATE_ALBUM_KEY, JSONObject().put("id", updated.id).put("name", updated.name).put("n", updated.count).toString())
+        }
+    }
+
+    private fun albumError(e: Throwable): String =
+        if (e is HttpException && (e.code == 401 || e.code == 403)) NEEDS_ALBUM else friendly(e)
+
+    /** The albums on the server (yours and shared with you), for choosing the private album. Returns the list, or an error line. */
+    suspend fun listAlbums(): Pair<List<Album>, String?> = withContext(Dispatchers.IO) {
+        val base = cleanUrl(ExtraPrefs.current.immichUrl)
+        val key = apiKey()
+        if (base.isEmpty() || key == null) return@withContext emptyList<Album>() to "Save the server address and API key first."
+        try {
+            val a = JSONArray(getText("$base/api/albums", key))
+            val list = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
+                Album(it.optString("id"), it.optString("albumName").ifBlank { "(no name)" }, it.optInt("assetCount"))
+            }.filter { it.id.isNotBlank() }.sortedBy { it.name.lowercase() }
+            list to null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList<Album>() to albumError(e)
+        }
+    }
+
+    /**
+     * Chooses the album whose pictures are never shown ([album] = null: stop using one). Its picture ids are read at once, and
+     * any of them in the current list are taken off the dashboard and deleted from the tablet. If they can't be read, every
+     * picture is taken off the dashboard until they can (fail closed). Returns a line for the screen.
+     */
+    suspend fun setPrivateAlbum(context: Context, album: Album?): String {
+        loadPrivate()
+        synchronized(privateLock) {
+            _privateAlbum.value = album
+            privateIds = emptySet()
+            privateIdsAlbum = ""
+            Prefs.removeCache(PRIVATE_IDS_KEY)
+            if (album == null) Prefs.removeCache(PRIVATE_ALBUM_KEY)
+            else Prefs.putCache(PRIVATE_ALBUM_KEY, JSONObject().put("id", album.id).put("name", album.name).put("n", album.count).toString())
+        }
+        if (album == null) {
+            // Pictures it kept out can come back at the next update.
+            _state.value = _state.value.copy(updatedAt = 0)
+            EventLog.log("Photos", "Private album turned off")
+            return "No album is kept off the dashboard now."
+        }
+        val base = cleanUrl(ExtraPrefs.current.immichUrl)
+        val key = apiKey()
+        if (base.isEmpty() || key == null) {
+            blankList(context, "Save the Immich address and API key, then choose the album again.")
+            return "Save the API key first."
+        }
+        return try {
+            withContext(Dispatchers.IO) { fetchPrivateIds(base, key, album) }
+            dropFromList(context, privateIds)
+            EventLog.log("Photos", "Private album chosen (${privateIds.size} pictures)")
+            "Pictures in \u201C${album.name}\u201D won't show on the dashboard."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Photos", "Couldn't read the private album: ${e.javaClass.simpleName}")
+            val why = albumError(e)
+            blankList(context, "Couldn't read the album kept off the dashboard: $why")
+            "Couldn't read that album: $why No photos are shown until it can be read."
+        }
     }
 
     // ------------------------------------------------------------ HTTP
@@ -487,11 +660,15 @@ object ImmichMemories {
         }
     }
 
-    /** Not deleted, not hidden or locked (in Immich or on this dashboard), and (Hebrew-date mode only) not archived. */
+    /**
+     * Not deleted, not hidden or locked (in Immich or on this dashboard), not in the private album, and (Hebrew-date mode
+     * only) not archived.
+     */
     private fun usable(x: JSONObject, hebrew: Boolean): Boolean {
         val id = x.optString("id")
         if (id.isBlank() || x.optBoolean("isTrashed")) return false
         if (id in hiddenIds()) return false
+        if (id in privateIds) return false
         val vis = x.optString("visibility")
         if (vis == "hidden" || vis == "locked") return false
         if (hebrew && (vis == "archive" || x.optBoolean("isArchived"))) return false
@@ -515,12 +692,16 @@ object ImmichMemories {
     private fun restore() {
         if (restored || !Prefs.ready) return
         restored = true
+        loadPrivate()
+        // A private album whose ids were never read: the saved list could hold its pictures, so it isn't shown.
+        if (privateUnread()) return
         try {
             val o = JSONObject(Prefs.getCache(CACHE_KEY) ?: return)
             val a = o.getJSONArray("photos")
             val hidden = hiddenIds()
+            val priv = privateIds
             val list = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let { j -> try { Photo.fromJson(j) } catch (_: Exception) { null } } }
-                .filterNot { it.id in hidden }
+                .filterNot { it.id in hidden || it.id in priv }
             _state.value = State(
                 photos = list, updatedAt = o.optLong("at"),
                 forDate = o.optString("for").takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) },
@@ -575,6 +756,9 @@ object ImmichMemories {
      * Memories mode: a new day, 6 hours old, a different server or range, or [force]. Hebrew-date
      * mode: a different Hebrew date (at midnight), different settings, 24 hours old, or [force].
      *
+     * With a private album chosen, its picture ids are read first. If that fails and they were never read for this album,
+     * every picture is taken off the dashboard (fail closed) until they can be read.
+     *
      * Once the new list is shown it stays: a failure afterwards (saving it, cleaning the folder, a thumbnail) is only logged.
      * Before, such a failure put the old list back on screen with an error.
      */
@@ -591,8 +775,9 @@ object ImmichMemories {
             // dashboard's Hebrew date, which moves on at shkiah, and the pictures swapped in the evening.
             // Each earlier year's search still covers the whole Hebrew day (evening to evening), see [window].
             val target = if (hebrew) HebrewDate.partsOf(today) else null
-            val sig = if (target != null) "$base|heb|${target.year}.${target.month}.${target.day}|${x.immichHebYears}|${x.immichHebPerYear}|${s.hebChange}"
-                else "$base|$week"
+            val album = privateAlbumNow()
+            val sig = (if (target != null) "$base|heb|${target.year}.${target.month}.${target.day}|${x.immichHebYears}|${x.immichHebPerYear}|${s.hebChange}"
+                else "$base|$week") + "|p:" + (album?.id ?: "")
             val cur = _state.value
             if (base.isEmpty()) return
             val key = apiKey()
@@ -601,12 +786,30 @@ object ImmichMemories {
                 return
             }
             val age = System.currentTimeMillis() - cur.updatedAt
-            val due = force || savedSig() != sig ||
+            val due = force || privateUnread() || savedSig() != sig ||
                 if (hebrew) age > HEB_REFRESH_MS else (cur.forDate != today || age > REFRESH_MS)
             if (!due) return
             // A scheduled refresh waits for the cameras to settle; Refresh in Settings goes now.
             if (!force) NetBudget.awaitQuiet()
-            _state.value = cur.copy(loading = true)
+            if (album != null) {
+                try {
+                    withContext(Dispatchers.IO) { fetchPrivateIds(base, key, album) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    EventLog.log("Photos", "Couldn't read the private album: ${e.javaClass.simpleName}")
+                    if (privateIdsAlbum != album.id) {
+                        blankList(context, "Couldn't read the album kept off the dashboard: " + albumError(e) +
+                            " No photos are shown until it can be read.")
+                        return
+                    }
+                    // Read before: the saved ids are used.
+                }
+                // Anything from the album that is still on screen goes now, even if the download below fails.
+                dropFromList(context, privateIds)
+            }
+            val shown = _state.value
+            _state.value = shown.copy(loading = true)
             val list = try {
                 withContext(Dispatchers.IO) {
                     if (target != null) downloadHebrew(base, key, target, today, x.immichHebYears, x.immichHebPerYear, s)
@@ -618,7 +821,7 @@ object ImmichMemories {
             } catch (e: Exception) {
                 EventLog.log("Photos", "Immich photos failed: ${e.javaClass.simpleName}")
                 val why = if (hebrew && e is HttpException && e.code == 403) NEEDS_READ else friendly(e)
-                _state.value = cur.copy(loading = false, status = why + if (cur.photos.isNotEmpty()) " Showing the last saved photos." else "")
+                _state.value = shown.copy(loading = false, status = why + if (shown.photos.isNotEmpty()) " Showing the last saved photos." else "")
                 return
             }
             val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew)
@@ -795,8 +998,8 @@ object ImmichMemories {
 
     /**
      * Pictures from the same Hebrew date in each of the last [years] Hebrew years. At most [perYear] from
-     * any year, spread evenly across that day when there are more. Hidden pictures are left out before
-     * sampling, so hiding one lets another from that day take its place.
+     * any year, spread evenly across that day when there are more. Hidden and private-album pictures are left out
+     * before sampling, so leaving one out lets another from that day take its place.
      */
     private suspend fun downloadHebrew(base: String, key: String, target: HebrewDate.Parts, today: LocalDate, years: Int, perYear: Int, s: AppSettings): List<Photo> {
         val earliest = earliestYear(base, key)
@@ -848,7 +1051,7 @@ object ImmichMemories {
                 val perms = me.optJSONArray("permissions")
                 val list = (0 until (perms?.length() ?: 0)).map { perms!!.optString(it) }
                 if ("all" in list || list.size > 4) {
-                    warn = "\n\u26A0 This key can do much more than CamDeck needs. For safety, create a key with only memory.read, asset.view and (for Hebrew-date photos) asset.read."
+                    warn = "\n\u26A0 This key can do much more than CamDeck needs. For safety, create a key with only memory.read, asset.view, asset.read (Hebrew-date photos) and album.read (private album)."
                 }
             } catch (_: Exception) {
             }
