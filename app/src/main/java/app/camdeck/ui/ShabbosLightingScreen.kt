@@ -601,9 +601,11 @@ private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
             }
             FlowRowSimple((listOf(-15, -5, 5, 15)).map { d -> @Composable { LChip(if (d < 0) "\u2212${abs(d)} min" else "+$d min", false) { bump(d) } } })
             if (LightWhen.nearMidnight(s.minutes)) {
+                // The if/else is in brackets: without them Kotlin reads the last sentence as part of the else, and
+                // night steps lost it.
+                val night = if (s.part == Part.EVE) "For the night, a time before noon counts as after midnight (the next morning). " else ""
                 Text(
-                    "\u26A0 Close to midnight. " + if (s.part == Part.EVE) "For the night, a time before noon counts as after midnight (the next morning). " else "" +
-                        "Check \"Coming up\" below shows the day you mean.",
+                    "\u26A0 Close to midnight. " + night + "Check that \"Coming up\" below shows the day you mean.",
                     color = Palette.Warn, fontSize = 13.sp
                 )
             }
