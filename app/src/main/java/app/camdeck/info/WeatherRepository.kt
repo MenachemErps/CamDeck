@@ -70,6 +70,10 @@ data class Place(val name: String, val detail: String, val lat: Double, val lon:
  * Every source is turned into the same Weather object, then cleaned up the same way: a rain or
  * snow icon is only kept when rain is actually likely (see [clean]).
  *
+ * Hours: every hour the source gives is kept, up to [MAX_HOURS] (Open-Meteo: 10 days, the Weather
+ * Service: about 7, Google: 24 because each extra page is a billed call), so tapping a day in the
+ * forecast can show that day's hours. The hourly strips on screen still show only the next 48.
+ *
  * Addresses are built as SCHEME + HOST + path from separate pieces: the upload path rewrites
  * anything that looks like a full web address inside a string template.
  */
@@ -80,6 +84,8 @@ object WeatherRepository {
     private val NWS_HOST = listOf("api", "weather", "gov").joinToString(".")
     private val GOOGLE_HOST = listOf("weather", "googleapis", "com").joinToString(".")
     private const val UA = "CamDeck/1.0 (personal home display)"
+    /** 10 days of hours. */
+    const val MAX_HOURS = 240
 
     private val _state = MutableStateFlow<Weather?>(null)
     val state: StateFlow<Weather?> = _state
@@ -201,7 +207,7 @@ object WeatherRepository {
             val t = OffsetDateTime.parse(p.getString("startTime")).atZoneSameInstant(zone).toLocalDateTime()
             val pct = p.optJSONObject("probabilityOfPrecipitation")?.let { if (it.isNull("value")) 0 else it.optInt("value") } ?: 0
             hours += HourForecast(t, nwsCode(p.optString("shortForecast")), p.optDouble("temperature"), pct, p.optBoolean("isDaytime", true), -1.0)
-            if (hours.size >= 72) break
+            if (hours.size >= MAX_HOURS) break
         }
         // Daily periods come as day / night pairs ("Tonight" first in the evening).
         val byDate = linkedMapOf<LocalDate, MutableList<JSONObject>>()
@@ -499,7 +505,7 @@ object WeatherRepository {
                         isDay = (hDay?.optInt(i, 1) ?: 1) == 1,
                         precipAmount = dbl(hAmount, i),
                     )
-                    if (hours.size >= 72) break
+                    if (hours.size >= MAX_HOURS) break
                 }
             }
         }
