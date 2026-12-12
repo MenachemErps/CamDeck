@@ -22,7 +22,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
@@ -402,6 +404,7 @@ fun ImmichSettings() {
     var albums by remember { mutableStateOf<List<ImmichMemories.Album>?>(null) }
     var albumMsg by remember { mutableStateOf("") }
     var albumBusy by remember { mutableStateOf(false) }
+    val albumScroll = rememberScrollState()
     val colors = MaterialTheme.colorScheme
     SectionHeader("Photos from Immich", "Show Immich's featured memories, or pictures from the same Hebrew date in earlier years. CamDeck does not browse the rest of your library.")
     SettingsCard {
@@ -489,7 +492,7 @@ fun ImmichSettings() {
             }, enabled = !albumBusy) { Text("Stop using it") } },
         ))
         albums?.takeIf { it.isNotEmpty() }?.let { list ->
-            Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScrollCompat()) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(albumScroll)) {
                 list.forEach { a ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(12.dp))
                         .background(if (a.id == privAlbum?.id) colors.secondaryContainer else colors.surfaceContainerHighest)
@@ -567,8 +570,3 @@ fun ImmichSettings() {
         }
     }
 }
-
-/** A scrolling column inside the (already scrolling) settings page, for the album list. */
-@Composable
-private fun Modifier.verticalScrollCompat(): Modifier =
-    this.then(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()))
