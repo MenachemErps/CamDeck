@@ -198,10 +198,10 @@ fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
  * The photo viewer: a large box over the screen, like the music player and the other detail windows (not the whole screen), so the
  * home screen still shows around it and a tap outside closes it. Top to bottom, nothing on top of the picture:
  *  - one slim header: the date line and where/when it was taken (one line each, shortened if long), the n / total count, a
- *    slideshow button and Close. Today / This week sit on the same line on a wide screen and on a second slim line on a narrow one;
+ *    slideshow button, Hide and Close. Today / This week sit on the same line on a wide screen and on a second slim line on a narrow one;
  *  - the photo, fitted inside its own area (pinch or double-tap to zoom; the zoomed picture stays inside the box);
  *  - the strip of thumbnails. Tap the photo to hide or show the strip and give the photo more room.
- * Before, the viewer covered the whole screen and the header and the strip lay over the photo, hiding part of it.
+ * Hide asks first, then takes the picture off the dashboard for good ([ImmichMemories.hide]); the viewer moves on to the next one.
  */
 @Composable
 private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
@@ -218,6 +218,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     var playing by remember { mutableStateOf(false) }
     var showStrip by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
+    var confirmHide by remember { mutableStateOf<String?>(null) }
     val strip = rememberLazyListState()
     LaunchedEffect(pager.currentPage, photos) {
         zoomed = false
@@ -268,6 +269,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
                                 else Icon(Icons.Filled.PlayArrow, "Play slideshow", tint = colors.primary)
                             }
                         }
+                        TextButton(onClick = { playing = false; confirmHide = cur.id; AppState.touch() }) { Text("Hide") }
                         IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close photos") }
                     }
                     if (!wide && x.immichMode == 0) {
@@ -299,6 +301,21 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+    confirmHide?.let { id ->
+        AlertDialog(
+            onDismissRequest = { confirmHide = null },
+            title = { Text("Hide this picture?") },
+            text = { Text("It won't show on the dashboard again and is deleted from this tablet. Nothing is changed in Immich. You can show hidden pictures again in Settings \u2192 Photos.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    ImmichMemories.hide(context, id)
+                    confirmHide = null
+                    AppState.touch()
+                }) { Text("Hide") }
+            },
+            dismissButton = { TextButton(onClick = { confirmHide = null }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -371,6 +388,8 @@ fun ImmichSettings() {
     val scope = rememberCoroutineScope()
     val st by ImmichMemories.state.collectAsState()
     val keyTick by ImmichMemories.keyTick.collectAsState()
+    val hiddenN by ImmichMemories.hiddenCount.collectAsState()
+    LaunchedEffect(Unit) { ImmichMemories.loadHiddenCount() }
     val hasKey = remember(keyTick) { ImmichMemories.hasKey() }
     var url by remember { mutableStateOf(x.immichUrl) }
     var key by remember { mutableStateOf("") }
@@ -425,12 +444,27 @@ fun ImmichSettings() {
                 ExtraPrefs.update { it.copy(immichHebPerYear = v) }
                 scope.launch { ImmichMemories.refresh(context) }
             }
-            Hint("CamDeck works out the English date of today's Hebrew date in each earlier year, then asks Immich for the pictures taken that day. A Hebrew day runs from the evening before, following Clock \u2192 Moves to the next day. It asks once a day, one small question per year, with a short pause between them, and skips years before your oldest picture. If one year has more pictures than the limit above, they are spread evenly across the day. A date that doesn't exist in some year (30 Cheshvan, 30 Kislev) is skipped for that year.")
+            Hint("CamDeck works out the English date of today's Hebrew date in each earlier year, then asks Immich for the pictures taken that day. A Hebrew day runs from the evening before, following Clock \u2192 Moves to the next day, but the pictures on the dashboard change at midnight so they don't swap while you're looking at them in the evening. It asks once a day, one small question per year, with a short pause between them, and skips years before your oldest picture. If one year has more pictures than the limit above, they are spread evenly across the day. A date that doesn't exist in some year (30 Cheshvan, 30 Kislev) is skipped for that year.")
         } else {
             ChoiceRow("Memories from", listOf(0 to "Today", 1 to "The last 7 days"), x.immichRange) { range ->
                 ExtraPrefs.update { it.copy(immichRange = range) }
             }
         }
+    }
+    SectionHeader("Hidden pictures")
+    SettingsCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(when {
+                hiddenN <= 0 -> "No pictures hidden."
+                hiddenN == 1 -> "1 picture hidden from the dashboard."
+                else -> "$hiddenN pictures hidden from the dashboard."
+            }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = {
+                ImmichMemories.unhideAll()
+                scope.launch { ImmichMemories.refresh(context, force = true) }
+            }, enabled = hiddenN > 0 && !st.loading) { Text("Show all again") }
+        }
+        Hint("Open a photo and tap Hide to keep it off the dashboard for good, for example private family pictures. It is deleted from this tablet and never downloaded again; nothing is changed in Immich. Pictures you lock or hide in Immich itself are never shown by CamDeck either.")
     }
     SectionHeader("Slideshow")
     SettingsCard {
