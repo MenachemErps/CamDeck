@@ -22,33 +22,39 @@ import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * Two small AI features that use the same AI service and key as the invitation scanner
+ * Small AI features that use the same AI service and key as the invitation scanner
  * (Settings → Calendar & events → Invitation scanner), so there's nothing extra to set up:
  *
  *  - FACT: an interesting Jewish fact tied to a Hebrew date (something that happened on that date,
  *    a yahrzeit, the day's halachic meaning…). Limited to [DAILY_LIMIT] new requests a day.
  *  - VORT: on Fridays, a short vort on this week's parsha for the Shabbos table. Same limit,
  *    counted separately.
+ *  - KIDS: a short, fun fact for children, always within a Torah outlook (see [kidsSystem]): Torah stories,
+ *    mitzvos, Yamim Tovim, the Hebrew letters, or a wonder of Hashem's world. Its own limit, [KIDS_LIMIT].
+ *    The button is optional (off by default, Settings → Zmanim).
  *
- * Both limits reset at midnight, or with "Reset" in Settings → Zmanim. An answer is saved, so
- * opening the same date's fact (or this week's vort) again shows it without using a request;
- * only "Another one" asks again. Only successful answers count against the limit.
+ * Limits reset at midnight, or with "Reset" in Settings → Zmanim. An answer is saved, so
+ * opening the same date's fact (or this week's vort, or today's kids fact) again shows it without using
+ * a request; only "Another one" asks again. Only successful answers count against the limit.
  *
- * Recent titles are remembered and sent with the next request, so the same fact or vort isn't
- * repeated.
+ * Recent titles are remembered and sent with the next request, so the same one isn't repeated.
  */
 object TorahBits {
-    enum class Kind(val key: String) { FACT("fact"), VORT("vort") }
+    enum class Kind(val key: String) { FACT("fact"), VORT("vort"), KIDS("kids") }
 
     const val DAILY_LIMIT = 2
+    const val KIDS_LIMIT = 5
     private const val TIMEOUT_MS = 90_000
+    private const val KIDS_BUTTON_KEY = "tb_kids_button"
+
+    fun limit(kind: Kind): Int = if (kind == Kind.KIDS) KIDS_LIMIT else DAILY_LIMIT
 
     data class Bit(
         val kind: Kind,
         val title: String,
         val body: String,          // the fact, or the vort's question + answer
         val extra: String = "",    // vort: the pasuk; fact: how it's tied to the date
-        val takeaway: String = "", // vort only
+        val takeaway: String = "", // vort: the takeaway; kids: a question to ask the children
         val source: String = "",
         val forLabel: String = "", // "27 Kislev 5787" or "Parshas Vayeshev"
     ) {
@@ -67,6 +73,27 @@ object TorahBits {
 
     class BitException(message: String) : Exception(message)
 
+    // ------------------------------------------------------------ kids button on / off
+
+    private val _kidsButton = MutableStateFlow(false)
+    @Volatile private var kidsLoaded = false
+
+    /** Whether the kids' fact button shows on the clock. Kept on the tablet (off by default). */
+    val kidsButton: StateFlow<Boolean>
+        get() {
+            if (!kidsLoaded && Prefs.ready) {
+                kidsLoaded = true
+                _kidsButton.value = Prefs.getCache(KIDS_BUTTON_KEY) == "1"
+            }
+            return _kidsButton
+        }
+
+    fun setKidsButton(on: Boolean) {
+        Prefs.putCache(KIDS_BUTTON_KEY, if (on) "1" else "0")
+        kidsLoaded = true
+        _kidsButton.value = on
+    }
+
     // ------------------------------------------------------------ daily limit
 
     private val _tick = MutableStateFlow(0)
@@ -79,7 +106,7 @@ object TorahBits {
         return Prefs.getCache("tb_${kind.key}_n")?.toIntOrNull() ?: 0
     }
 
-    fun left(kind: Kind): Int = (DAILY_LIMIT - used(kind)).coerceAtLeast(0)
+    fun left(kind: Kind): Int = (limit(kind) - used(kind)).coerceAtLeast(0)
 
     /**
      * Takes one of today's requests before asking. Before, the count was only written after the
@@ -90,7 +117,7 @@ object TorahBits {
     private fun reserve(kind: Kind): Boolean {
         val today = LocalDate.now()
         val n = used(kind, today)
-        if (n >= DAILY_LIMIT) return false
+        if (n >= limit(kind)) return false
         Prefs.putCache("tb_${kind.key}_day", today.toString())
         Prefs.putCache("tb_${kind.key}_n", (n + 1).toString())
         _tick.value++
@@ -105,7 +132,7 @@ object TorahBits {
         _tick.value++
     }
 
-    /** Settings → Zmanim → Reset: both counts back to zero for today. */
+    /** Settings → Zmanim → Reset: all counts back to zero for today. */
     fun resetLimits() {
         Kind.entries.forEach { Prefs.putCache("tb_${it.key}_n", "0") }
         _tick.value++
@@ -120,6 +147,14 @@ object TorahBits {
     }
 
     fun vortKey(date: LocalDate): String = "vort_" + fridayOf(date)
+
+    fun kidsKey(date: LocalDate): String = "kids_$date"
+
+    fun keyFor(kind: Kind, date: LocalDate): String = when (kind) {
+        Kind.FACT -> factKey(date)
+        Kind.VORT -> vortKey(date)
+        Kind.KIDS -> kidsKey(date)
+    }
 
     private fun fridayOf(d: LocalDate): LocalDate {
         var x = d
@@ -239,6 +274,51 @@ Reply with ONLY one JSON object, no markdown:
         }
     }
 
+    /**
+     * The kids' fact. Written for a frum home: everything is seen through a Torah outlook, and topics that could
+     * clash with it (or that a parent wouldn't want on the dashboard) are excluded outright rather than "handled".
+     */
+    private fun kidsSystem(): String = """
+You are a warm, fun rebbe/morah writing ONE short "Did you know?" fact for children aged about 5 to 12 in a frum (Orthodox Jewish) home. It shows on the family's kitchen display, and parents read it with their children.
+
+What to write about (pick one, vary between them):
+- A detail from a story in Chumash, Navi or Midrash that children love (told as Chazal tell it).
+- A mitzvah, bracha or minhag and something interesting about it (e.g. why we say a certain bracha, how a mezuzah is written).
+- This week's parsha, or the coming Yom Tov / Rosh Chodesh / fast, explained simply.
+- The Aleph-Beis, a Hebrew word and what's hidden in it, or a number in the Torah.
+- A wonder of Hashem's world (animals, the body, the sky, plants, weather), told as "look how amazing Hashem made...". You may mention the bracha one says on it.
+
+It MUST fit an Orthodox Jewish outlook. Never include, hint at or argue about:
+- evolution, "millions/billions of years", the age of the world or the universe, cavemen, or anything dated earlier than Creation; for nature facts, describe what something does now, not where it "came from";
+- other religions, their holidays or figures; Christmas, Halloween, Valentine's, etc.;
+- TV, movies, video games, celebrities, sports stars or pop culture;
+- anything scary, violent, sad or gross (no death, accidents, wars, illness, monsters), romance, or anything immodest;
+- non-kosher food as something tempting; anything that makes light of a mitzvah, a Tzaddik or Hashem.
+If you are not sure a topic fits, choose a different one.
+
+Accuracy: only state things that are true and well known. For Torah content give the source (e.g. "Rashi on Bereishis 1:16", "Midrash Rabbah"); never invent a Midrash, a quote or a source. For a nature fact, only well-established facts.
+
+Style: 2 to 4 short sentences, simple words a 7-year-old understands, cheerful and full of wonder, no emojis. Ashkenazi transliteration (Shabbos, Moshe Rabbeinu, Hashem). End with one easy question the parent can ask the children.
+
+Reply with ONLY one JSON object, no markdown:
+{"title": "a fun headline (max 7 words)", "fact": "the text", "ask": "a question to ask the children", "source": "where it's from, or 'nature'"}
+""".trimIndent()
+
+    private fun kidsUser(date: LocalDate): String {
+        val (en, he) = hebrewLabel(date)
+        val items = itemsAround(date).filter { !it.date.isBefore(date) && it.date.isBefore(date.plusDays(8)) &&
+            it.category in setOf("holiday", "roshchodesh") }.joinToString("; ") { it.title }
+        val parsha = parshaFor(date)?.first
+        val seen = recentTitles(Kind.KIDS).take(30)
+        return buildString {
+            append("Today is $en ($he), a ${date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.US)}.")
+            if (parsha != null) append(" This week's parsha: $parsha.")
+            if (items.isNotBlank()) append(" Coming up this week: $items.")
+            if (seen.isNotEmpty()) append(" Do NOT repeat any of these already shown: " + seen.joinToString(" | ") + ".")
+            append(" Write one kids' fact.")
+        }
+    }
+
     // ------------------------------------------------------------ entry points
 
     /** A new fact for [date]; counts against today's limit only when it succeeds. */
@@ -271,6 +351,20 @@ Reply with ONLY one JSON object, no markdown:
             forLabel = if (parsha != null) "Parshas ${parsha.first}" else "This week's parsha",
         )
         save(vortKey(date), bit)
+        return bit
+    }
+
+    /** A new kids' fact for [date]; counts against today's kids limit only when it succeeds. */
+    suspend fun newKids(s: AppSettings, date: LocalDate = LocalDate.now()): Bit {
+        if (!reserve(Kind.KIDS)) throw BitException("That's today's $KIDS_LIMIT kids' facts. More tomorrow!")
+        val o = try { ask(s, kidsSystem(), kidsUser(date), "kids' fact") } catch (e: Throwable) { refund(Kind.KIDS); throw e }
+        val fact = o.optString("fact").trim()
+        if (fact.isBlank()) { refund(Kind.KIDS); throw BitException("The answer was empty. Try again.") }
+        val bit = Bit(
+            Kind.KIDS, o.optString("title").trim().ifBlank { "Did you know?" }, fact,
+            takeaway = o.optString("ask").trim(), source = o.optString("source").trim(), forLabel = "For the children",
+        )
+        save(kidsKey(date), bit)
         return bit
     }
 

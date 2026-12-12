@@ -158,41 +158,56 @@ private fun TorahActionButton(size: Dp, description: String, onClick: () -> Unit
     ) { icon(size * 0.74f) }
 }
 
-/** Size of one button when the fact and vort buttons are stacked at the end of the Hebrew block, and when only the fact button is shown. */
+/** Size of one button when two are stacked at the end of the Hebrew block, when three are, and when only the fact button is shown. */
 internal val TorahPairIcon = 30.dp
+internal val TorahTrioIcon = 26.dp
 internal val TorahSingleIcon = 40.dp
 
 /**
- * The shortcuts beside the Hebrew date: the fact button, and on Fridays (or in vort test mode) the vort button too.
- * [stacked] puts them one above the other at the end of the Hebrew date block (fact on top); otherwise they sit side
- * by side. A lone fact button is drawn larger than one of a pair.
+ * The shortcuts beside the Hebrew date: the fact button, on Fridays (or in vort test mode) the vort button, and when
+ * turned on in Settings → Zmanim the kids' fact star. [stacked] puts them one above the other at the end of the Hebrew
+ * date block (fact on top); otherwise they sit side by side. A lone fact button is drawn larger; three stacked are a
+ * little smaller so they still fit beside the date.
  */
 @Composable
 internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = false) {
     var request by remember { mutableStateOf<Triple<TorahBits.Kind, LocalDate, Boolean>?>(null) }
     val showVort = isVortDay(clock.today)
+    val showKids by TorahBits.kidsButton.collectAsState()
     fun open(kind: TorahBits.Kind) {
-        val date = if (kind == TorahBits.Kind.VORT) vortDate(clock.today) else if (clock.rolled) clock.today.plusDays(1) else clock.today
+        val date = when {
+            kind == TorahBits.Kind.VORT -> vortDate(clock.today)
+            kind == TorahBits.Kind.KIDS -> clock.today
+            clock.rolled -> clock.today.plusDays(1)
+            else -> clock.today
+        }
         request = Triple(kind, date, clock.rolled)
     }
-    val factSize = if (stacked) (if (showVort) TorahPairIcon else TorahSingleIcon) else 34.dp
-    val vortSize = if (stacked) TorahPairIcon else 34.dp
+    val count = 1 + (if (showVort) 1 else 0) + (if (showKids) 1 else 0)
+    val size = if (!stacked) 34.dp else when (count) { 1 -> TorahSingleIcon; 2 -> TorahPairIcon; else -> TorahTrioIcon }
     val fact: @Composable () -> Unit = {
-        TorahActionButton(factSize, "Fact about this Hebrew date", { open(TorahBits.Kind.FACT) }) {
+        TorahActionButton(size, "Fact about this Hebrew date", { open(TorahBits.Kind.FACT) }) {
             FactIcon(it, description = "Fact about this Hebrew date")
         }
     }
     val vort: @Composable () -> Unit = {
-        TorahActionButton(vortSize, "Friday vort", { open(TorahBits.Kind.VORT) }) {
+        TorahActionButton(size, "Friday vort", { open(TorahBits.Kind.VORT) }) {
             VortIcon(it, description = "Friday vort")
         }
     }
-    if (stacked) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val kids: @Composable () -> Unit = {
+        TorahActionButton(size, "Fact for the children", { open(TorahBits.Kind.KIDS) }) {
+            KidsIcon(it, description = "Fact for the children")
+        }
+    }
+    if (stacked) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (count > 2) 3.dp else 4.dp)) {
         fact()
         if (showVort) vort()
+        if (showKids) kids()
     } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         fact()
         if (showVort) vort()
+        if (showKids) kids()
     }
     request?.let { (kind, date, rolled) -> TorahBitDialog(kind, date, rolled) { request = null } }
 }
