@@ -1,0 +1,456 @@
+package app.camdeck.protect
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import app.camdeck.util.EventLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+enum class StripSide { LEFT, RIGHT }
+
+/**
+ * Settings for UniFi Protect detections. Kept in their own preferences file, so the API key is never part of a
+ * settings export and nothing here can disturb the main settings.
+ */
+data class ProtectConfig(
+    val enabled: Boolean = false,
+    val host: String = "",
+    val apiKey: String = "",
+    val peopleOnly: Boolean = true,
+    val side: StripSide = StripSide.LEFT,
+    val keepMinutes: Int = 60,
+    val maxShown: Int = 5,
+    val trustSelfSigned: Boolean = true,
+    /** CamDeck camera id -> Protect camera id. "*" = all Protect cameras, "" = none. Missing = all. */
+    val links: Map<String, String> = emptyMap(),
+) {
+    val ready: Boolean get() = enabled && host.isNotBlank() && apiKey.isNotBlank()
+
+    /** Only what the connection itself depends on: changing the strip side or filters doesn't reconnect. */
+    val connectionKey: String get() = listOf(ready, host.trim(), apiKey.trim(), trustSelfSigned).joinToString("|")
+
+    fun linkFor(cameraId: String): String = links[cameraId] ?: "*"
+}
+
+object ProtectPrefs {
+    private const val FILE = "protect_events"
+    private val _config = MutableStateFlow(ProtectConfig())
+    val config: StateFlow<ProtectConfig> = _config
+    @Volatile private var loaded = false
+    @Volatile private var appContext: Context? = null
+
+    /** Reads the saved settings once. Safe to call from every screen that needs them. */
+    fun init(context: Context) {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            val app = context.applicationContext
+            appContext = app
+            _config.value = try {
+                read(app)
+            } catch (e: Exception) {
+                EventLog.log("UniFi", "Couldn't read the detection settings (${e.javaClass.simpleName}); using defaults")
+                ProtectConfig()
+            }
+            loaded = true
+        }
+    }
+
+    fun update(change: (ProtectConfig) -> ProtectConfig) {
+        val next = change(_config.value)
+        _config.value = next
+        val app = appContext ?: return
+        try {
+            write(app, next)
+        } catch (e: Exception) {
+            EventLog.log("UniFi", "Couldn't save the detection settings (${e.javaClass.simpleName})")
+        }
+    }
+
+    private fun read(context: Context): ProtectConfig {
+        val sp = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val links = mutableMapOf<String, String>()
+        val raw = sp.getString("links", null)
+        if (!raw.isNullOrBlank()) {
+            val o = JSONObject(raw)
+            o.keys().forEach { k -> links[k] = o.optString(k, "*") }
+        }
+        return ProtectConfig(
+            enabled = sp.getBoolean("enabled", false),
+            host = sp.getString("host", "").orEmpty(),
+            apiKey = sp.getString("apiKey", "").orEmpty(),
+            peopleOnly = sp.getBoolean("peopleOnly", true),
+            side = if (sp.getString("side", "LEFT") == "RIGHT") StripSide.RIGHT else StripSide.LEFT,
+            keepMinutes = sp.getInt("keepMinutes", 60).coerceIn(10, 240),
+            maxShown = sp.getInt("maxShown", 5).coerceIn(2, 8),
+            trustSelfSigned = sp.getBoolean("trustSelfSigned", true),
+            links = links,
+        )
+    }
+
+    private fun write(context: Context, c: ProtectConfig) {
+        val links = JSONObject()
+        c.links.forEach { (k, v) -> links.put(k, v) }
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", c.enabled)
+            .putString("host", c.host.trim())
+            .putString("apiKey", c.apiKey.trim())
+            .putBoolean("peopleOnly", c.peopleOnly)
+            .putString("side", c.side.name)
+            .putInt("keepMinutes", c.keepMinutes)
+            .putInt("maxShown", c.maxShown)
+            .putBoolean("trustSelfSigned", c.trustSelfSigned)
+            .putString("links", links.toString())
+            .apply()
+    }
+}
+
+/** One detection shown in the strip. [image] stays null until the snapshot arrives (or for good, if it fails). */
+data class Detection(
+    val id: String,
+    val cameraId: String,
+    val cameraName: String,
+    val label: String,
+    val person: Boolean,
+    val at: Long,
+    val image: ImageBitmap? = null,
+    val imageFailed: Boolean = false,
+)
+
+/** One event message from Protect, reduced to what CamDeck needs. Pure: no Android, so it is unit tested. */
+data class ParsedEvent(
+    val id: String,
+    val cameraId: String,
+    val type: String,
+    val kinds: List<String>,
+    val start: Long,
+)
+
+object ProtectParse {
+    /** The console's integration API base address, from what the user typed ("192.168.1.1", "https://<scrubbed-url-domain>" ...). */
+    fun base(host: String): String {
+        val h = host.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
+        return "<scrubbed-url-domain>"
+    }
+
+    /** Null for anything that isn't a readable event (bad JSON, device updates, missing id). Never throws. */
+    fun parse(text: String): ParsedEvent? {
+        val o = try { JSONObject(text) } catch (_: Exception) { return null }
+        val item = o.optJSONObject("item") ?: return null
+        val model = item.optString("modelKey", "event")
+        if (model.isNotEmpty() && model != "event") return null
+        val id = item.optString("id")
+        if (id.isBlank()) return null
+        val kinds = mutableListOf<String>()
+        item.optJSONArray("smartDetectTypes")?.let { a ->
+            for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotBlank() }?.let { kinds += it }
+        }
+        val camera = item.optString("device").ifBlank { item.optString("camera").ifBlank { item.optString("cameraId") } }
+        return ParsedEvent(id, camera, item.optString("type"), kinds, item.optLong("start", 0L))
+    }
+
+    fun isPerson(e: ParsedEvent): Boolean = e.kinds.any { it.equals("person", ignoreCase = true) }
+
+    fun wanted(e: ParsedEvent, peopleOnly: Boolean): Boolean =
+        if (peopleOnly) isPerson(e)
+        else e.type == "motion" || e.type == "ring" || e.type.startsWith("smartDetect") || e.kinds.isNotEmpty()
+
+    fun label(e: ParsedEvent): String = when {
+        isPerson(e) -> "Person"
+        e.kinds.isNotEmpty() -> e.kinds.first().replaceFirstChar { it.uppercase() }
+        e.type == "ring" -> "Doorbell"
+        else -> "Motion"
+    }
+}
+
+/**
+ * Live detections from UniFi Protect's local integration API: a WebSocket of events, plus one camera snapshot per
+ * detection for the thumbnail.
+ *
+ * Failure handling: nothing here can take the display down. Every network step has its own timeout, every error is
+ * caught, logged once per kind and shown as a status line in Settings, and the connection is retried after 5 s,
+ * 10 s ... at most every 2 minutes (every 10 minutes when the console refuses the API key). A snapshot that fails
+ * leaves a placeholder thumbnail. The camera video never waits on any of this, and with the feature off CamDeck
+ * doesn't connect to Protect at all.
+ */
+object ProtectEvents {
+    private const val TAG = "UniFi"
+    private const val OPEN = "\u0000open"
+    private const val MAX_KEPT = 12
+
+    private val _detections = MutableStateFlow<List<Detection>>(emptyList())
+    val detections: StateFlow<List<Detection>> = _detections
+
+    private val _status = MutableStateFlow("Off")
+    val status: StateFlow<String> = _status
+
+    /** Protect camera id -> name, from the last successful look-up. */
+    private val _cameras = MutableStateFlow<Map<String, String>>(emptyMap())
+    val cameras: StateFlow<Map<String, String>> = _cameras
+
+    /** At most two snapshot downloads at a time, so a burst of detections can't flood the network. */
+    private val snapshotGate = Semaphore(2)
+    @Volatile private var lastLogged = ""
+
+    private class HttpError(val code: Int) : Exception("HTTP $code")
+
+    fun clear() {
+        _detections.value = emptyList()
+        _status.value = "Off"
+    }
+
+    /** Drops detections older than the "keep for" setting. */
+    fun prune() {
+        val keep = ProtectPrefs.config.value.keepMinutes.coerceIn(10, 240) * 60_000L
+        val cutoff = System.currentTimeMillis() - keep
+        _detections.update { list -> list.filter { it.at >= cutoff } }
+    }
+
+    private fun log(msg: String) {
+        if (msg == lastLogged) return
+        lastLogged = msg
+        EventLog.log(TAG, msg)
+    }
+
+    private fun client(cfg: ProtectConfig): OkHttpClient {
+        val b = OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .pingInterval(30, TimeUnit.SECONDS)
+        if (cfg.trustSelfSigned) {
+            // UniFi consoles ship a self-signed certificate. Only this client (used only for the console address the
+            // user entered) accepts it; the rest of the app keeps normal certificate checks.
+            val tm = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+            }
+            val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(tm), SecureRandom()) }
+            b.sslSocketFactory(ssl.socketFactory, tm).hostnameVerifier { _, _ -> true }
+        }
+        return b.build()
+    }
+
+    private fun request(cfg: ProtectConfig, url: String, accept: String = "application/json"): Request =
+        Request.Builder().url(url).header("X-API-Key", cfg.apiKey.trim()).header("Accept", accept).build()
+
+    private suspend fun fetchCameras(client: OkHttpClient, cfg: ProtectConfig): Map<String, String> = withContext(Dispatchers.IO) {
+        client.newCall(request(cfg, ProtectParse.base(cfg.host) + "/cameras")).execute().use { r ->
+            if (!r.isSuccessful) throw HttpError(r.code)
+            val arr = JSONArray(r.body?.string().orEmpty())
+            val out = LinkedHashMap<String, String>()
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                val id = c.optString("id")
+                if (id.isNotBlank()) out[id] = c.optString("name").ifBlank { "Camera" }
+            }
+            out
+        }
+    }
+
+    private fun describe(e: Throwable): String = when {
+        e is HttpError && (e.code == 401 || e.code == 403) -> "The console refused the API key."
+        e is HttpError && e.code == 404 -> "The console answered, but its Protect API wasn't found. Protect may need an update."
+        e is HttpError -> "The console answered with an error (${e.code})."
+        e is java.net.UnknownHostException -> "Can't find that console address."
+        e is java.net.SocketTimeoutException || e is java.net.ConnectException -> "Can't reach the console."
+        e is SSLException -> "Secure connection failed. Try turning on \"Accept the console's own certificate\"."
+        e is IllegalArgumentException -> "That console address isn't valid."
+        e is org.json.JSONException -> "The console's answer couldn't be read."
+        else -> "Couldn't connect (${e.javaClass.simpleName})."
+    }
+
+    /** Settings \u2192 Test connection. Also loads the Protect camera names. Never throws. */
+    suspend fun test(cfg: ProtectConfig): String = try {
+        if (cfg.host.isBlank() || cfg.apiKey.isBlank()) "Enter the console address and API key first."
+        else {
+            val cams = fetchCameras(client(cfg), cfg)
+            _cameras.value = cams
+            "Connected. Protect has ${cams.size} camera${if (cams.size == 1) "" else "s"}."
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        describe(e)
+    }
+
+    private fun socket(client: OkHttpClient, req: Request): Flow<String> = callbackFlow {
+        val ws = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                trySend(OPEN)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                trySend(text)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                close()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                close()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val code = response?.code
+                close(if (code != null && code >= 400) HttpError(code) else t)
+            }
+        })
+        awaitClose { ws.cancel() }
+    }.buffer(64, BufferOverflow.DROP_OLDEST)
+
+    /**
+     * Stays connected until cancelled (the feature switched off, the settings changed or the app left the screen).
+     * Returns normally only when cancelled; never throws anything else.
+     */
+    suspend fun run(context: Context, cfg: ProtectConfig) {
+        if (!cfg.ready) {
+            clear()
+            return
+        }
+        context.applicationContext
+        val client = try {
+            client(cfg)
+        } catch (e: Exception) {
+            _status.value = describe(e)
+            return
+        }
+        var wait = 5_000L
+        try {
+            while (currentCoroutineContext().isActive) {
+                try {
+                    _status.value = "Connecting\u2026"
+                    try {
+                        _cameras.value = fetchCameras(client, cfg)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: HttpError) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Camera names are a nicety; the events still work without them.
+                    }
+                    val url = ProtectParse.base(cfg.host).replaceFirst("https://", "wss://") + "/subscribe/events"
+                    coroutineScope {
+                        val scope = this
+                        socket(client, request(cfg, url)).collect { msg ->
+                            if (msg == OPEN) {
+                                _status.value = "Connected"
+                                wait = 5_000L
+                                log("Connected to UniFi Protect detections")
+                            } else {
+                                handle(scope, client, cfg, msg)
+                            }
+                        }
+                    }
+                    _status.value = "Connection closed; reconnecting"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    val why = describe(e)
+                    _status.value = why
+                    log("Detections: $why")
+                    if (e is HttpError && (e.code == 401 || e.code == 403)) wait = 10 * 60_000L
+                }
+                prune()
+                delay(wait)
+                wait = (wait * 2).coerceAtMost(120_000L)
+            }
+        } finally {
+            try {
+                client.dispatcher.executorService.shutdown()
+                client.connectionPool.evictAll()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun handle(scope: CoroutineScope, client: OkHttpClient, cfg: ProtectConfig, text: String) {
+        val e = ProtectParse.parse(text) ?: return
+        // Read the filter live, so switching "People only" applies without reconnecting.
+        if (!ProtectParse.wanted(e, ProtectPrefs.config.value.peopleOnly)) return
+        val label = ProtectParse.label(e)
+        val person = ProtectParse.isPerson(e)
+        val existing = _detections.value.firstOrNull { it.id == e.id }
+        if (existing != null) {
+            // The same event again (Protect sends updates while it lasts): keep one thumbnail, refresh its label.
+            if (existing.label != label || existing.person != person) {
+                _detections.update { list -> list.map { if (it.id == e.id) it.copy(label = label, person = person) else it } }
+            }
+            return
+        }
+        val at = if (e.start > 0) e.start else System.currentTimeMillis()
+        val d = Detection(e.id, e.cameraId, _cameras.value[e.cameraId] ?: "Camera", label, person, at)
+        _detections.update { list -> (listOf(d) + list).sortedByDescending { it.at }.take(MAX_KEPT) }
+        prune()
+        if (e.cameraId.isBlank()) {
+            setImage(e.id, null)
+            return
+        }
+        scope.launch {
+            val img = try {
+                snapshotGate.withPermit { snapshot(client, cfg, e.cameraId) }
+            } catch (x: CancellationException) {
+                throw x
+            } catch (x: Throwable) {
+                log("Detection picture failed: ${describe(x)}")
+                null
+            }
+            setImage(e.id, img)
+        }
+    }
+
+    private fun setImage(id: String, img: ImageBitmap?) {
+        _detections.update { list -> list.map { if (it.id == id) it.copy(image = img, imageFailed = img == null) else it } }
+    }
+
+    /** The camera's current picture, scaled down to thumbnail size so a burst of detections stays light on memory. */
+    private suspend fun snapshot(client: OkHttpClient, cfg: ProtectConfig, cameraId: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        client.newCall(request(cfg, ProtectParse.base(cfg.host) + "/cameras/$cameraId/snapshot", "image/jpeg, */*")).execute().use { r ->
+            if (!r.isSuccessful) throw HttpError(r.code)
+            val bytes = r.body?.bytes() ?: return@withContext null
+            if (bytes.isEmpty() || bytes.size > 10_000_000) return@withContext null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0) return@withContext null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 480) sample *= 2
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+        }
+    }
+}
