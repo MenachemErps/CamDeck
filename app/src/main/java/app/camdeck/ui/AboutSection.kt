@@ -81,11 +81,13 @@ fun AboutContent(activity: MainActivity) {
 
     SettingsCard {
         Text("Built with", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Hint("Video and music: libVLC (VideoLAN, LGPL-2.1) and Media3 ExoPlayer (Google, Apache-2.0), used as published libraries.")
-        Hint("Weather: US National Weather Service, Google Weather API, or Open-Meteo (CC BY 4.0).")
-        Hint("Jewish calendar and zmanim: Hebcal (CC BY 4.0), Chabad zmanim, and Android ICU for Hebrew dates.")
+        Hint("Video: libVLC (VideoLAN, LGPL-2.1-or-later) and Media3 ExoPlayer (Apache-2.0), used as published libraries.")
+        Hint("Network: OkHttp for UniFi Protect and smbj for music shares, both Apache-2.0.")
+        Hint("Weather: US National Weather Service, Google Weather API or Open-Meteo (CC BY 4.0).")
+        Hint("Jewish calendar and zmanim: Hebcal (CC BY 4.0) and Chabad.org, with an offline sunrise and sunset calculation (US Naval Observatory algorithm) as the fallback.")
         Hint("Photos: your own Immich server. Optional on-device picture and text checks use Google ML Kit.")
         Hint("Detections and cameras: the local UniFi Protect integration API on your own console.")
+        Hint("The full list, with licenses, is in NOTICE.md in the project's repository.")
     }
 
     SettingsCard {
@@ -94,7 +96,9 @@ fun AboutContent(activity: MainActivity) {
             "No ads or analytics. CamDeck contacts your camera streams, chosen weather source, Hebcal, Chabad, GitHub for updates, " +
                 "and your AI provider when you scan an invitation or ask for a fact or vort. Music comes from your tablet or network shares. " +
                 "Photos come from your Immich server. If you turn on UniFi detections or add cameras from Protect, it also contacts your UniFi console. " +
-                "API keys stay on this tablet and are left out of settings exports."
+                "Movement detection on this tablet looks at the picture on the tablet and sends nothing anywhere. " +
+                "API keys and camera passwords are saved locked with the tablet's key store and are left out of settings exports; " +
+                "Settings \u2192 Backup \u2192 API key backup keeps a passphrase-locked copy."
         )
     }
 

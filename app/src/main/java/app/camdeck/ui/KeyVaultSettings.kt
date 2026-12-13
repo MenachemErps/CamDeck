@@ -12,6 +12,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -94,9 +95,14 @@ fun KeyVaultSettings() {
     SettingsCard {
         if (locked > 0) {
             Text(
-                "$locked saved key(s) couldn't be unlocked on this tablet. This usually happens after a reinstall or on a new tablet. Restore your key backup below, or enter them again.",
-                color = Palette.Warn, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp)
+                "$locked saved key(s) couldn't be unlocked on this tablet. They are kept as they are, in case this was only a hiccup: a restart tries again. " +
+                    "After a reinstall or on a new tablet, restore your key backup below, or enter the keys again.",
+                color = Palette.Warn, fontSize = 14.sp, modifier = Modifier.padding(bottom = 4.dp)
             )
+            TextButton(onClick = {
+                KeyVault.discardUnreadable()
+                message = "Forgot the keys that couldn't be unlocked."
+            }) { Text("Forget them") }
         }
         Text(
             if (count == 0) "No keys saved yet." else "$count key(s) would be saved: the AI keys, the Google weather key, the update token and the UniFi Protect key.",
@@ -187,10 +193,7 @@ private suspend fun restoreFrom(context: Context, uri: Uri, pass: String): Strin
                 when {
                     n < 0 -> "That file opened, but it isn't a CamDeck key backup."
                     n == 0 -> "The file opened, but it had no keys to restore."
-                    else -> {
-                        SecretStatus.clear()
-                        "Restored $n key(s)."
-                    }
+                    else -> "Restored $n key(s)."
                 }
             }
         }

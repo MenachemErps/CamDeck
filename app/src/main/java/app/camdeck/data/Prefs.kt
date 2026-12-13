@@ -23,8 +23,9 @@ import org.json.JSONObject
  * The keys and camera passwords in the settings document are saved locked with the Android Keystore (see [Secrets] and
  * docs/secrets.md): locked on the way out ([encode]), unlocked on the way in ([load]). In memory they are plain, as before,
  * so nothing else in the app changed. A plain key saved by an older version is locked the first time this version starts.
- * Keys that can't be unlocked (the Keystore's key is gone after a reinstall or on another tablet) come back blank; the
- * original text is kept as "settings_locked" and Settings says so.
+ * A key that can't be unlocked (the key store isn't ready yet right after a boot, or its key is gone after a reinstall) comes
+ * back blank in memory, but its locked text is held and written back unchanged on every save, so a start-up hiccup never
+ * destroys a key and the next start opens it; the original text is also kept once as "settings_locked" and Settings says so.
  *
  * If the saved settings can't be read, they are never overwritten with the defaults on start:
  * the unreadable text is kept as "settings_corrupt", the event log says so, and [loadFailed] is
@@ -76,6 +77,7 @@ object Prefs {
         } else {
             _settings.value = loaded
             // Save straight away when something was migrated or a plain key needs locking, so the old text is gone for good.
+            // Keys that couldn't be unlocked are written back as they were, so this never changes them.
             if (raw != null) {
                 val json = encode(loaded)
                 if (json != raw) main.edit().putString("settings", json).apply()
@@ -84,14 +86,13 @@ object Prefs {
         sp = main   // last: [ready] only turns true once every store is set up
     }
 
-    /** Keys that couldn't be unlocked: keep the original text once (before it is saved over) and say so. */
+    /** Keys that couldn't be unlocked: keep the original text once as a last-resort copy and say so. */
     private fun keepLocked(main: SharedPreferences, raw: String?) {
-        SecretStatus.add(lockedOnLoad)
         try {
             if (raw != null && !main.contains("settings_locked")) main.edit().putString("settings_locked", raw).apply()
         } catch (_: Exception) {
         }
-        log("$lockedOnLoad saved key(s) couldn't be unlocked on this tablet (usually after a reinstall). Enter them again or restore a key backup in Settings \u2192 Backup.")
+        log("$lockedOnLoad saved key(s) couldn't be unlocked right now. They are kept as they are; a restart tries again. After a reinstall, restore your key backup in Settings \u2192 Backup.")
     }
 
     /** A backup was restored: the settings in use are the user's again, not the defaults. */
@@ -159,7 +160,7 @@ object Prefs {
         }
     }
 
-    /** The text to save: the settings document with its keys locked. */
+    /** The text to save: the settings document with its keys locked. Held keys that couldn't be unlocked are put back as they were. */
     private fun encode(s: AppSettings): String {
         val o = s.toJson()
         val f = Secrets.fields
@@ -182,6 +183,13 @@ object Prefs {
         _settings.value = next
         AppState.touch()
         sp.edit().putString("settings", encode(next)).apply()
+    }
+
+    /** Saves the settings again as they are (used after the held keys were forgotten, so their locked text leaves the file). */
+    @Synchronized
+    fun resave() {
+        if (!ready) return
+        sp.edit().putString("settings", encode(_settings.value)).apply()
     }
 
     /**

@@ -4,6 +4,8 @@ import android.os.SystemClock
 import app.camdeck.AppState
 import app.camdeck.util.EventLog
 import app.camdeck.util.HttpException
+import app.camdeck.util.Opened
+import app.camdeck.util.SecretCodec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -67,8 +69,9 @@ data class AiRoute(val name: String, val provider: VisionProvider, val model: St
  * Kept in the app's private storage next to the main settings, but never in the settings JSON, so
  * they can't end up in an automatic backup file, a copy-and-paste export or the log. Each key is saved locked with the
  * Android Keystore (see [Secrets] and docs/secrets.md) and plain in memory; a plain key saved by an older version is locked the
- * first time this version starts. A key that can't be unlocked (a reinstall, another tablet) is left out of the list, the
- * original text is kept as "ai_backups_locked", and Settings says so.
+ * first time this version starts. A key that can't be unlocked (the key store isn't ready yet, a reinstall, another tablet) is
+ * left out of the list, but its whole entry is held ("ai:<id>") and written back unchanged on every save, so it isn't lost;
+ * the original text is also kept once as "ai_backups_locked", and Settings says so.
  *
  * When a key fails in a way that won't fix itself in seconds (out of credits, quota used up, key
  * refused), it "rests" for a while: later requests go straight to the next key instead of waiting
@@ -96,20 +99,31 @@ object AiKeys {
                 val a = JSONArray(raw)
                 var locked = 0
                 var plain = false
-                val list = (0 until a.length()).mapNotNull { i ->
-                    a.optJSONObject(i)?.let { o ->
-                        if (Secrets.fields.isPlainIn(o, "key")) plain = true
-                        if (!Secrets.fields.openIn(o, "key")) locked++
-                        AiBackup.fromJson(o)
+                val list = ArrayList<AiBackup>()
+                for (i in 0 until a.length()) {
+                    val o = a.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").ifBlank { "#$i" }
+                    val k = o.optString("key", "")
+                    if (k.isNotEmpty() && !SecretCodec.isSealed(k)) plain = true
+                    when (val r = Secrets.fields.openValue(k)) {
+                        is Opened.Value -> {
+                            o.put("key", r.text)
+                            Secrets.fields.release("ai:$id")
+                            AiBackup.fromJson(o)?.let { list += it }
+                        }
+                        Opened.Unreadable -> {
+                            // Kept as it was: written back with the others, never dropped.
+                            Secrets.fields.hold("ai:$id", o.toString())
+                            locked++
+                        }
                     }
                 }
                 if (locked > 0) {
                     Prefs.putCache(CACHE + "_locked", raw)
-                    SecretStatus.add(locked)
-                    EventLog.log("AI", "$locked backup key(s) couldn't be unlocked on this tablet (usually after a reinstall). Enter them again or restore a key backup in Settings \u2192 Backup.")
+                    EventLog.log("AI", "$locked backup key(s) couldn't be unlocked right now. They are kept as they are; a restart tries again. After a reinstall, restore your key backup in Settings \u2192 Backup.")
                 }
                 // An older version saved them as plain text: save them again, locked.
-                if (plain || locked > 0) persist(list)
+                if (plain) persist(list)
                 list
             } catch (_: Exception) {
                 emptyList()
@@ -118,10 +132,17 @@ object AiKeys {
         }
     }
 
-    /** Saves [list] with every key locked. */
+    /** Saves [list] with every key locked, plus the entries that couldn't be unlocked, exactly as they were. */
     private fun persist(list: List<AiBackup>) {
         val a = JSONArray()
         list.forEach { a.put(Secrets.fields.sealIn(it.toJson(), "key")) }
+        for (p in Secrets.fields.heldPaths("ai:")) {
+            val t = Secrets.fields.heldText(p) ?: continue
+            try {
+                a.put(JSONObject(t))
+            } catch (_: Exception) {
+            }
+        }
         Prefs.putCache(CACHE, a.toString())
     }
 
