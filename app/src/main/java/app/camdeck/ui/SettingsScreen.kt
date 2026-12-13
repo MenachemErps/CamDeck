@@ -665,6 +665,13 @@ private fun UpdatesSection(activity: MainActivity, s: AppSettings) {
         }
         Text(statusText, color = if (st is UpdateManager.State.Error) Palette.Bad else Palette.TextDim, fontSize = 14.sp, modifier = Modifier.padding(vertical = 6.dp))
         if (st is UpdateManager.State.Downloading) LinearProgressIndicator(progress = { st.progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+        // What the update brings, from the release's list of changes (nothing for older releases without one).
+        val notes = when (st) {
+            is UpdateManager.State.Available -> st.release.notes
+            is UpdateManager.State.Downloading -> st.release.notes
+            else -> ""
+        }
+        if (notes.isNotBlank()) ReleaseNotes(notes)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = { UpdateManager.startCheck(Prefs.current) }) { Text("Check now") }
             if (st is UpdateManager.State.Available) Button(onClick = {
