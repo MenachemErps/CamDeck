@@ -3,7 +3,6 @@
 package app.camdeck.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalContext
@@ -266,22 +266,25 @@ private fun <T> balanced(items: List<T>, rowCount: Int): List<List<T>> {
  * One zman. [chipTint] and [nextTint] are the colors chosen in Settings \u2192 Colors for the Zmanim card's time boxes and
  * next-time box; null means the theme colors, as before.
  *
- * Candle lighting and Shabbos ends used to be filled with the secondary container, which is also the Zmanim card's own
- * default color, so on the card they looked like loose text with no box. They now use the same box as the other zmanim,
- * with a thin accent edge to set them apart.
+ * Candle lighting and Shabbos ends have their own color (the theme's secondary container), as they always had; the
+ * owner preferred it to the plain box with a white outline tried on Dec 12. On the Zmanim card with its default color
+ * ([onDefaultCard]) the card itself is that same color, so there they get a deeper shade of it: still colored, still a
+ * box, no outline.
  */
 @Composable
 private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now: LocalDateTime, twoLine: Boolean, size: Int, onVideo: Boolean,
     modifier: Modifier = Modifier, fill: Boolean = false, showCountdown: Boolean = true,
-    chipTint: BlockColors? = null, nextTint: BlockColors? = null) {
+    chipTint: BlockColors? = null, nextTint: BlockColors? = null, onDefaultCard: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val weekly = r.key in DailyZmanim.WEEKLY_KEYS
+    val weeklyFill = if (onDefaultCard) colors.secondary.copy(alpha = 0.22f).compositeOver(colors.secondaryContainer) else colors.secondaryContainer
     val bg = when {
         onVideo && isNext -> Color(0xFF23456A)
         onVideo -> Color.Transparent
         isNext && nextTint != null -> nextTint.fill
         isNext -> colors.tertiaryContainer
         chipTint != null -> if (past) chipTint.fill.let { it.copy(alpha = it.alpha * 0.55f) } else chipTint.fill
+        weekly && !past -> weeklyFill
         past -> colors.surfaceContainerLow
         else -> colors.surfaceContainerHigh
     }
@@ -290,17 +293,17 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
         isNext && nextTint != null -> nextTint.ink
         isNext -> colors.onTertiaryContainer
         chipTint != null -> if (past) chipTint.ink.copy(alpha = 0.65f) else chipTint.ink
+        weekly && !past -> colors.onSecondaryContainer
         past -> colors.onSurfaceVariant
         else -> colors.onSurface
     }
     val cd = if (isNext && showCountdown) countdown(now, r.time) else ""
     val time = full(r.time, use24h)
     val shape = RoundedCornerShape(14.dp)
-    val edge = if (weekly && !onVideo && !isNext && !past) Modifier.border(1.dp, colors.secondary.copy(alpha = 0.7f), shape) else Modifier
     if (twoLine) {
         val box = if (fill) modifier else Modifier.widthIn(min = 70.dp, max = 180.dp)
         val pad = if (fill) Modifier.padding(horizontal = 4.dp, vertical = 3.dp) else Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        Column(box.clip(shape).background(bg).then(edge).then(pad),
+        Column(box.clip(shape).background(bg).then(pad),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text(r.label, fontSize = (size - 1).sp, lineHeight = ((size - 1) * 1.2f).sp, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -312,7 +315,7 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
     } else {
         Text(Bidi.ltrLine("${r.label}  $time" + if (cd.isBlank()) "" else " ($cd)"), color = ink,
             fontSize = size.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.clip(shape).background(bg).then(edge).padding(horizontal = 7.dp, vertical = 3.dp))
+            modifier = Modifier.clip(shape).background(bg).padding(horizontal = 7.dp, vertical = 3.dp))
     }
 }
 
@@ -340,6 +343,8 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
     val onCard = spot == ZSpot.CARD && !onVideo
     val chipTint = if (onCard && tintCustom(TintSlot.ZMAN_CHIPS)) blockColors(TintSlot.ZMAN_CHIPS) else null
     val nextTint = if (onCard && tintCustom(TintSlot.ZMAN_NEXT)) blockColors(TintSlot.ZMAN_NEXT) else null
+    // The card's default color is the same as the candle lighting / Shabbos ends color, so those boxes go a shade deeper there.
+    val onDefaultCard = onCard && !tintCustom(TintSlot.ZMAN_TILE)
     // The card passes its real size, so the chips are laid out in a balanced grid sized to it.
     val plan = if (twoLine && fitWidthDp > 0f && rows.isNotEmpty()) {
         val countdownShown = rows.any { highlighted(it) && countdown(now, it.time).isNotBlank() }
@@ -365,7 +370,7 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
                         line.forEach { r ->
                             val past = s.zDimPast && !r.time.isAfter(now) && r.time.toLocalDate() == today
                             ZChip(r, highlighted(r), past, s.use24h, now, true, plan.size, onVideo, Modifier.weight(1f).fillMaxHeight(), fill = true,
-                                showCountdown = plan.countdown, chipTint = chipTint, nextTint = nextTint)
+                                showCountdown = plan.countdown, chipTint = chipTint, nextTint = nextTint, onDefaultCard = onDefaultCard)
                         }
                     }
                 }
@@ -375,7 +380,7 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
                 if (note.isNotBlank()) Text(note, color = warning, fontSize = (size - 1).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 rows.forEach { r ->
                     val past = s.zDimPast && !r.time.isAfter(now) && r.time.toLocalDate() == today
-                    ZChip(r, highlighted(r), past, s.use24h, now, twoLine, size, onVideo)
+                    ZChip(r, highlighted(r), past, s.use24h, now, twoLine, size, onVideo, onDefaultCard = onDefaultCard)
                 }
             }
         }
