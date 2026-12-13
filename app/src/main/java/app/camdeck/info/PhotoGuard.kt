@@ -1,0 +1,74 @@
+package app.camdeck.info
+
+import android.content.Context
+import android.graphics.Bitmap
+import com.google.android.gms.tasks.Task
+import com.google.mlkit.common.MlKit
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.label.ImageLabeler
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * The optional photo check (Settings \u2192 Photos \u2192 Photo check): Google ML Kit's image labeling, with the model bundled in
+ * the app, looks at each small thumbnail on the tablet and says whether it shows swimming, bathing and the like. Pictures
+ * never leave the tablet for this (ML Kit only sends Google usage statistics about the feature itself).
+ *
+ * Off means off: ML Kit's automatic start-up is removed from the manifest, so nothing of it is set up, loaded or run until
+ * the check is switched on and a photo list is actually being checked. The labeler (and its model) is created for one
+ * batch of pictures and closed again right after ([release]), so it doesn't sit in the tablet's memory.
+ */
+object PhotoGuard {
+    /**
+     * Labels that keep a picture off the dashboard (lower case). The first five are on Google's published list for the
+     * bundled model; the rest are matched too in case a model version has them.
+     */
+    private val PRIVATE_LABELS = setOf(
+        "swimwear", "bathing", "bathroom", "wetsuit", "underwater",
+        "swimming", "swimming pool", "pool", "bathtub", "shower",
+    )
+
+    /** Labels at or above this are returned by ML Kit; the user's own level (higher) is applied on top. */
+    private const val FLOOR = 0.3f
+
+    private val lock = Mutex()
+    private var labeler: ImageLabeler? = null
+    @Volatile private var started = false
+
+    private fun start(context: Context) {
+        if (started) return
+        try {
+            MlKit.initialize(context.applicationContext)
+        } catch (_: IllegalStateException) {
+            // Already set up (for example if the start-up provider is present after all).
+        }
+        started = true
+    }
+
+    /** The private labels found in [bmp] at or above [minConfidence] (0..1). Empty = fine to show. Throws if it couldn't check. */
+    suspend fun matches(context: Context, bmp: Bitmap, minConfidence: Float): List<String> = lock.withLock {
+        start(context)
+        val l = labeler ?: ImageLabeling.getClient(
+            ImageLabelerOptions.Builder().setConfidenceThreshold(FLOOR).build()
+        ).also { labeler = it }
+        val labels = l.process(InputImage.fromBitmap(bmp, 0)).awaitTask()
+        labels.filter { it.confidence >= minConfidence && it.text.lowercase() in PRIVATE_LABELS }.map { it.text }
+    }
+
+    /** Closes the labeler so the model is unloaded until the next check. */
+    suspend fun release() = lock.withLock {
+        try { labeler?.close() } catch (_: Exception) {}
+        labeler = null
+    }
+
+    private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { c ->
+        addOnSuccessListener { if (c.isActive) c.resume(it) }
+        addOnFailureListener { if (c.isActive) c.resumeWithException(it) }
+        addOnCanceledListener { c.cancel() }
+    }
+}

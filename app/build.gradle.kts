@@ -112,6 +112,10 @@ dependencies {
     // Music from network shares: SMB2/SMB3 client (github.com/hierynomus/smbj)
     implementation("com.hierynomus:smbj:0.15.0")                     // Apache-2.0
 
+    // Photos: optional on-tablet photo check. Bundled model (works offline, no Google Play services download).
+    // Its automatic start-up is removed in the manifest, so it only runs when the check is switched on.
+    implementation("com.google.mlkit:image-labeling:17.0.9")
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

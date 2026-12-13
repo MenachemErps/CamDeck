@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://<scrubbed-url-domain>/apk/res/android"
+    xmlns:tools="http://<scrubbed-url-domain>/tools">
 
     <!-- Streaming -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -125,6 +125,13 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/invite_paths" />
         </provider>
+
+        <!-- ML Kit (optional photo check) would otherwise start itself with the app. Removed: it is started only when the
+             photo check is switched on and pictures are being checked (PhotoGuard). -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
 
         <service
             android:name=".kiosk.KeepAliveService"
