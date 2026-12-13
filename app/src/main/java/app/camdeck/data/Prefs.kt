@@ -20,6 +20,12 @@ import org.json.JSONObject
  *  - "camdeck_music": the music queue and position, saved while music plays.
  * Old cache entries are moved out of the settings file once, the first time this version runs (see [moveOldCache]).
  *
+ * The keys and camera passwords in the settings document are saved locked with the Android Keystore (see [Secrets] and
+ * docs/secrets.md): locked on the way out ([encode]), unlocked on the way in ([load]). In memory they are plain, as before,
+ * so nothing else in the app changed. A plain key saved by an older version is locked the first time this version starts.
+ * Keys that can't be unlocked (the Keystore's key is gone after a reinstall or on another tablet) come back blank; the
+ * original text is kept as "settings_locked" and Settings says so.
+ *
  * If the saved settings can't be read, they are never overwritten with the defaults on start:
  * the unreadable text is kept as "settings_corrupt", the event log says so, and [loadFailed] is
  * set so the screen can show it. The stored settings are only replaced once a setting is changed.
@@ -48,6 +54,11 @@ object Prefs {
     /** Cache keys written often enough to get a file of their own. */
     private val OWN_FILE = setOf("music_resume", "music_pos")
 
+    /** How many saved keys couldn't be unlocked while the settings were read at start. */
+    private var lockedOnLoad = 0
+
+    @Volatile private var warnedPlain = false
+
     fun init(context: Context) {
         val main = context.getSharedPreferences("camdeck", Context.MODE_PRIVATE)
         cache = context.getSharedPreferences("camdeck_cache", Context.MODE_PRIVATE)
@@ -55,6 +66,7 @@ object Prefs {
         moveOldCache(main)
         val raw = main.getString("settings", null)
         val loaded = load(raw)
+        if (lockedOnLoad > 0) keepLocked(main, raw)
         if (loaded == null) {
             // Unreadable: keep the original text, use defaults for now, and don't overwrite it.
             loadFailed = true
@@ -63,13 +75,23 @@ object Prefs {
             _settings.value = migrate(AppSettings())
         } else {
             _settings.value = loaded
-            // Save straight away when something was migrated, so the old values are gone for good.
+            // Save straight away when something was migrated or a plain key needs locking, so the old text is gone for good.
             if (raw != null) {
-                val json = loaded.toJson().toString()
+                val json = encode(loaded)
                 if (json != raw) main.edit().putString("settings", json).apply()
             }
         }
         sp = main   // last: [ready] only turns true once every store is set up
+    }
+
+    /** Keys that couldn't be unlocked: keep the original text once (before it is saved over) and say so. */
+    private fun keepLocked(main: SharedPreferences, raw: String?) {
+        SecretStatus.add(lockedOnLoad)
+        try {
+            if (raw != null && !main.contains("settings_locked")) main.edit().putString("settings_locked", raw).apply()
+        } catch (_: Exception) {
+        }
+        log("$lockedOnLoad saved key(s) couldn't be unlocked on this tablet (usually after a reinstall). Enter them again or restore a key backup in Settings \u2192 Backup.")
     }
 
     /** A backup was restored: the settings in use are the user's again, not the defaults. */
@@ -125,10 +147,28 @@ object Prefs {
         return if (e.commit()) done + missing.map { it.key } else done
     }
 
-    /** The saved settings, defaults when nothing is saved, or null when they can't be read. */
+    /** The saved settings, defaults when nothing is saved, or null when they can't be read. Keys are unlocked here. */
     private fun load(raw: String?): AppSettings? {
         if (raw == null) return migrate(AppSettings())
-        return try { migrate(AppSettings.fromJson(JSONObject(raw))) } catch (_: Exception) { null }
+        return try {
+            val o = JSONObject(raw)
+            lockedOnLoad = Secrets.fields.openSettings(o)
+            migrate(AppSettings.fromJson(o))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** The text to save: the settings document with its keys locked. */
+    private fun encode(s: AppSettings): String {
+        val o = s.toJson()
+        val f = Secrets.fields
+        f.sealSettings(o)
+        if (!warnedPlain && f.hasPlain(o)) {
+            warnedPlain = true
+            log("Couldn't lock the saved keys with the tablet's key store; they were saved without it.")
+        }
+        return o.toString()
     }
 
     /** Changes settings. Also counts as activity, so an idle timer doesn't close a screen mid-edit. */
@@ -141,7 +181,7 @@ object Prefs {
         }
         _settings.value = next
         AppState.touch()
-        sp.edit().putString("settings", next.toJson().toString()).apply()
+        sp.edit().putString("settings", encode(next)).apply()
     }
 
     /**

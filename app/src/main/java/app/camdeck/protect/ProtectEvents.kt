@@ -4,7 +4,11 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import app.camdeck.data.SecretStatus
+import app.camdeck.data.Secrets
 import app.camdeck.util.EventLog
+import app.camdeck.util.Opened
+import app.camdeck.util.SecretCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,7 +93,20 @@ object ProtectPrefs {
                 EventLog.log("UniFi", "Couldn't read the detection settings (${e.javaClass.simpleName}); using defaults")
                 ProtectConfig()
             }
+            lockOldKey(app)
             loaded = true
+        }
+    }
+
+    /**
+     * A key saved by an older version is plain text: save it again so it is locked with the tablet's key store.
+     * Only when the key was read (a failed read leaves the defaults, which must never be saved over it).
+     */
+    private fun lockOldKey(app: Context) {
+        try {
+            val saved = app.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("apiKey", "").orEmpty()
+            if (saved.isNotEmpty() && !SecretCodec.isSealed(saved) && _config.value.apiKey == saved.trim()) write(app, _config.value)
+        } catch (_: Exception) {
         }
     }
 
@@ -112,10 +129,21 @@ object ProtectPrefs {
             val o = JSONObject(raw)
             o.keys().forEach { k -> links[k] = o.optString(k, "*") }
         }
+        // The key is saved locked. One that can't be unlocked (a reinstall, another tablet) comes back blank; the original is kept.
+        val savedKey = sp.getString("apiKey", "").orEmpty()
+        val apiKey = when (val k = Secrets.fields.openValue(savedKey)) {
+            is Opened.Value -> k.text
+            Opened.Unreadable -> {
+                SecretStatus.add(1)
+                if (!sp.contains("apiKey_locked")) sp.edit().putString("apiKey_locked", savedKey).apply()
+                EventLog.log("UniFi", "The saved API key couldn't be unlocked on this tablet (usually after a reinstall). Enter it again or restore a key backup in Settings \u2192 Backup.")
+                ""
+            }
+        }
         return ProtectConfig(
             enabled = sp.getBoolean("enabled", false),
             host = sp.getString("host", "").orEmpty(),
-            apiKey = sp.getString("apiKey", "").orEmpty(),
+            apiKey = apiKey,
             peopleOnly = sp.getBoolean("peopleOnly", true),
             side = if (sp.getString("side", "LEFT") == "RIGHT") StripSide.RIGHT else StripSide.LEFT,
             keepMinutes = sp.getInt("keepMinutes", 60).coerceIn(10, 240),
@@ -132,7 +160,7 @@ object ProtectPrefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putBoolean("enabled", c.enabled)
             .putString("host", c.host.trim())
-            .putString("apiKey", c.apiKey.trim())
+            .putString("apiKey", Secrets.fields.sealValue(c.apiKey.trim()))
             .putBoolean("peopleOnly", c.peopleOnly)
             .putString("side", c.side.name)
             .putInt("keepMinutes", c.keepMinutes)

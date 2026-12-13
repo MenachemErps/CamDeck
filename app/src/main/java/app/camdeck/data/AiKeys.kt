@@ -65,7 +65,10 @@ data class AiRoute(val name: String, val provider: VisionProvider, val model: St
  * Backup AI keys and the order they are tried in.
  *
  * Kept in the app's private storage next to the main settings, but never in the settings JSON, so
- * they can't end up in an automatic backup file, a copy-and-paste export or the log.
+ * they can't end up in an automatic backup file, a copy-and-paste export or the log. Each key is saved locked with the
+ * Android Keystore (see [Secrets] and docs/secrets.md) and plain in memory; a plain key saved by an older version is locked the
+ * first time this version starts. A key that can't be unlocked (a reinstall, another tablet) is left out of the list, the
+ * original text is kept as "ai_backups_locked", and Settings says so.
  *
  * When a key fails in a way that won't fix itself in seconds (out of credits, quota used up, key
  * refused), it "rests" for a while: later requests go straight to the next key instead of waiting
@@ -89,13 +92,37 @@ object AiKeys {
         synchronized(this) {
             if (loaded) return
             _backups.value = try {
-                val a = JSONArray(Prefs.getCache(CACHE) ?: "[]")
-                (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { AiBackup.fromJson(it) } }
+                val raw = Prefs.getCache(CACHE) ?: "[]"
+                val a = JSONArray(raw)
+                var locked = 0
+                var plain = false
+                val list = (0 until a.length()).mapNotNull { i ->
+                    a.optJSONObject(i)?.let { o ->
+                        if (Secrets.fields.isPlainIn(o, "key")) plain = true
+                        if (!Secrets.fields.openIn(o, "key")) locked++
+                        AiBackup.fromJson(o)
+                    }
+                }
+                if (locked > 0) {
+                    Prefs.putCache(CACHE + "_locked", raw)
+                    SecretStatus.add(locked)
+                    EventLog.log("AI", "$locked backup key(s) couldn't be unlocked on this tablet (usually after a reinstall). Enter them again or restore a key backup in Settings \u2192 Backup.")
+                }
+                // An older version saved them as plain text: save them again, locked.
+                if (plain || locked > 0) persist(list)
+                list
             } catch (_: Exception) {
                 emptyList()
             }
             loaded = true
         }
+    }
+
+    /** Saves [list] with every key locked. */
+    private fun persist(list: List<AiBackup>) {
+        val a = JSONArray()
+        list.forEach { a.put(Secrets.fields.sealIn(it.toJson(), "key")) }
+        Prefs.putCache(CACHE, a.toString())
     }
 
     fun current(): List<AiBackup> {
@@ -108,7 +135,7 @@ object AiKeys {
         ensureLoaded()
         val next = transform(_backups.value).filter { it.key.isNotBlank() }.take(MAX)
         _backups.value = next
-        Prefs.putCache(CACHE, JSONArray().also { a -> next.forEach { a.put(it.toJson()) } }.toString())
+        persist(next)
         AppState.touch()
     }
 
@@ -140,7 +167,7 @@ object AiKeys {
 
     fun scrub(text: String, s: AppSettings): String = secrets(s).fold(text) { acc, k -> acc.replace(k, "***") }
 
-    /** "sk-…a1b2": enough to tell keys apart, never enough to use one. */
+    /** "sk-\u2026a1b2": enough to tell keys apart, never enough to use one. */
     fun mask(key: String): String {
         val k = key.trim()
         return if (k.length <= 10) "\u2022\u2022\u2022\u2022" else k.take(3) + "\u2026" + k.takeLast(4)

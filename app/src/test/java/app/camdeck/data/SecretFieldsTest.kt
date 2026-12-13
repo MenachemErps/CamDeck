@@ -1,0 +1,107 @@
+package app.camdeck.data
+
+import app.camdeck.util.FakeCipher
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SecretFieldsTest {
+    private fun settings() = JSONObject(
+        """{"visionKey":"sk-abc123","googleWeatherKey":"gw-999999","updateToken":"ghp_token1","updateRepo":"a/b","pin":"4321",
+        "cameras":[{"name":"Door","url":"rtsp-door","username":"admin","password":"hunter22"},{"name":"Yard","url":"rtsp-yard","password":""}]}"""
+    )
+
+    @Test
+    fun everySecretIsLockedAndNothingElseIs() {
+        val f = SecretFields(FakeCipher())
+        val o = f.sealSettings(settings())
+        assertTrue(o.getString("visionKey").startsWith("enc1:"))
+        assertTrue(o.getString("googleWeatherKey").startsWith("enc1:"))
+        assertTrue(o.getString("updateToken").startsWith("enc1:"))
+        val door = o.getJSONArray("cameras").getJSONObject(0)
+        assertTrue(door.getString("password").startsWith("enc1:"))
+        assertEquals("admin", door.getString("username"))
+        assertEquals("rtsp-door", door.getString("url"))
+        assertEquals("a/b", o.getString("updateRepo"))
+        assertEquals("4321", o.getString("pin"))
+        // A camera without a password stays blank, not locked.
+        assertEquals("", o.getJSONArray("cameras").getJSONObject(1).getString("password"))
+    }
+
+    @Test
+    fun noSecretIsReadableInTheSavedText() {
+        val s = SecretFields(FakeCipher()).sealSettings(settings()).toString()
+        for (secret in listOf("sk-abc123", "gw-999999", "ghp_token1", "hunter22")) assertFalse(s.contains(secret))
+    }
+
+    @Test
+    fun unlockingGivesTheOriginalBack() {
+        val f = SecretFields(FakeCipher())
+        val o = f.sealSettings(settings())
+        assertEquals(0, SecretFields(FakeCipher()).openSettings(o))
+        assertEquals("sk-abc123", o.getString("visionKey"))
+        assertEquals("gw-999999", o.getString("googleWeatherKey"))
+        assertEquals("ghp_token1", o.getString("updateToken"))
+        assertEquals("hunter22", o.getJSONArray("cameras").getJSONObject(0).getString("password"))
+    }
+
+    @Test
+    fun theSameKeyKeepsTheSameLockedTextSoNothingIsRewrittenForNoReason() {
+        val c = FakeCipher()
+        val f = SecretFields(c)
+        val first = f.sealSettings(settings()).toString()
+        val calls = c.encryptCalls
+        val second = f.sealSettings(settings()).toString()
+        assertEquals(first, second)
+        assertEquals(calls, c.encryptCalls)
+    }
+
+    @Test
+    fun readingThenSavingAgainGivesTheSavedTextBack() {
+        val saved = SecretFields(FakeCipher()).sealSettings(settings()).toString()
+        val f = SecretFields(FakeCipher())
+        val o = JSONObject(saved)
+        f.openSettings(o)
+        assertEquals(saved, f.sealSettings(o).toString())
+    }
+
+    @Test
+    fun keysThatCantBeUnlockedBecomeBlankAndAreCounted() {
+        val saved = SecretFields(FakeCipher()).sealSettings(settings())
+        val o = JSONObject(saved.toString())
+        // visionKey, googleWeatherKey, updateToken and one camera password.
+        assertEquals(4, SecretFields(FakeCipher(failDecrypt = true)).openSettings(o))
+        assertEquals("", o.getString("visionKey"))
+        assertEquals("a/b", o.getString("updateRepo"))
+    }
+
+    @Test
+    fun valuesFromAnOlderVersionAreSeenAsNotYetLocked() {
+        val f = SecretFields(FakeCipher())
+        assertTrue(f.hasPlain(settings()))
+        assertFalse(f.hasPlain(f.sealSettings(settings())))
+        assertEquals(0, f.openSettings(settings()))
+    }
+
+    @Test
+    fun aKeyStoreThatFailsLeavesTheKeysSavedAsTheyWereAndSaysSo() {
+        val f = SecretFields(FakeCipher(failEncrypt = true))
+        val o = f.sealSettings(settings())
+        assertEquals("sk-abc123", o.getString("visionKey"))
+        assertTrue(f.hasPlain(o))
+    }
+
+    @Test
+    fun aSingleFieldInsideAnArrayWorksToo() {
+        val f = SecretFields(FakeCipher())
+        val list = JSONArray().put(JSONObject().put("id", "b1").put("key", "or-key-123")).put(JSONObject().put("id", "b2").put("key", ""))
+        for (i in 0 until list.length()) f.sealIn(list.getJSONObject(i), "key")
+        assertTrue(list.getJSONObject(0).getString("key").startsWith("enc1:"))
+        assertEquals("", list.getJSONObject(1).getString("key"))
+        assertTrue(f.openIn(list.getJSONObject(0), "key"))
+        assertEquals("or-key-123", list.getJSONObject(0).getString("key"))
+    }
+}
