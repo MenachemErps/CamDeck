@@ -143,6 +143,18 @@ class SecretFieldsTest {
     }
 
     @Test
+    fun aDocumentWithoutACamerasListDoesNotDropHeldCameraPasswords() {
+        val f = SecretFields(FakeCipher())
+        f.hold("camera:c1:password", "enc1:x")
+        f.sealSettings(JSONObject("""{"visionKey":""}"""))
+        assertEquals(1, f.heldCount.value)
+        assertEquals("enc1:x", f.heldText("camera:c1:password"))
+        // An empty list does say that there are no cameras.
+        f.sealSettings(JSONObject("""{"visionKey":"","cameras":[]}"""))
+        assertEquals(0, f.heldCount.value)
+    }
+
+    @Test
     fun pruningOnlyTouchesTheGivenKind() {
         val f = SecretFields(FakeCipher())
         f.hold("visionKey", "enc1:a")

@@ -21,7 +21,8 @@ import org.json.JSONObject
  * whenever the field is saved while still blank. So a hiccup at start-up can't destroy a key; the next start unlocks it. Typing
  * a new key replaces the held one; [discardHeld] (the "Forget them" button) drops them for good. A held camera password whose
  * camera no longer exists (deleted, or replaced by a restored backup) is dropped on the next save ([pruneHeld]), so the warning
- * about unreadable keys doesn't stay on for a key that is gone.
+ * about unreadable keys doesn't stay on for a key that is gone. That only happens for a document that has a `cameras` list at all:
+ * one without it says nothing about which cameras exist, so nothing is dropped.
  *
  * Pure given a [SecretCipher], so it is unit tested.
  */
@@ -142,7 +143,7 @@ class SecretFields(private val cipher: SecretCipher?) {
 
     /**
      * Locks every secret in the settings document [o]. Returns [o]. [o] must be the whole document (with all its cameras): a held
-     * camera password that has no camera in it any more is dropped.
+     * camera password that has no camera in it any more is dropped, but only when the document has a `cameras` list at all.
      */
     fun sealSettings(o: JSONObject): JSONObject {
         val seen = HashSet<String>()
@@ -150,7 +151,7 @@ class SecretFields(private val cipher: SecretCipher?) {
             seen += p
             sealIn(c, k, p)
         }
-        pruneHeld(CAMERA_PREFIX, seen)
+        if (o.has("cameras")) pruneHeld(CAMERA_PREFIX, seen)
         return o
     }
 
