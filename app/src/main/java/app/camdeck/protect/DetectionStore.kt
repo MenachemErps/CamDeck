@@ -33,6 +33,9 @@ import java.util.concurrent.ConcurrentHashMap
  * that folder if the tablet runs very low on storage, and then the strip simply starts empty). At start the saved ones that
  * are still within the "keep for" time are put back in the strip; after that the files mirror the strip.
  *
+ * Only as many as the strip can show are kept: per camera the newest "Most shown at once" plus 2 ([DetectionIndex.perCamera]),
+ * and never more than [DetectionIndex.ABS_MAX] in all. Older ones and their pictures are deleted at the next pass.
+ *
  * Built so that it cannot hurt anything else:
  *  - it runs in its own scope on [Dispatchers.IO] with a handler that only logs, never on the main thread;
  *  - it does nothing at all unless UniFi detections or movement detection is on (and removes what it saved when both are off);
@@ -119,8 +122,9 @@ object DetectionStore {
             val d = dir(app, create = false) ?: return
             val index = File(d, DetectionIndex.INDEX_NAME)
             if (!index.isFile || index.length() > DetectionIndex.MAX_INDEX_BYTES) return
+            val cfg = ProtectPrefs.config.value
             val items = DetectionIndex.keep(
-                DetectionIndex.decode(index.readText()), System.currentTimeMillis(), ProtectPrefs.config.value.keepMinutes
+                DetectionIndex.decode(index.readText()), System.currentTimeMillis(), cfg.keepMinutes, DetectionIndex.perCamera(cfg.maxShown)
             )
             val fromProtect = ArrayList<Detection>()
             val fromTablet = ArrayList<Detection>()
@@ -156,7 +160,7 @@ object DetectionStore {
 
     // ------------------------------------------------------------------ saving
 
-    /** Makes the folder match [all]: the newest within the keep time, their pictures, the index; deletes the rest. Never throws. */
+    /** Makes the folder match [all]: the newest within the keep time and the per-camera limit, their pictures, the index; deletes the rest. Never throws. */
     private fun pass(app: Context, all: List<Detection>) {
         try {
             val d = dir(app, create = true)
@@ -164,10 +168,14 @@ object DetectionStore {
                 badPasses++
                 return
             }
-            val start = DetectionIndex.windowStart(System.currentTimeMillis(), ProtectPrefs.config.value.keepMinutes)
+            val cfg = ProtectPrefs.config.value
+            val start = DetectionIndex.windowStart(System.currentTimeMillis(), cfg.keepMinutes)
             // Only those whose picture has arrived or finally failed; one still loading is saved at a later pass.
-            val kept = all.filter { (it.image != null || it.imageFailed) && it.at >= start && DetectionIndex.fileName(it.id).isNotEmpty() }
-                .sortedByDescending { it.at }.distinctBy { it.id }.take(DetectionIndex.MAX_ITEMS)
+            val candidates = all.filter { (it.image != null || it.imageFailed) && it.at >= start && DetectionIndex.fileName(it.id).isNotEmpty() }
+                .sortedByDescending { it.at }.distinctBy { it.id }
+            val kept = DetectionIndex.newestPerCamera(
+                candidates, DetectionIndex.perCamera(cfg.maxShown), DetectionIndex.ABS_MAX, { it.cameraId }, { it.at }
+            )
             var tried = 0
             var wrote = 0
             val saved = ArrayList<SavedDetection>(kept.size)

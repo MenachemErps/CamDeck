@@ -56,17 +56,42 @@ class DetectionIndexTest {
         val old = d("old", now - 61 * 60_000L)
         val a = d("a", now - 5 * 60_000L)
         val b = d("b", now - 1 * 60_000L)
-        val kept = DetectionIndex.keep(listOf(old, a, b), now, 60)
+        val kept = DetectionIndex.keep(listOf(old, a, b), now, 60, perCamera = 7)
         assertEquals(listOf("b", "a"), kept.map { it.id })
     }
 
     @Test
-    fun theCountIsCappedAndAnIdIsKeptOnce() {
+    fun aCameraKeepsWhatItsStripShowsPlusTwo() {
+        assertEquals(7, DetectionIndex.perCamera(5))
+        // The setting runs from 2 to 8, so the keep count runs from 4 to 10 whatever is saved.
+        assertEquals(4, DetectionIndex.perCamera(1))
+        assertEquals(10, DetectionIndex.perCamera(99))
         val many = (1..40).map { d("id$it", now - it * 1_000L) }
-        assertEquals(DetectionIndex.MAX_ITEMS, DetectionIndex.keep(many, now, 60).size)
-        assertEquals(3, DetectionIndex.keep(many, now, 60, max = 3).size)
+        assertEquals(7, DetectionIndex.keep(many, now, 60, perCamera = 7).size)
+        assertEquals(3, DetectionIndex.keep(many, now, 60, perCamera = 3).size)
+    }
+
+    @Test
+    fun anIdIsKeptOnce() {
         val twice = listOf(d("same", now - 1_000L), d("same", now - 2_000L))
-        assertEquals(1, DetectionIndex.keep(twice, now, 60).size)
+        assertEquals(1, DetectionIndex.keep(twice, now, 60, perCamera = 7).size)
+    }
+
+    @Test
+    fun eachCameraKeepsItsOwnNewestSoABusyOneDoesNotCrowdOutAQuietOne() {
+        val a = (1..12).map { d("a$it", now - it * 1_000L, cam = "camA") }
+        val b = (1..3).map { d("b$it", now - 100_000L - it * 1_000L, cam = "camB") }
+        val kept = DetectionIndex.keep(a + b, now, 60, perCamera = 4)
+        assertEquals(4, kept.count { it.cameraId == "camA" })
+        assertEquals(3, kept.count { it.cameraId == "camB" })
+        // Newest first overall.
+        assertEquals(kept.map { it.at }.sortedDescending(), kept.map { it.at })
+    }
+
+    @Test
+    fun neverMoreThanTheAbsoluteMaximumInAll() {
+        val many = (1..6).flatMap { c -> (1..10).map { d("c$c-$it", now - (c * 100 + it) * 1_000L, cam = "cam$c") } }
+        assertEquals(DetectionIndex.ABS_MAX, DetectionIndex.keep(many, now, 60, perCamera = 10).size)
     }
 
     @Test
