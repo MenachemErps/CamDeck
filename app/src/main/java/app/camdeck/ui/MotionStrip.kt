@@ -1,0 +1,189 @@
+package app.camdeck.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.camdeck.AppState
+import app.camdeck.protect.Detection
+import app.camdeck.protect.ProtectEvents
+import app.camdeck.protect.ProtectPrefs
+import app.camdeck.protect.StripSide
+import app.camdeck.util.EventLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Keeps the UniFi detection feed running while the display is on screen and the feature is on. Placed once, on the
+ * dashboard. Off, or with no address or key, it doesn't connect at all.
+ */
+@Composable
+fun ProtectEventsRunner() {
+    val context = LocalContext.current
+    remember { ProtectPrefs.init(context) }
+    val cfg by ProtectPrefs.config.collectAsState()
+    val started by AppState.activityStarted.collectAsState()
+    LaunchedEffect(cfg.connectionKey, started) {
+        if (!cfg.ready) {
+            ProtectEvents.clear()
+            return@LaunchedEffect
+        }
+        if (!started) return@LaunchedEffect
+        try {
+            ProtectEvents.run(context.applicationContext, cfg)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            EventLog.log("UniFi", "Detections stopped: ${e.javaClass.simpleName}")
+        }
+    }
+    LaunchedEffect(cfg.ready) {
+        while (cfg.ready) {
+            delay(60_000)
+            ProtectEvents.prune()
+        }
+    }
+}
+
+private fun timeText(ms: Long, use24h: Boolean): String =
+    SimpleDateFormat(if (use24h) "HH:mm" else "h:mm a", Locale.US).format(Date(ms))
+
+/**
+ * Recent UniFi detections as a column of thumbnails along one side of the camera (like the Protect app's timeline),
+ * newest on top, each with its time. Tap one to see it larger; tap again (or wait) to close. Hidden on small tiles,
+ * when the feature is off, and when there's nothing recent.
+ */
+@Composable
+fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier) {
+    val cfg by ProtectPrefs.config.collectAsState()
+    val all by ProtectEvents.detections.collectAsState()
+    var open by remember { mutableStateOf<String?>(null) }
+    val link = cfg.linkFor(cameraId)
+    val items = if (!cfg.ready || link.isEmpty()) emptyList() else all.filter {
+        (link == "*" || it.cameraId == link) && (!cfg.peopleOnly || it.person)
+    }.take(cfg.maxShown.coerceIn(1, 8))
+    if (items.isEmpty()) return
+    val manyCameras = link == "*" && items.map { it.cameraId }.distinct().size > 1
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        if (maxWidth >= 300.dp) {
+            val w = (maxWidth * 0.17f).coerceIn(86.dp, 160.dp)
+            val start = cfg.side == StripSide.LEFT
+            Column(
+                Modifier
+                    .align(if (start) Alignment.TopStart else Alignment.TopEnd)
+                    .padding(top = 56.dp, bottom = 12.dp, start = 10.dp, end = 10.dp)
+                    .width(w)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items.forEach { d -> DetectionThumb(d, use24h, manyCameras) { open = if (open == d.id) null else d.id } }
+            }
+            val shown = items.firstOrNull { it.id == open }
+            if (shown != null) {
+                LaunchedEffect(shown.id) {
+                    delay(20_000)
+                    open = null
+                }
+                DetectionLarge(shown, use24h, Modifier.align(Alignment.Center).fillMaxWidth(0.6f)) { open = null }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int) {
+    Box(modifier.background(Color(0xFF1C2330)), contentAlignment = Alignment.Center) {
+        val img = d.image
+        when {
+            img != null -> Image(img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            d.imageFailed -> Text(if (d.person) "\uD83D\uDC64" else "\u25CF", fontSize = iconSize.sp, color = Color(0xCCFFFFFF))
+            else -> CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, onTap: () -> Unit) {
+    val shape = RoundedCornerShape(10.dp)
+    val time = timeText(d.at, use24h)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(shape)
+            .border(1.dp, Color.White.copy(alpha = 0.6f), shape)
+            .clickable(onClickLabel = "Show the ${d.label.lowercase()} detection at $time") { onTap() }
+    ) {
+        DetectionPicture(d, Modifier.fillMaxSize(), 20)
+        Row(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                .padding(horizontal = 5.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(time, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(if (showCamera) d.cameraName else d.label, color = Color(0xDDFFFFFF), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun DetectionLarge(d: Detection, use24h: Boolean, modifier: Modifier, onClose: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier
+            .clip(shape)
+            .background(Color(0xE6101418))
+            .border(1.dp, Color.White.copy(alpha = 0.5f), shape)
+            .clickable(onClickLabel = "Close") { onClose() }
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        DetectionPicture(d, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)), 40)
+        Text(
+            listOf(d.label, d.cameraName, timeText(d.at, use24h)).joinToString(" \u00B7 "),
+            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+    }
+}

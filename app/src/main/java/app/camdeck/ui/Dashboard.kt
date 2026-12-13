@@ -125,6 +125,9 @@ private inline fun guarded(tag: String, block: () -> Unit): Boolean =
 @Composable
 fun Dashboard(activity: MainActivity, settings: AppSettings, onOpenSettings: () -> Unit) {
     val context = LocalContext.current
+    // Optional UniFi detections (Settings \u2192 Cameras). Off: no connection at all. Its own loop; a failure there
+    // only leaves the detection strip empty.
+    ProtectEventsRunner()
     val cams = settings.cameras.filter { it.enabled && it.url.isNotBlank() }
     var focusedId by remember { mutableStateOf<String?>(null) }
     // One camera enlarged out of several: back to the normal view when nobody touches the screen.
@@ -546,6 +549,9 @@ fun CameraTile(
                     detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress() })
                 }
         )
+        // Optional UniFi detections along one side. Above the touch layer so its thumbnails can be tapped; the rest
+        // of the camera still gets taps and long presses. Draws nothing when the feature is off or nothing is recent.
+        MotionStrip(camera.id, settings.use24h, Modifier.fillMaxSize())
     }
 }
 
