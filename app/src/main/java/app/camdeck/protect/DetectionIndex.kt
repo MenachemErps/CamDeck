@@ -23,29 +23,30 @@ data class SavedDetection(
  * The list of saved detections as text, and the rules for what is kept. Pure (no Android), so it is unit tested.
  * Reading never throws: anything unreadable gives an empty list or skips that one row.
  *
- * How many are kept: each camera's strip shows at most "Most shown at once" detections, so each camera keeps that many plus 2 to
- * spare ([perCamera]), the newest ones; a few more than that is never useful after a restart. Never more than [ABS_MAX] in all,
- * however many cameras there are.
+ * How many are kept: each camera's strip shows at most "Most shown at once" detections (2 to 30, [DetectionLimits]), so each camera keeps
+ * that many plus 2 to spare ([perCamera]), the newest ones; a few more than that is never useful after a restart. Never more than
+ * [ABS_MAX] in all, however many cameras there are. At roughly 40 to 120 KB a picture that is at most about 5 to 15 MB of storage (an
+ * estimate, not measured on the tablet).
  */
 object DetectionIndex {
     const val VERSION = 1
     const val INDEX_NAME = "index.json"
 
     /** Never more than this in all. */
-    const val ABS_MAX = 24
+    const val ABS_MAX = 120
 
-    /** An index file bigger than this is ignored: it was not written by this code. */
+    /** An index file bigger than this is ignored: it was not written by this code. (120 rows are about 40 KB.) */
     const val MAX_INDEX_BYTES = 200_000L
 
-    /** How many one camera keeps: what its strip can show (the setting is 2 to 8) plus 2 to spare. */
-    fun perCamera(maxShown: Int): Int = maxShown.coerceIn(2, 8) + 2
+    /** How many one camera keeps: what its strip can show (the setting is 2 to 30) plus 2 to spare. */
+    fun perCamera(maxShown: Int): Int = DetectionLimits.clampShown(maxShown) + 2
 
     /** A name that is safe as a file name, whatever the id contains. Empty when nothing usable is left. */
     fun fileName(id: String): String =
         id.filter { (it in 'a'..'z') || (it in 'A'..'Z') || (it in '0'..'9') || it == '-' || it == '_' }.take(64)
 
-    /** Detections older than this (epoch ms) are dropped: the same "keep for" time the strip uses (10 minutes to 4 hours). */
-    fun windowStart(nowMs: Long, keepMinutes: Int): Long = nowMs - keepMinutes.coerceIn(10, 240) * 60_000L
+    /** Detections older than this (epoch ms) are dropped: the same "keep for" time the strip uses (10 minutes to 24 hours). */
+    fun windowStart(nowMs: Long, keepMinutes: Int): Long = nowMs - DetectionLimits.keepMs(keepMinutes)
 
     fun encode(items: List<SavedDetection>): String {
         val a = JSONArray()

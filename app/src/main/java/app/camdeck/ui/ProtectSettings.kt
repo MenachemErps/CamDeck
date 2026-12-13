@@ -31,7 +31,6 @@ import app.camdeck.data.CameraConfig
 import app.camdeck.data.Prefs
 import app.camdeck.protect.ProtectEvents
 import app.camdeck.protect.ProtectPrefs
-import app.camdeck.protect.StripSide
 import kotlinx.coroutines.launch
 
 /** Settings \u2192 Cameras \u2192 UniFi detections, then movement detection on this tablet, then the small second camera. Everything is optional and off by default. */
@@ -79,7 +78,7 @@ fun ProtectEventsSettings(s: AppSettings) {
                     TextButton(onClick = { ProtectPrefs.update { it.copy(apiKey = "") } }) { Text("Remove") }
                 }
             }
-            Hint("Create a local API key on your UniFi console and paste it here. It stays on this tablet and isn't included in settings exports.")
+            Hint("Create a local API key on your UniFi console and paste it here. It stays on this tablet and isn't included in settings exports. Nothing else has to be set up on the console: CamDeck sends the key with every request, so it connects by itself whenever the home screen is showing (at start, after an update or reboot, and again if the connection drops).")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = {
                     testResult = "Testing\u2026"
@@ -90,7 +89,7 @@ fun ProtectEventsSettings(s: AppSettings) {
             }
             if (cfg.ready) {
                 Hint("Live status: $status")
-                Hint("The status counts what the console sends and why events were skipped, so if something doesn't show, look here first. It only updates while the home screen is showing; Diagnostics lists each kind of event once.")
+                Hint("The status counts what the console sends and why events were skipped, so if something doesn't show, look here first. It only updates while the home screen is showing; Diagnostics lists each kind of event once. Test connection is not needed for events: it only checks the key and loads the camera names for the list below.")
             } else {
                 Hint("Not connected yet: the console address and the API key are both needed.")
             }
@@ -98,17 +97,8 @@ fun ProtectEventsSettings(s: AppSettings) {
             SwitchRow("People only", "Off: also vehicles, animals, packages, doorbell rings and plain motion.", cfg.peopleOnly) { v ->
                 ProtectPrefs.update { it.copy(peopleOnly = v) }
             }
-            ChoiceRow("Strip on the", listOf(StripSide.LEFT to "Left", StripSide.RIGHT to "Right"), cfg.side) { v ->
-                ProtectPrefs.update { it.copy(side = v) }
-            }
-            SliderRow("Keep each detection for", cfg.keepMinutes, 10..240, 10, { if (it % 60 == 0) "${it / 60} h" else "$it min" }) { v ->
-                ProtectPrefs.update { it.copy(keepMinutes = v) }
-            }
-            SliderRow("Most shown at once", cfg.maxShown, 2..8, 1) { v -> ProtectPrefs.update { it.copy(maxShown = v) } }
-            SliderRow("Close the big picture after", cfg.closeSeconds, 5..300, 5, { if (it % 60 == 0) "${it / 60} min" else "$it s" }) { v ->
-                ProtectPrefs.update { it.copy(closeSeconds = v) }
-            }
-            Hint("Tap a detection to see it larger. The big picture closes by itself after this time, or tap it to close it sooner.")
+            DetectionStripSettings()
+            Hint("Tap a detection to see it larger. The big picture closes by itself after the time above, or tap it to close it sooner.")
             ThinDivider()
             DetectionGroupSettings()
             ThinDivider()
@@ -132,7 +122,7 @@ fun ProtectEventsSettings(s: AppSettings) {
                 ThinDivider()
                 ProtectCameraImport(s, cams)
             }
-            Hint("If the console can't be reached, the strip just stays empty and it tries again later. The video isn't affected.")
+            Hint("If the console can't be reached, the strip just stays empty and it tries again later. The video isn't affected. Detections that happen while Settings is open, another app is in front or the tablet is off are not collected.")
         }
     }
     MotionDetectionSettings(s)

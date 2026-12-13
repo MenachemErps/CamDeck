@@ -10,7 +10,7 @@ class DetectionIndexTest {
     private fun d(id: String, at: Long, pic: Boolean = true, cam: String = "c1") =
         SavedDetection(id, cam, "Front door", "Person", true, at, pic)
 
-    private val now = 10_000_000L
+    private val now = 10_000_000_000L
 
     @Test
     fun whatIsSavedComesBackTheSame() {
@@ -96,14 +96,25 @@ class DetectionIndexTest {
     }
 
     @Test
+    fun aKeepTimeOfADayKeepsYesterdaysEveningAndAnHourDoesNot() {
+        val evening = d("evening", now - 20 * 60 * 60_000L)
+        val tooOld = d("tooOld", now - 25 * 60 * 60_000L)
+        val day = DetectionIndex.keep(listOf(evening, tooOld), now, 1440, perCamera = 7)
+        assertEquals(listOf("evening"), day.map { it.id })
+        assertTrue(DetectionIndex.keep(listOf(evening), now, 60, perCamera = 7).isEmpty())
+    }
+
+    @Test
     fun aCameraKeepsWhatItsStripShowsPlusTwo() {
         assertEquals(7, DetectionIndex.perCamera(5))
-        // The setting runs from 2 to 8, so the keep count runs from 4 to 10 whatever is saved.
+        // The setting runs from 2 to 30, so the keep count runs from 4 to 32 whatever is saved.
         assertEquals(4, DetectionIndex.perCamera(1))
-        assertEquals(10, DetectionIndex.perCamera(99))
-        val many = (1..40).map { d("id$it", now - it * 1_000L) }
+        assertEquals(32, DetectionIndex.perCamera(30))
+        assertEquals(32, DetectionIndex.perCamera(99))
+        val many = (1..60).map { d("id$it", now - it * 1_000L) }
         assertEquals(7, DetectionIndex.keep(many, now, 60, perCamera = 7).size)
         assertEquals(3, DetectionIndex.keep(many, now, 60, perCamera = 3).size)
+        assertEquals(32, DetectionIndex.keep(many, now, 60, perCamera = DetectionIndex.perCamera(30)).size)
     }
 
     @Test
@@ -125,15 +136,18 @@ class DetectionIndexTest {
 
     @Test
     fun neverMoreThanTheAbsoluteMaximumInAll() {
-        val many = (1..6).flatMap { c -> (1..10).map { d("c$c-$it", now - (c * 100 + it) * 1_000L, cam = "cam$c") } }
-        assertEquals(DetectionIndex.ABS_MAX, DetectionIndex.keep(many, now, 60, perCamera = 10).size)
+        val many = (1..6).flatMap { c -> (1..30).map { d("c$c-$it", now - (c * 100 + it) * 1_000L, cam = "cam$c") } }
+        assertEquals(180, many.size)
+        assertEquals(DetectionIndex.ABS_MAX, DetectionIndex.keep(many, now, 60, perCamera = 30).size)
+        assertEquals(120, DetectionIndex.ABS_MAX)
     }
 
     @Test
     fun theKeepTimeIsHeldToItsRange() {
-        // 1 minute is treated as the 10-minute minimum; 1000 minutes as the 240-minute maximum.
+        // 1 minute is treated as the 10-minute minimum; far more than a day as the 24-hour maximum.
         assertEquals(now - 10 * 60_000L, DetectionIndex.windowStart(now, 1))
-        assertEquals(now - 240 * 60_000L, DetectionIndex.windowStart(now, 1000))
+        assertEquals(now - 1440 * 60_000L, DetectionIndex.windowStart(now, 100_000))
+        assertEquals(now - 240 * 60_000L, DetectionIndex.windowStart(now, 240))
     }
 
     @Test
