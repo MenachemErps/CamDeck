@@ -26,6 +26,10 @@ enum class DebugArea(val key: String, val title: String, val hint: String) {
     NETWORK(
         "network", "Background network pacing",
         "When background requests wait for the cameras to settle and for how long, and when a transfer is slowed to protect the video."
+    ),
+    ZEMER(
+        "zemer", "Zemer music",
+        "When a song is asked for and how long it takes to start, when the song list is read from Zemer or left alone as fresh, what makes a read wait for music, and when an album read is refused."
     );
 
     companion object {
