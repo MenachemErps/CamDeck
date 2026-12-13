@@ -56,6 +56,7 @@ import app.camdeck.data.Placement
 import app.camdeck.data.Prefs
 import app.camdeck.info.HebrewDate
 import app.camdeck.info.ImmichMemories
+import app.camdeck.info.PhotoGuard
 import app.camdeck.util.NetworkMonitor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -393,9 +394,11 @@ fun ImmichSettings() {
     val hiddenN by ImmichMemories.hiddenCount.collectAsState()
     val privAlbum by ImmichMemories.privateAlbum.collectAsState()
     val privProblem by ImmichMemories.privateProblem.collectAsState()
+    val checkN by ImmichMemories.checkHidden.collectAsState()
     LaunchedEffect(Unit) {
         ImmichMemories.loadHiddenCount()
         ImmichMemories.privateAlbumNow()
+        ImmichMemories.loadCheckCount()
     }
     val hasKey = remember(keyTick) { ImmichMemories.hasKey() }
     var url by remember { mutableStateOf(x.immichUrl) }
@@ -520,11 +523,45 @@ fun ImmichSettings() {
         }
         if (albumMsg.isNotBlank()) Text(albumMsg, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         Hint(
-            "CamDeck can't tell what is in a picture by itself. Put the pictures that are only for the family (swimming, bath time " +
-                "and the like) into one album in Immich, for example \u201CNot on dashboard\u201D, and choose it here. CamDeck reads only that " +
-                "album's list of pictures, each time it updates the photos, and never shows any of them. Pictures you add to the album " +
-                "later go at the next update (or tap Refresh now). If the album can't be read the first time, no photos are shown until " +
-                "it can. If it is deleted later, the pictures that were in it stay off and this card says so. The API key needs album.read for this."
+            "Put the pictures that are only for the family (swimming, bath time and the like) into one album in Immich, for " +
+                "example \u201CNot on dashboard\u201D, and choose it here. CamDeck reads only that album's list of pictures, each time it " +
+                "updates the photos, and never shows any of them. Pictures you add to the album later go at the next update (or tap " +
+                "Refresh now). If the album can't be read the first time, no photos are shown until it can. If it is deleted later, " +
+                "the pictures that were in it stay off and this card says so. The API key needs album.read for this."
+        )
+    }
+    SectionHeader("Photo check", "Looks at each picture on this tablet before it is shown and keeps swimming, bathing and similar pictures off.")
+    SettingsCard {
+        ChoiceRow("Photo check", listOf(false to "Off", true to "On"), x.immichCheck) { on ->
+            ExtraPrefs.update { it.copy(immichCheck = on) }
+            scope.launch {
+                if (!on) PhotoGuard.release()
+                ImmichMemories.refresh(context, force = true)
+            }
+        }
+        if (x.immichCheck) {
+            SliderRow("How sure before it keeps a picture off", x.immichCheckLevel, 40..90, 5, { "$it%" }) { v ->
+                ExtraPrefs.update { it.copy(immichCheckLevel = v) }
+                ImmichMemories.forgetChecks()
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(when {
+                    checkN <= 0 -> "No pictures kept off by the check yet."
+                    checkN == 1 -> "1 picture kept off by the check."
+                    else -> "$checkN pictures kept off by the check."
+                }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    ImmichMemories.forgetChecks()
+                    scope.launch { ImmichMemories.refresh(context, force = true) }
+                }, enabled = !st.loading) { Text("Check again now") }
+            }
+        }
+        Hint(
+            "Uses Google ML Kit on this tablet: the pictures never leave it (Google receives only usage statistics about the " +
+                "feature). When the photos change (at midnight), the new pictures are checked before they are shown; the old ones stay " +
+                "on screen meanwhile. A picture that can't be checked isn't shown. Each picture is checked once and the answer " +
+                "remembered. Lower = keeps more off (and some ordinary pictures too); higher = keeps fewer off. It can miss a picture, " +
+                "so Hide and the private album still work alongside it. When Off, nothing of it runs on the tablet."
         )
     }
     SectionHeader("Hidden pictures")
@@ -559,7 +596,7 @@ fun ImmichSettings() {
     SectionHeader("Home screen")
     SettingsCard {
         if (x.homeGrid) {
-            Hint("Use Edit home screen to add, move, remove or resize Photos. Your classic placement and height are kept for when you switch back.")
+            Hint("Use Edit home screen to add, move, remove or resize Photos. Without a Photos tile, nothing here runs or downloads. Your classic placement and height are kept for when you switch back.")
         } else {
             ChoiceRow("Photo card position", Placement.entries.map { it to it.label }, x.immichPlacement) { v ->
                 ExtraPrefs.update { it.copy(immichPlacement = v) }
@@ -571,6 +608,7 @@ fun ImmichSettings() {
             } else if (x.immichPlacement == Placement.SIDE) {
                 Hint("A custom height is set in Screen layout \u2192 Classic card sizes.")
             }
+            if (x.immichPlacement == Placement.OFF) Hint("Hidden: the photo card is off and nothing here runs or downloads.")
         }
     }
 }
