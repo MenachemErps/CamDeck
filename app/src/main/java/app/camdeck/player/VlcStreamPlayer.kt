@@ -31,8 +31,8 @@ import java.util.concurrent.Executors
  *    something moves (and at every keyframe of a 4K stream), so the buffer is now 4 MB, well above what a UniFi
  *    camera sends. It costs that much memory per stream only while the stream plays.
  * Smearing that still appears on movement after this usually means data is lost before it reaches the tablet (the
- * stream's bitrate is more than the Wi-Fi delivers when the picture is busy). The camera's medium-quality stream fixes
- * that; see the README.
+ * stream's bitrate is more than the Wi-Fi delivers when the picture is busy). The fix for that is outside the player:
+ * use the camera's medium-quality RTSP link as the stream address.
  */
 internal object VlcEngine {
     @Volatile private var instance: LibVLC? = null
