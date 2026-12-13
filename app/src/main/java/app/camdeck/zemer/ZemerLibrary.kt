@@ -1,7 +1,10 @@
 package app.camdeck.zemer
 
+import android.os.SystemClock
 import app.camdeck.data.Prefs
 import app.camdeck.music.MusicPlayer
+import app.camdeck.util.DebugArea
+import app.camdeck.util.DebugLog
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** How the last sync of the approved artists' songs went. [at] is when it finished (0 = never). */
 data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs: Int = 0, val problem: String = "")
@@ -53,9 +57,21 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  * This runs on a background thread. Everything that touches the Zemer connection goes through the suspend functions of [ZemerRemote],
  * which switch to the main thread themselves (a Media3 controller throws IllegalStateException when it is used on any other thread).
  *
- * The list is kept on the tablet, so the artists still show when Zemer isn't running (tapping one connects to Zemer first). It is synced
- * when CamDeck connects to Zemer, when the approved list changes, every 15 minutes while connected, and on [refreshNow]. Un-approving an
- * artist, or switching Zemer off, removes its songs at once.
+ * The list is kept on the tablet, so the artists still show when Zemer isn't running (tapping one connects to Zemer first). Un-approving
+ * an artist, or switching Zemer off, removes its songs at once.
+ *
+ * How often Zemer is asked ([ZemerSyncPlan]): reading the library is a burst of requests (every album of Zemer's library, every artist's
+ * folder, a search for each artist and for some albums) that Zemer answers in the same process that has to start the song somebody just
+ * tapped, and its searches go to the internet. Before, the whole burst ran at every connect (every app start, update and reboot), every
+ * 15 minutes after that, and on every Sync button, so a song tapped at the wrong moment took a long time to start. Now:
+ *  - the saved list is trusted for six hours. It is read again when that has passed, when the approved artists changed (the saved copy
+ *    remembers which ones it was read for), when a Sync button is pressed, or half an hour after a read that had a problem. The 15-minute
+ *    check only decides; it asks Zemer nothing while the list is fresh. How old the list is is saved with it, so an app update or a
+ *    reboot doesn't make it start over;
+ *  - the first automatic read after the app started waits until the app has run for a minute and a half;
+ *  - before each request to Zemer the read waits while a song is being started, and an automatic read also while music plays, for at most
+ *    three minutes ([ZemerRemote.waitQuiet]); then it is put off and nothing is changed (what it had read is thrown away rather than
+ *    replacing the list with part of it).
  *
  * Stability:
  *  - The list is changed from more than one background job (the sync, the filing of newly learned albums, un-approving). Each change
@@ -69,7 +85,10 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  *    older list on disk.
  *  - Switching Zemer back on shows the saved copy again. Before, it was only read at app start, so after off -> on the list stayed
  *    empty until a sync, and for good while Zemer wasn't connected.
- *  - An unexpected error in one of these jobs is written to Settings \u2192 Diagnostics. Before, it closed the app.
+ *  - An unexpected error in one of these jobs is written to Settings -> Diagnostics. Before, it closed the app.
+ *
+ * With "Zemer music" switched on in Settings > Diagnostics > More logging ([DebugLog]) it also writes why a read was skipped as fresh,
+ * waited or was put off. Off, that costs nothing.
  */
 object ZemerLibrary {
     private const val KEY = "zemer_lib3"
@@ -98,6 +117,9 @@ object ZemerLibrary {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + errors)
     @Volatile private var started = false
 
+    /** When [start] ran (SystemClock.elapsedRealtime), for the first automatic read's wait. */
+    @Volatile private var startedAt = 0L
+
     /** Held while the list is written to storage, so saves happen one at a time. */
     private val saveLock = Any()
 
@@ -109,6 +131,18 @@ object ZemerLibrary {
     private val searchedAt = HashMap<String, Long>()
     private var searchedLoaded = false
 
+    /** When the last read without a problem finished (epoch ms), 0 = none. Saved with the list. */
+    @Volatile private var okAt = 0L
+
+    /** The approved artists ([ZemerSyncPlan.approvedKey]) the saved list was last read for. Saved with the list. */
+    @Volatile private var syncedKey = ""
+
+    /** Set by the Sync buttons: the next read is made whatever the age of the saved list. Cleared when a read has finished. */
+    private val forceNext = AtomicBoolean(false)
+
+    /** Thrown inside a read when it has waited too long for music (see [calm]); caught in [refresh]. */
+    private class SyncPaused : Exception("The read of Zemer was put off")
+
     private fun artistFolder(name: String): String = ROOT + "/" + ZemerNames.folderPart(name, "Artist")
 
     private fun songKey(songId: String): Long = ZemerIds.hash("song:" + songId)
@@ -119,8 +153,9 @@ object ZemerLibrary {
         return list.filter { t -> prefixes.any { t.folder == it || t.folder.startsWith("$it/") } }
     }
 
-    /** Syncs again now (the Sync button). */
+    /** Syncs again now (the Sync buttons): the list is read from Zemer whatever its age. */
     fun refreshNow() {
+        forceNext.set(true)
         kick.update { it + 1 }
     }
 
@@ -128,6 +163,7 @@ object ZemerLibrary {
     fun start() {
         if (started) return
         started = true
+        startedAt = SystemClock.elapsedRealtime()
         scope.launch {
             while (!Prefs.ready) delay(200)
             ZemerPrefs.load()
@@ -174,7 +210,28 @@ object ZemerLibrary {
                     if (removed) persist(_sync.value.at)
                     if (link == ZemerRemote.Link.CONNECTED) {
                         try {
-                            refresh(approved)
+                            val force = forceNext.get()
+                            val key = ZemerSyncPlan.approvedKey(approved.map { it.name })
+                            val now = System.currentTimeMillis()
+                            if (!ZemerSyncPlan.due(now, okAt, _sync.value.at, force, key != syncedKey)) {
+                                // The saved list is fresh: Zemer is asked nothing. This is every connect after the first read and every
+                                // 15-minute check until the list is six hours old.
+                                _sync.update { it.copy(syncing = false, problem = _status.value) }
+                                DebugLog.d(DebugArea.ZEMER) {
+                                    "The list isn't read from Zemer: it was read " + (now - okAt) / 60_000L + " min ago (it is trusted for " +
+                                        ZemerSyncPlan.FULL_EVERY_MS / 3_600_000L + " h)"
+                                }
+                            } else {
+                                if (!force) {
+                                    // The first automatic read leaves Zemer alone for the first minute and a half after the app started.
+                                    val wait = ZemerSyncPlan.startupWaitMs(SystemClock.elapsedRealtime() - startedAt)
+                                    if (wait > 0L) {
+                                        DebugLog.d(DebugArea.ZEMER) { "The read of Zemer waits " + wait / 1000 + " s: the app has only just started" }
+                                        delay(wait)
+                                    }
+                                }
+                                refresh(approved, force)
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -208,11 +265,12 @@ object ZemerLibrary {
                 }
             }
         }
+        // The 15-minute check. It only asks the collector above to look; it reads Zemer only when the saved list is due (see ZemerSyncPlan).
         scope.launch {
             while (true) {
                 delay(EVERY_MS)
                 try {
-                    if (ZemerRemote.state.value.link == ZemerRemote.Link.CONNECTED && ZemerPrefs.current().enabled) refreshNow()
+                    if (ZemerRemote.state.value.link == ZemerRemote.Link.CONNECTED && ZemerPrefs.current().enabled) kick.update { it + 1 }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -278,20 +336,49 @@ object ZemerLibrary {
 
     private fun saveSearched() = saveMap(SEARCHED_KEY, searchedAt)
 
-    private suspend fun refresh(approved: List<ZemerArtist>) {
+    /**
+     * Before each request to Zemer: waits while a song is being started (and, for an automatic read, while music plays). Throws
+     * [SyncPaused] when that takes too long, which ends the read without changing anything.
+     */
+    private suspend fun calm(force: Boolean) {
+        if (!ZemerRemote.waitQuiet(force)) throw SyncPaused()
+    }
+
+    /** Reads the library from Zemer. A read that has to wait too long for music is put off: nothing is changed and it is tried again later. */
+    private suspend fun refresh(approved: List<ZemerArtist>, force: Boolean) {
+        try {
+            readFromZemer(approved, force)
+        } catch (_: SyncPaused) {
+            _sync.update {
+                it.copy(
+                    syncing = false,
+                    problem = if (force) "Zemer is busy with music, so the sync was put off. It runs when the music has stopped, or press Sync again." else it.problem
+                )
+            }
+            DebugLog.d(DebugArea.ZEMER) { "The read of Zemer was put off: music is starting or playing. Nothing was changed; it is tried again later" }
+        }
+    }
+
+    private suspend fun readFromZemer(approved: List<ZemerArtist>, force: Boolean) {
+        val key = ZemerSyncPlan.approvedKey(approved.map { it.name })
         if (approved.isEmpty()) {
             val now = System.currentTimeMillis()
             _tracks.value = emptyList()
             _status.value = ""
             _sync.value = ZemerSync(false, now, 0, "")
+            okAt = now
+            syncedKey = key
+            forceNext.set(false)
             persist(now)
             return
         }
+        val began = System.currentTimeMillis()
+        DebugLog.d(DebugArea.ZEMER) { "Reading the library from Zemer for " + approved.size + " approved artist(s)" + (if (force) " (asked for with Sync)" else "") }
         _sync.update { it.copy(syncing = true, problem = "") }
         val display = HashMap<String, String>()
         for (a in approved) {
-            val key = ZemerRules.normalize(a.name)
-            if (key.isNotEmpty()) display[key] = a.name
+            val k = ZemerRules.normalize(a.name)
+            if (k.isNotEmpty()) display[k] = a.name
         }
         val names = display.keys.toSet()
         val out = ArrayList<MusicPlayer.Track>()
@@ -316,12 +403,14 @@ object ZemerLibrary {
         }
 
         // 1. Albums: every album of Zemer's library with an approved artist, its approved songs in the album's own order.
+        calm(force)
         val albums = ZemerRemote.children(ZemerRemote.ALBUMS).getOrNull()
         if (albums == null) failed++
         for (al in albums.orEmpty()) {
             if (!al.browsable || al.id.isBlank()) continue
             val whole = ZemerRules.normalize(al.subtitle)
             val ownerKey = ZemerRules.credits(al.subtitle).firstOrNull { it in names } ?: whole.takeIf { it in names } ?: continue
+            calm(force)
             val songs = ZemerRemote.children(al.id).getOrNull()
             if (songs == null) {
                 failed++
@@ -351,11 +440,13 @@ object ZemerLibrary {
         // 2 and 3. Each approved artist: its folder in Zemer (when it has a Zemer id), then Zemer's search for its name.
         for (a in approved) {
             if (!a.byName) {
+                calm(force)
                 val items = ZemerRemote.children(ZemerRemote.ARTISTS + "/" + a.id).getOrNull()
                 if (items == null) failed++ else collect(items)
             }
             val query = a.name.replace('/', ' ').trim()
             if (query.isNotEmpty()) {
+                calm(force)
                 val found = ZemerRemote.search(query).getOrNull()
                 if (found == null) failed++ else collect(found)
             }
@@ -363,31 +454,33 @@ object ZemerLibrary {
 
         // 3b. The rest of the albums already known: Zemer's search gives only its first page, so an album with more songs than that is
         // searched for by its own title (at most MAX_ALBUM_SEARCHES per sync, each album at most every 3 days). The songs found are
-        // filed below and, as they have no album yet, read by the albums step after it.
+        // filed below and, as they have no album yet, read by the albums step after it. The times of these searches are only kept
+        // once the list they went into has replaced the old one (a read that is put off part-way must not skip them for three days).
         loadSearched()
         val albumQueries = LinkedHashMap<String, String>()
         for (s in loose) {
             val album = ZemerAlbums.albumOf(ZemerPlan.songId(s.id)) ?: continue
-            val key = ZemerRules.normalize(album)
-            if (key.isEmpty() || key in albumQueries) continue
+            val k = ZemerRules.normalize(album)
+            if (k.isEmpty() || k in albumQueries) continue
             val who = ZemerNames.credits(s.subtitle).firstOrNull { ZemerRules.normalize(it) in names } ?: continue
-            albumQueries[key] = (album + " " + who).replace('/', ' ').trim()
+            albumQueries[k] = (album + " " + who).replace('/', ' ').trim()
         }
+        val searchedNow = HashMap<String, Long>()
         var albumSearches = 0
         val clock = System.currentTimeMillis()
-        for ((key, query) in albumQueries) {
+        for ((k, query) in albumQueries) {
             if (albumSearches >= MAX_ALBUM_SEARCHES) break
-            if (!ZemerProbePlan.due(searchedAt[key], clock, ALBUM_SEARCH_AGAIN_MS)) continue
+            if (!ZemerProbePlan.due(searchedAt[k], clock, ALBUM_SEARCH_AGAIN_MS)) continue
+            calm(force)
             albumSearches++
             val found = ZemerRemote.search(query).getOrNull()
             if (found == null) {
                 failed++
             } else {
                 collect(found)
-                searchedAt[key] = System.currentTimeMillis()
+                searchedNow[k] = System.currentTimeMillis()
             }
         }
-        if (albumSearches > 0) saveSearched()
 
         // Filing. The album of a song is the one learned from Zemer's queue (or given by Zemer). Each album is filed under ONE artist:
         // the album artist for Zemer's own albums, else the approved artist credited on most of its songs. Without this, an album
@@ -445,18 +538,23 @@ object ZemerLibrary {
         }
 
         // 4. Albums of the songs that have none yet: have Zemer build each artist's queue (not playing it) and read the albums from it.
-        // A container that was read recently is skipped: what it didn't give then it won't give now.
+        // A container that was read recently is skipped: what it didn't give then it won't give now. What a read learns goes into the
+        // remembered albums at once, so its time is kept even if the read is put off later.
         loadProbed()
         var probed = 0
         val unknown = out.filter { isLoose(it) }.groupBy { ZemerPlan.container(it.zemer) }
-        for ((container, group) in unknown) {
-            if (probed >= MAX_PROBES) break
-            if (!ZemerProbePlan.due(probedAt[container], System.currentTimeMillis(), PROBE_AGAIN_MS)) continue
-            if (!ZemerRemote.canProbe()) break
-            probed++
-            if (ZemerRemote.learnFrom(group.first().zemer)) probedAt[container] = System.currentTimeMillis()
+        try {
+            for ((container, group) in unknown) {
+                if (probed >= MAX_PROBES) break
+                if (!ZemerProbePlan.due(probedAt[container], System.currentTimeMillis(), PROBE_AGAIN_MS)) continue
+                calm(force)
+                if (!ZemerRemote.canProbe()) break
+                probed++
+                if (ZemerRemote.learnFrom(group.first().zemer)) probedAt[container] = System.currentTimeMillis()
+            }
+        } finally {
+            if (probed > 0) saveProbed()
         }
-        if (probed > 0) saveProbed()
         var list = tidy(out).distinctBy { it.id }
         val unsorted = list.count { isLoose(it) }
 
@@ -479,6 +577,15 @@ object ZemerLibrary {
         _tracks.value = list
         _status.value = problem
         _sync.value = ZemerSync(false, now, list.size, problem)
+        // The list has replaced the old one: remember when, for which artists, and the album searches it contains. After a read with a
+        // problem okAt is 0, so the next automatic read comes after half an hour, not at the next 15-minute check.
+        okAt = if (failed == 0) now else 0L
+        syncedKey = key
+        forceNext.set(false)
+        if (searchedNow.isNotEmpty()) {
+            searchedAt.putAll(searchedNow)
+            saveSearched()
+        }
         persist(now)
         EventLog.log(
             "Zemer",
@@ -486,6 +593,7 @@ object ZemerLibrary {
                 hiddenForGuest + " hidden for a guest artist, " + albumSearches + " album search(es)), " + unsorted + " without an album" +
                 if (failed > 0) ", $failed part(s) failed" else ""
         )
+        DebugLog.d(DebugArea.ZEMER) { "The read of Zemer took " + (System.currentTimeMillis() - began) / 1000 + " s; " + probed + " album read(s)" }
     }
 
     // ------------------------------------------------------------ saved copy
@@ -504,7 +612,11 @@ object ZemerLibrary {
         )
     }
 
-    /** The saved list, without the songs of artists that are no longer approved (a copy saved by an older version may still have them). */
+    /**
+     * The saved list, without the songs of artists that are no longer approved (a copy saved by an older version may still have them).
+     * It also brings back how old the list is and which artists it was read for; a copy saved by an older version has neither, so the
+     * first read after the update is due (once), and the age is kept from then on.
+     */
     private fun loadSaved() {
         if (!Prefs.ready) return
         val raw = Prefs.getCache(KEY) ?: return
@@ -514,12 +626,15 @@ object ZemerLibrary {
         val list = onlyApproved(saved, ZemerPrefs.current().approved)
         _tracks.update { cur -> if (cur.isEmpty()) list else cur }
         _sync.update { cur -> if (cur.at == 0L) ZemerSync(false, o.optLong("at"), list.size, "") else cur }
+        okAt = o.optLong("ok", 0L)
+        syncedKey = o.optString("k", "")
         if (list.size != saved.size) persist(o.optLong("at"))
     }
 
     /**
      * Saves the list as it is now. One save at a time, and each one reads the list only once it holds the lock, so the last save
      * always writes the newest list: before, two jobs saving at once could finish in the wrong order and leave an older list on disk.
+     * The age of the list and the artists it was read for are saved with it, so an app update or a reboot doesn't start over.
      */
     private fun persist(at: Long) {
         try {
@@ -527,7 +642,7 @@ object ZemerLibrary {
             synchronized(saveLock) {
                 val a = JSONArray()
                 _tracks.value.forEach { a.put(jsonOf(it)) }
-                Prefs.putCache(KEY, JSONObject().put("t", a).put("at", at).toString())
+                Prefs.putCache(KEY, JSONObject().put("t", a).put("at", at).put("ok", okAt).put("k", syncedKey).toString())
             }
         } catch (e: Exception) {
             EventLog.log("Zemer", "Couldn't save the list of Zemer songs")
