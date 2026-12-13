@@ -11,7 +11,8 @@ import org.junit.Test
 class HebrewWeekTest {
     private val day = LocalDate.of(2019, 11, 5)
 
-    // Seven consecutive evening-to-evening windows, as the photo code builds them.
+    // Seven consecutive evening-to-evening windows, as the photo code builds them:
+    // window 0 is Nov 2 18:00 to Nov 3 18:00, window 3 is Nov 5 18:00 to Nov 6 18:00, window 6 is Nov 8 18:00 to Nov 9 18:00.
     private val start = LocalDateTime.of(2019, 11, 2, 18, 0)
     private val windows = (0 until 7).map { start.plusDays(it.toLong()) to start.plusDays(it + 1L) }
 
@@ -46,8 +47,8 @@ class HebrewWeekTest {
         assertEquals(0, HebrewWeek.bucket(LocalDateTime.of(2019, 11, 3, 17, 59), windows))
         // The end of one window is the start of the next.
         assertEquals(1, HebrewWeek.bucket(LocalDateTime.of(2019, 11, 3, 18, 0), windows))
-        assertEquals(3, HebrewWeek.bucket(LocalDateTime.of(2019, 11, 5, 12, 0), windows))
-        assertEquals(6, HebrewWeek.bucket(LocalDateTime.of(2019, 11, 8, 17, 59), windows))
+        assertEquals(3, HebrewWeek.bucket(LocalDateTime.of(2019, 11, 5, 20, 0), windows))
+        assertEquals(6, HebrewWeek.bucket(LocalDateTime.of(2019, 11, 9, 17, 59), windows))
     }
 
     @Test

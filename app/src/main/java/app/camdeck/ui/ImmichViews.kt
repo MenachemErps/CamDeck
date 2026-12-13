@@ -55,7 +55,10 @@ import app.camdeck.AppState
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Placement
 import app.camdeck.data.Prefs
+import app.camdeck.info.HebSpan
+import app.camdeck.info.HebSpanPrefs
 import app.camdeck.info.HebrewDate
+import app.camdeck.info.HebrewWeek
 import app.camdeck.info.ImmichMemories
 import app.camdeck.info.PhotoGuard
 import app.camdeck.info.PhotoLabelPrefs
@@ -110,6 +113,8 @@ fun ImmichCard(modifier: Modifier) {
     val st by ImmichMemories.state.collectAsState()
     val keyTick by ImmichMemories.keyTick.collectAsState()
     val online by NetworkMonitor.online.collectAsState()
+    remember { HebSpanPrefs.load(); true }
+    val span by HebSpanPrefs.span.collectAsState()
     val configured = remember(keyTick, x.immichUrl) { ImmichMemories.configured() }
     LaunchedEffect(x.immichUrl, x.immichRange, x.immichMode, keyTick, online) {
         while (true) {
@@ -143,8 +148,10 @@ fun ImmichCard(modifier: Modifier) {
                 else if (x.immichMode == 1) "No photos for this Hebrew date"
                 else if (x.immichRange == 1) "No memories this week" else "No memories today",
                 st.status.ifBlank {
-                    if (x.immichMode == 1) "Nothing in Immich was taken on this Hebrew date in earlier years."
-                    else "Immich has no featured memories for this period."
+                    if (x.immichMode == 1) {
+                        if (span == HebSpan.DAY) "Nothing in Immich was taken on this Hebrew date in earlier years."
+                        else "Nothing in Immich was taken on this Hebrew date, or the days around it, in earlier years."
+                    } else "Immich has no featured memories for this period."
                 }
             )
             else -> {
@@ -419,10 +426,19 @@ fun ImmichSettings() {
     val checkN by ImmichMemories.checkHidden.collectAsState()
     remember { PhotoLabelPrefs.load(); true }
     val labelsOn by PhotoLabelPrefs.on.collectAsState()
+    remember { HebSpanPrefs.load(); true }
+    val span by HebSpanPrefs.span.collectAsState()
+    val spanMin by HebSpanPrefs.min.collectAsState()
     LaunchedEffect(Unit) {
         ImmichMemories.loadHiddenCount()
         ImmichMemories.privateAlbumNow()
         ImmichMemories.loadCheckCount()
+    }
+    // The list is updated once, a moment after the last change to these, never once per step of a slider (each update asks the
+    // server a question per earlier year). Not forced: nothing is asked unless one of them really changed the list.
+    LaunchedEffect(x.immichHebYears, x.immichHebPerYear, span, spanMin) {
+        delay(1_500)
+        ImmichMemories.refresh(context)
     }
     val hasKey = remember(keyTick) { ImmichMemories.hasKey() }
     var url by remember { mutableStateOf(x.immichUrl) }
@@ -476,13 +492,29 @@ fun ImmichSettings() {
         if (x.immichMode == 1) {
             SliderRow("Look back", x.immichHebYears, 3..40, 1, { "$it years" }) { v ->
                 ExtraPrefs.update { it.copy(immichHebYears = v) }
-                scope.launch { ImmichMemories.refresh(context) }
             }
             SliderRow("Most pictures from one year", x.immichHebPerYear, 1..20, 1, { "$it" }) { v ->
                 ExtraPrefs.update { it.copy(immichHebPerYear = v) }
-                scope.launch { ImmichMemories.refresh(context) }
             }
-            Hint("CamDeck works out the English date of today's Hebrew date in each earlier year, then asks Immich for the pictures taken that day. A Hebrew day runs from the evening before, following Clock \u2192 Moves to the next day, but the pictures on the dashboard change at midnight so they don't swap while you're looking at them in the evening. It asks once a day, one small question per year, with a short pause between them, and skips years before your oldest picture. If one year has more pictures than the limit above, they are spread evenly across the day. A date that doesn't exist in some year (30 Cheshvan, 30 Kislev) is skipped for that year.")
+            ChoiceRow(
+                "Pictures from",
+                listOf(
+                    HebSpan.DAY to "That day only",
+                    HebSpan.FALLBACK to "That day, or the week around it if there are few",
+                    HebSpan.WEEK to "The week around that day",
+                ),
+                span
+            ) { v -> HebSpanPrefs.setSpan(v) }
+            if (span == HebSpan.FALLBACK) {
+                SliderRow("Use the week when the day has fewer than", spanMin, HebrewWeek.MIN_RANGE, 1, { "$it pictures" }) { v ->
+                    HebSpanPrefs.setMin(v)
+                }
+            }
+            if (st.hebrew && st.hebWeek) {
+                Hint("Right now: the week around this date is shown. Each picture says which Hebrew date it was taken on.")
+            }
+            Hint("CamDeck works out the English date of today's Hebrew date in each earlier year, then asks Immich for the pictures taken that day. A Hebrew day runs from the evening before, following Clock \u2192 Moves to the next day, but the pictures on the dashboard change at midnight so they don't swap while you're looking at them in the evening. It asks once a day, one small question per year, with a short pause between them, and skips years before your oldest picture. If one year has more pictures than the limit above, they are spread evenly across the day. A date that doesn't exist in some year (30 Cheshvan, 30 Kislev) is skipped for that year. " +
+                "Pictures from: when the day itself gives few pictures (fewer than the number above), the week around the date (three days either side) is used instead, or always if you choose that. The week is asked as one question per year, so it adds at most one more question per year, and only on a day that came up short. The list updates once, a moment after you stop changing these.")
         } else {
             ChoiceRow("Memories from", listOf(0 to "Today", 1 to "The last 7 days"), x.immichRange) { range ->
                 ExtraPrefs.update { it.copy(immichRange = range) }
@@ -550,7 +582,7 @@ fun ImmichSettings() {
             "Put the pictures that are only for the family (swimming, bath time and the like) into one album in Immich, for " +
                 "example \u201CNot on dashboard\u201D, and choose it here. CamDeck reads only that album's list of pictures, each time it " +
                 "updates the photos, and never shows any of them. Pictures you add to the album later go at the next update (or tap " +
-                "Refresh now). If the album can't be read the first time, no photos are shown until it can. If it is deleted later, " +
+                "Refresh now). If the album can't be read the first time, no photos are shown until it can be. If it is deleted later, " +
                 "the pictures that were in it stay off and this card says so. The API key needs album.read for this."
         )
     }
