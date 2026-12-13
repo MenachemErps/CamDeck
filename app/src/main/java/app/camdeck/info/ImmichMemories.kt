@@ -57,6 +57,12 @@ import javax.crypto.spec.GCMParameterSpec
  *     an evening simcha lands on the right Hebrew day. That call needs the API key to have
  *     asset.read as well.
  *
+ *     How wide the search is ([HebSpan], Settings \u2192 Photos \u2192 Pictures from): the day only; the day, and the week around it
+ *     when the day gives fewer pictures than a chosen number (the default); or always the week. The week is the date and the
+ *     three days either side, asked as ONE question per earlier year, sorted into its days here (see [HebrewWeek]); each picture
+ *     is shown with its own Hebrew date. The choice is made once for the whole list, from the number of pictures the days
+ *     would show, so the extra questions are only asked on a day that came up short.
+ *
  *     The list itself changes at midnight: it is for the Hebrew date of today's daytime, so the
  *     pictures on the dashboard don't swap in the evening while the family is still looking at them.
  *
@@ -84,10 +90,10 @@ import javax.crypto.spec.GCMParameterSpec
  * passwords), never logged, never in backups or exports.
  *
  * Network use: memories mode downloads the list once a day (and again every 6 hours, or when you
- * tap Refresh). Hebrew-date mode asks one small question per earlier year, only when the Hebrew
- * date changes (at midnight) or after 24 hours, paced with a short pause between questions, and it
- * skips years before your oldest picture (checked once a week). If the server is down, the last list
- * and the saved pictures keep showing. Every picture download is paced by [NetBudget.bulk].
+ * tap Refresh). Hebrew-date mode asks one small question per earlier year (and, when the week is used, one more per
+ * year, a little bigger), only when the Hebrew date changes (at midnight) or after 24 hours, paced with a short pause
+ * between questions, and it skips years before your oldest picture (checked once a week). If the server is down, the last
+ * list and the saved pictures keep showing. Every picture download is paced by [NetBudget.bulk].
  *
  * Overnight preload: the small thumbnails are saved as soon as a list is built. The full-size
  * pictures (what the card slideshow and the viewer show) are downloaded between [NIGHT_START] and
@@ -141,12 +147,20 @@ object ImmichMemories {
         val week: Boolean = false,
         /** True when the list is for a Hebrew date rather than Immich's memories. */
         val hebrew: Boolean = false,
+        /** Hebrew-date mode: the list comes from the week around the date, not the day itself (see [HebSpan]). */
+        val hebWeek: Boolean = false,
     )
 
     /** An Immich album, for choosing the private album. [count] is how many pictures Immich says it holds. */
     data class Album(val id: String, val name: String, val count: Int)
 
     private class HebTag(val d: Int, val m: Int, val y: Int, val ago: Int)
+
+    /** The pictures for the Hebrew date, and whether they came from the week around it rather than the day itself. */
+    private class HebList(val photos: List<Photo>, val week: Boolean)
+
+    /** One earlier Hebrew year: how many years ago, its Hebrew year and month, and the civil date of the date being looked for. */
+    private class HebYear(val k: Int, val hy: Int, val month: Int, val day: LocalDate)
 
     private const val KEY_ALIAS = "camdeck_immich"
     private const val CACHE_KEY = "immich_memories"
@@ -835,7 +849,7 @@ object ImmichMemories {
             _state.value = State(
                 photos = list, updatedAt = o.optLong("at"),
                 forDate = o.optString("for").takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) },
-                week = o.optBoolean("week"), hebrew = o.optBoolean("heb"),
+                week = o.optBoolean("week"), hebrew = o.optBoolean("heb"), hebWeek = o.optBoolean("hw"),
             )
         } catch (_: Exception) {
         }
@@ -847,7 +861,7 @@ object ImmichMemories {
         Prefs.putCache(
             CACHE_KEY,
             JSONObject().put("photos", a).put("at", s.updatedAt).put("for", s.forDate?.toString() ?: "")
-                .put("week", s.week).put("heb", s.hebrew).put("sig", sig).toString()
+                .put("week", s.week).put("heb", s.hebrew).put("hw", s.hebWeek).put("sig", sig).toString()
         )
     }
 
@@ -884,7 +898,7 @@ object ImmichMemories {
     /**
      * Downloads the list when it is due, otherwise only the saved list is shown (no network at all).
      * Memories mode: a new day, 6 hours old, a different server or range, or [force]. Hebrew-date
-     * mode: a different Hebrew date (at midnight), different settings, 24 hours old, or [force].
+     * mode: a different Hebrew date (at midnight), different settings (including how wide the search is), 24 hours old, or [force].
      *
      * With a private album chosen, its picture ids are read first. If that fails and they were never read for this album,
      * every picture is taken off the dashboard (fail closed) until they can be read. If they were read before (for
@@ -911,7 +925,11 @@ object ImmichMemories {
             val target = if (hebrew) HebrewDate.partsOf(today) else null
             val album = privateAlbumNow()
             val tag = checkTag()
-            val sig = (if (target != null) "$base|heb|${target.year}.${target.month}.${target.day}|${x.immichHebYears}|${x.immichHebPerYear}|${s.hebChange}"
+            // How wide the Hebrew-date search is. Part of the signature, so changing it rebuilds the list.
+            HebSpanPrefs.load()
+            val span = HebSpanPrefs.span.value
+            val minDay = HebSpanPrefs.min.value
+            val sig = (if (target != null) "$base|heb|${target.year}.${target.month}.${target.day}|${x.immichHebYears}|${x.immichHebPerYear}|${s.hebChange}" + HebSpanPrefs.tag()
                 else "$base|$week") + "|p:" + (album?.id ?: "") + tag
             val cur = _state.value
             if (base.isEmpty()) return
@@ -955,10 +973,16 @@ object ImmichMemories {
             }
             val shown = _state.value
             _state.value = shown.copy(loading = true)
+            var usedWeek = false
             val raw = try {
                 withContext(Dispatchers.IO) {
-                    if (target != null) downloadHebrew(base, key, target, today, x.immichHebYears, x.immichHebPerYear, s)
-                    else download(base, key, today, week)
+                    if (target != null) {
+                        val r = downloadHebrew(base, key, target, today, x.immichHebYears, x.immichHebPerYear, s, span, minDay)
+                        usedWeek = r.week
+                        r.photos
+                    } else {
+                        download(base, key, today, week)
+                    }
                 }
             } catch (e: CancellationException) {
                 _state.value = _state.value.copy(loading = false)
@@ -983,14 +1007,14 @@ object ImmichMemories {
                 }
             } else raw
             val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew,
-                status = _privateProblem.value)
+                hebWeek = usedWeek, status = _privateProblem.value)
             _state.value = next
             try {
                 persist(next, sig)
             } catch (e: Exception) {
                 EventLog.log("Photos", "Couldn't save the photo list: ${e.javaClass.simpleName}")
             }
-            EventLog.log("Photos", "Immich photos: ${list.size} for " + if (hebrew) "the Hebrew date" else if (week) "the last 7 days" else "today")
+            EventLog.log("Photos", "Immich photos: ${list.size} for " + if (hebrew) (if (usedWeek) "the week around the Hebrew date" else "the Hebrew date") else if (week) "the last 7 days" else "today")
             try {
                 withContext(Dispatchers.IO) {
                     // The previous list's pictures go now, so the folder never holds more than the current list.
@@ -1098,7 +1122,8 @@ object ImmichMemories {
     /**
      * The span of one Hebrew day whose daytime is on the civil date [day]: from the evening before to
      * the evening of [day] (shkiah, or tzeis, as set in "Moves to the next day"), or the plain civil
-     * day when that is set to midnight. Without a location it falls back to 6 PM.
+     * day when that is set to midnight. Without a location it falls back to 6 PM. The windows of consecutive days join up
+     * (the end of one is the start of the next), which is what lets one question cover a whole week.
      */
     private fun window(day: LocalDate, mode: HebChange, lat: Double?, lon: Double?): Pair<LocalDateTime, LocalDateTime> {
         fun edge(d: LocalDate): LocalDateTime {
@@ -1155,16 +1180,26 @@ object ImmichMemories {
         return byYear.values.flatMap { sample(it, quota) }.take(MAX_PHOTOS)
     }
 
+    private fun count(n: Int, word: String): String = "$n " + if (n == 1) word else word + "s"
+
     /**
      * Pictures from the same Hebrew date in each of the last [years] Hebrew years. At most [perYear] from
      * any year, spread evenly across that day when there are more. Hidden and private-album pictures are left out
      * before sampling, so leaving one out lets another from that day take its place.
+     *
+     * [span] and [minDay] say how wide the search is (see [HebSpan]). The day is asked about first, one question per year, unless
+     * the week is always wanted. When the day gave fewer than [minDay] pictures in all (the number that would be shown), or the
+     * week is always wanted, the week around the date is asked about instead, again ONE question per year (the seven Hebrew days
+     * join up), and its pictures are sorted into their days here: each is shown with its own Hebrew date. The week is used for
+     * every year or for none, and the answers are held one year at a time, so the tablet and the server are never asked for more
+     * than one small answer at once. Any failure ends the whole refresh (the last saved list stays and it is tried again later).
      */
-    private suspend fun downloadHebrew(base: String, key: String, target: HebrewDate.Parts, today: LocalDate, years: Int, perYear: Int, s: AppSettings): List<Photo> {
+    private suspend fun downloadHebrew(
+        base: String, key: String, target: HebrewDate.Parts, today: LocalDate, years: Int, perYear: Int, s: AppSettings,
+        span: HebSpan, minDay: Int,
+    ): HebList {
         val earliest = earliestYear(base, key)
-        val out = ArrayList<Photo>()
-        val seen = HashSet<String>()
-        var asked = 0
+        val plan = ArrayList<HebYear>()
         for (k in 1..years) {
             val hy = target.year - k
             val month = HebrewDate.monthIn(hy, target.month)
@@ -1172,15 +1207,57 @@ object ImmichMemories {
             val day = HebrewDate.civilDate(hy, month, target.day) ?: continue
             if (!day.isBefore(today)) continue
             if (earliest != null && day.year < earliest) continue
-            val (from, to) = window(day, s.hebChange, s.weatherLat, s.weatherLon)
-            val found = searchWindow(base, key, from, to, 100).filter { usable(it, true) }
-            asked++
-            val tag = HebTag(target.day, month, hy, k)
-            sample(found, perYear).forEach { addAsset(it, 0, today, out, seen, tag) }
-            delay(150)   // a short pause between questions, so the server never sees a burst
+            plan.add(HebYear(k, hy, month, day))
         }
-        EventLog.log("Photos", "Hebrew date ${target.day}/${target.month}: asked Immich about $asked days, kept ${out.size} pictures")
-        return capPhotos(out).sortedWith(compareByDescending<Photo> { it.forDate }.thenBy { it.yearsAgo }.thenBy { it.takenAt })
+        val out = ArrayList<Photo>()
+        val seen = HashSet<String>()
+        var dayAsked = 0
+        var weekAsked = 0
+        // 1. The day itself in each earlier year (skipped when the week is always wanted).
+        val dayPicked = ArrayList<Pair<HebYear, List<JSONObject>>>()
+        if (span != HebSpan.WEEK) {
+            for (y in plan) {
+                val (from, to) = window(y.day, s.hebChange, s.weatherLat, s.weatherLon)
+                val found = searchWindow(base, key, from, to, HebrewWeek.DAY_SIZE).filter { usable(it, true) }
+                dayAsked++
+                dayPicked.add(y to sample(found, perYear))
+                delay(150)   // a short pause between questions, so the server never sees a burst
+            }
+        }
+        val dayCount = dayPicked.sumOf { it.second.size }
+        val useWeek = HebrewWeek.needsWeek(span, dayCount, minDay)
+        if (!useWeek) {
+            for ((y, items) in dayPicked) {
+                val tag = HebTag(target.day, y.month, y.hy, y.k)
+                items.forEach { addAsset(it, 0, today, out, seen, tag) }
+            }
+        } else {
+            // 2. The week around the date: one question per year, sorted into its days here.
+            for (y in plan) {
+                val days = HebrewWeek.days(y.day)
+                val windows = days.map { window(it, s.hebChange, s.weatherLat, s.weatherLon) }
+                val found = searchWindow(base, key, windows.first().first, windows.last().second, HebrewWeek.WEEK_SIZE)
+                    .filter { usable(it, true) }
+                weekAsked++
+                val byDay = List(days.size) { ArrayList<JSONObject>() }
+                for (item in found) {
+                    val t = HebrewWeek.parseTaken(item.optString("localDateTime").ifBlank { item.optString("fileCreatedAt") })
+                    byDay[if (t == null) HebrewWeek.HALF else HebrewWeek.bucket(t, windows)].add(item)
+                }
+                // Falling back: the date's own day first. Always the week: spread across all of it.
+                val chosen = HebrewWeek.pick(byDay, HebrewWeek.HALF, perYear, centerFirst = span == HebSpan.FALLBACK)
+                for ((i, item) in chosen) {
+                    // Each picture carries the Hebrew date of the day it was really taken on.
+                    val p = HebrewDate.partsOf(days[i])
+                    addAsset(item, 0, today, out, seen, HebTag(p.day, p.month, p.year, (target.year - p.year).coerceAtLeast(0)))
+                }
+                delay(250)   // a little longer: a week's answer is bigger than a day's
+            }
+        }
+        val asked = "asked Immich about " + count(dayAsked, "day") + if (weekAsked > 0) " and " + count(weekAsked, "week") else ""
+        val why = if (useWeek && span == HebSpan.FALLBACK) " (only $dayCount for the day itself, fewer than $minDay, so the week around it was used)" else ""
+        EventLog.log("Photos", "Hebrew date ${target.day}/${target.month}: $asked$why, kept ${out.size} pictures")
+        return HebList(capPhotos(out).sortedWith(compareByDescending<Photo> { it.forDate }.thenBy { it.yearsAgo }.thenBy { it.takenAt }), useWeek)
     }
 
     /** Checks the address and key without saving anything. Returns a line to show under the fields. */

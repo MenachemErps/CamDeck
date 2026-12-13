@@ -17,7 +17,7 @@ Detections from the tablet's own movement detection use a copy of the video pict
 
 ## What is saved
 
-Up to 24 recent detections (UniFi and the tablet's together) and their pictures, as `index.json` and one small JPEG each in `cacheDir/detections/`. That folder is part of the app's cache, so it survives app updates, is never part of Android's cloud backup, and may be cleared by Android if the tablet is very low on storage (the strip then simply starts empty). At start, those still within **Keep each detection for** (default 60 minutes) are put back in the strip, with their pictures; after that the folder mirrors the strip.
+Only as many as the strip can show. **Each camera keeps its newest "Most shown at once" detections plus 2 to spare** (so 4 to 10 per camera, 7 with the default of 5), UniFi's and the tablet's own alike, and never more than 24 in all however many cameras there are. They are saved as `index.json` and one small JPEG each in `cacheDir/detections/`. A busy camera can't crowd out a quiet one, because each camera is counted on its own. That folder is part of the app's cache, so it survives app updates, is never part of Android's cloud backup, and may be cleared by Android if the tablet is very low on storage (the strip then simply starts empty). At start, those still within **Keep each detection for** (default 60 minutes) are put back in the strip, with their pictures; after that the folder mirrors the strip, and anything older or beyond the limit is deleted at the next pass.
 
 It is built so it can't hurt anything else:
 
@@ -33,4 +33,4 @@ Not saved: the UniFi connection state, the "thumbnails work on this console" fla
 
 ## Picture labels in the photo viewer
 
-Separate from all of the above: **Settings → Photos → Picture labels** adds a small info button to the photo viewer that shows what Google ML Kit's image labeling recognises in the picture. See `info/PhotoLabels.kt`.
+Separate from all of the above: **Settings \u2192 Photos \u2192 Picture labels** adds a small info button to the photo viewer that shows what Google ML Kit's image labeling recognises in the picture. See `info/PhotoLabels.kt`.

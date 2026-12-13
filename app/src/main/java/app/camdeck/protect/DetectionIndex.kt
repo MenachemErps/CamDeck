@@ -18,16 +18,23 @@ data class SavedDetection(
 /**
  * The list of saved detections as text, and the rules for what is kept. Pure (no Android), so it is unit tested.
  * Reading never throws: anything unreadable gives an empty list or skips that one row.
+ *
+ * How many are kept: each camera's strip shows at most "Most shown at once" detections, so each camera keeps that many plus 2 to
+ * spare ([perCamera]), the newest ones; a few more than that is never useful after a restart. Never more than [ABS_MAX] in all,
+ * however many cameras there are.
  */
 object DetectionIndex {
     const val VERSION = 1
     const val INDEX_NAME = "index.json"
 
-    /** At most this many are kept in all (the strip itself shows at most 12 per source). */
-    const val MAX_ITEMS = 24
+    /** Never more than this in all. */
+    const val ABS_MAX = 24
 
     /** An index file bigger than this is ignored: it was not written by this code. */
     const val MAX_INDEX_BYTES = 200_000L
+
+    /** How many one camera keeps: what its strip can show (the setting is 2 to 8) plus 2 to spare. */
+    fun perCamera(maxShown: Int): Int = maxShown.coerceIn(2, 8) + 2
 
     /** A name that is safe as a file name, whatever the id contains. Empty when nothing usable is left. */
     fun fileName(id: String): String =
@@ -75,10 +82,20 @@ object DetectionIndex {
         }
     }
 
-    /** The newest [max] that are still within the keep time, newest first, one per id. */
-    fun keep(items: List<SavedDetection>, nowMs: Long, keepMinutes: Int, max: Int = MAX_ITEMS): List<SavedDetection> {
+    /**
+     * The newest [perCamera] of every camera, then the newest [max] of those, newest first. [items] must already be free of repeats.
+     * A busy camera can't crowd out a quiet one.
+     */
+    fun <T> newestPerCamera(items: List<T>, perCamera: Int, max: Int, cameraOf: (T) -> String, atOf: (T) -> Long): List<T> =
+        items.sortedByDescending(atOf).groupBy(cameraOf).values
+            .flatMap { it.take(perCamera.coerceAtLeast(1)) }
+            .sortedByDescending(atOf).take(max.coerceAtLeast(1))
+
+    /** The saved ones still within the keep time and the per-camera limit, newest first, one per id. */
+    fun keep(items: List<SavedDetection>, nowMs: Long, keepMinutes: Int, perCamera: Int, max: Int = ABS_MAX): List<SavedDetection> {
         val start = windowStart(nowMs, keepMinutes)
-        return items.filter { it.at >= start }.sortedByDescending { it.at }.distinctBy { it.id }.take(max)
+        val fresh = items.filter { it.at >= start }.sortedByDescending { it.at }.distinctBy { it.id }
+        return newestPerCamera(fresh, perCamera, max, { it.cameraId }, { it.at })
     }
 
     /** Names in the folder that nothing refers to any more (aged out, replaced, half-written): to be deleted. */
