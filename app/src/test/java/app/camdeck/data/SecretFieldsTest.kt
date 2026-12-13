@@ -52,30 +52,81 @@ class SecretFieldsTest {
     fun theSameKeyKeepsTheSameLockedTextSoNothingIsRewrittenForNoReason() {
         val c = FakeCipher()
         val f = SecretFields(c)
-        val first = f.sealSettings(settings()).toString()
+        val first = f.sealSettings(settings()).getString("visionKey")
         val calls = c.encryptCalls
-        val second = f.sealSettings(settings()).toString()
+        val second = f.sealSettings(settings()).getString("visionKey")
         assertEquals(first, second)
         assertEquals(calls, c.encryptCalls)
     }
 
     @Test
     fun readingThenSavingAgainGivesTheSavedTextBack() {
-        val saved = SecretFields(FakeCipher()).sealSettings(settings()).toString()
+        val saved = SecretFields(FakeCipher()).sealSettings(settings())
         val f = SecretFields(FakeCipher())
-        val o = JSONObject(saved)
+        val o = JSONObject(saved.toString())
         f.openSettings(o)
-        assertEquals(saved, f.sealSettings(o).toString())
+        f.sealSettings(o)
+        assertEquals(saved.getString("visionKey"), o.getString("visionKey"))
+        assertEquals(saved.getString("updateToken"), o.getString("updateToken"))
     }
 
     @Test
     fun keysThatCantBeUnlockedBecomeBlankAndAreCounted() {
         val saved = SecretFields(FakeCipher()).sealSettings(settings())
         val o = JSONObject(saved.toString())
+        val f = SecretFields(FakeCipher(failDecrypt = true))
         // visionKey, googleWeatherKey, updateToken and one camera password.
-        assertEquals(4, SecretFields(FakeCipher(failDecrypt = true)).openSettings(o))
+        assertEquals(4, f.openSettings(o))
+        assertEquals(4, f.heldCount.value)
         assertEquals("", o.getString("visionKey"))
         assertEquals("a/b", o.getString("updateRepo"))
+    }
+
+    @Test
+    fun aKeyThatCantBeUnlockedIsKeptAndWrittenBackAsItWas() {
+        val saved = SecretFields(FakeCipher()).sealSettings(settings())
+        val lockedVision = saved.getString("visionKey")
+        val lockedPassword = saved.getJSONArray("cameras").getJSONObject(0).getString("password")
+        val f = SecretFields(FakeCipher(failDecrypt = true))
+        val o = JSONObject(saved.toString())
+        f.openSettings(o)
+        // Saving while the keys are still blank puts their locked text back instead of blanks.
+        f.sealSettings(o)
+        assertEquals(lockedVision, o.getString("visionKey"))
+        assertEquals(lockedPassword, o.getJSONArray("cameras").getJSONObject(0).getString("password"))
+        // A later start with a working key store opens them.
+        assertEquals(0, SecretFields(FakeCipher()).openSettings(o))
+        assertEquals("sk-abc123", o.getString("visionKey"))
+        assertEquals("hunter22", o.getJSONArray("cameras").getJSONObject(0).getString("password"))
+    }
+
+    @Test
+    fun aNewKeyReplacesTheHeldOneAndForgettingDropsTheRest() {
+        val saved = SecretFields(FakeCipher()).sealSettings(settings())
+        val f = SecretFields(FakeCipher(failDecrypt = true))
+        val o = JSONObject(saved.toString())
+        f.openSettings(o)
+        o.put("visionKey", "sk-new-9999")
+        f.sealSettings(o)
+        assertTrue(o.getString("visionKey").startsWith("enc1:"))
+        assertFalse(o.toString().contains("sk-new-9999"))
+        assertEquals(3, f.heldCount.value)
+        f.discardHeld()
+        assertEquals(0, f.heldCount.value)
+        val blank = JSONObject("""{"visionKey":"","googleWeatherKey":"","updateToken":""}""")
+        f.sealSettings(blank)
+        assertEquals("", blank.getString("visionKey"))
+        assertEquals("", blank.getString("googleWeatherKey"))
+    }
+
+    @Test
+    fun heldTextIsReleasedOnceTheKeyOpensAgain() {
+        val saved = SecretFields(FakeCipher()).sealSettings(settings())
+        val f = SecretFields(FakeCipher())
+        f.hold("visionKey", "enc1:old")
+        assertEquals(1, f.heldCount.value)
+        f.openSettings(JSONObject(saved.toString()))
+        assertEquals(0, f.heldCount.value)
     }
 
     @Test

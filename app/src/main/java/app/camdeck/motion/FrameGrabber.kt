@@ -77,10 +77,12 @@ object FrameGrabber {
         }
     }
 
+    /** PixelCopy's own result codes: 1 unknown, 2 timeout, 3 no data yet, 4 source invalid, 5 destination invalid. */
     private fun copyError(code: Int): String = when (code) {
+        2 -> "the picture didn't arrive in time"
         3 -> "no picture yet"
-        4 -> "the screen is busy"
-        5 -> "the picture can't be read on this tablet"
+        4 -> "the video surface isn't ready"
+        5 -> "the picture couldn't be stored"
         else -> "the picture couldn't be read (code $code)"
     }
 

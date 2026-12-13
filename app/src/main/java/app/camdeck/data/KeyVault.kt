@@ -62,6 +62,8 @@ private object AiBackupKeySource : KeySource {
         val a = part.optJSONArray("list") ?: return 0
         val incoming = (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { AiBackup.fromJson(it) } }
         if (incoming.isEmpty()) return 0
+        // A locked copy of the same key that couldn't be opened is replaced by the restored one.
+        incoming.forEach { Secrets.fields.release("ai:" + it.id) }
         AiKeys.update { cur ->
             val byId = incoming.associateBy { it.id }
             cur.map { byId[it.id] ?: it } + incoming.filter { n -> cur.none { it.id == n.id } }
@@ -113,5 +115,16 @@ object KeyVault {
         var n = 0
         sources.forEach { s -> parts[s.id]?.let { p -> n += s.import(p) } }
         return n
+    }
+
+    /**
+     * Drops the locked keys that couldn't be unlocked (the "Forget them" button) and saves everything again without them.
+     * Until then they are kept as they were, so a start-up hiccup can't lose a key.
+     */
+    fun discardUnreadable() {
+        Secrets.fields.discardHeld()
+        try { Prefs.resave() } catch (_: Exception) { }
+        try { AiKeys.update { it } } catch (_: Exception) { }
+        try { ProtectPrefs.update { it } } catch (_: Exception) { }
     }
 }

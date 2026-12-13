@@ -6,7 +6,6 @@ import app.camdeck.util.SecretCipher
 import app.camdeck.util.SecretCodec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
 /**
@@ -15,11 +14,23 @@ import org.json.JSONObject
  *
  * The same text is not locked twice: a value that was locked or unlocked before keeps its locked text, so a slider moving
  * (which saves the settings on every step) doesn't ask the key store for anything and doesn't change the saved file when no
- * key changed. Pure given a [SecretCipher], so it is unit tested.
+ * key changed.
+ *
+ * A locked value that can't be unlocked (the key store isn't ready yet at start-up, or its key is gone after a reinstall) is
+ * never thrown away: it comes back blank in memory, but its locked text is *held* under a path and written back unchanged
+ * whenever the field is saved while still blank. So a hiccup at start-up can't destroy a key; the next start unlocks it. Typing
+ * a new key replaces the held one; [discardHeld] (the "Forget them" button) drops them for good.
+ *
+ * Pure given a [SecretCipher], so it is unit tested.
  */
 class SecretFields(private val cipher: SecretCipher?) {
     private val sealedOf = HashMap<String, String>()
     private val plainOf = HashMap<String, String>()
+    private val held = LinkedHashMap<String, String>()
+    private val _heldCount = MutableStateFlow(0)
+
+    /** How many saved secrets are being kept locked because they couldn't be unlocked. */
+    val heldCount: StateFlow<Int> = _heldCount
 
     @Synchronized
     fun sealValue(plain: String): String {
@@ -48,27 +59,68 @@ class SecretFields(private val cipher: SecretCipher?) {
         plainOf[sealed] = plain
     }
 
-    // ---- one field of one JSON object (the AI backup keys use this) ----
+    // ---- locked text that couldn't be unlocked ----
 
-    /** Locks [key] in [o] (when it has a value). Returns [o]. */
-    fun sealIn(o: JSONObject, key: String): JSONObject {
-        swap(o, key) { sealValue(it) }
+    @Synchronized
+    fun hold(path: String, locked: String) {
+        held[path] = locked
+        _heldCount.value = held.size
+    }
+
+    @Synchronized
+    fun heldText(path: String): String? = held[path]
+
+    @Synchronized
+    fun release(path: String) {
+        if (held.remove(path) != null) _heldCount.value = held.size
+    }
+
+    @Synchronized
+    fun heldPaths(prefix: String): List<String> = held.keys.filter { it.startsWith(prefix) }
+
+    @Synchronized
+    fun discardHeld() {
+        held.clear()
+        _heldCount.value = 0
+    }
+
+    // ---- one field of one JSON object ----
+
+    /**
+     * Locks [key] in [o] (when it has a value). A blank field that has locked text held under [path] gets that text back, so
+     * saving never loses it. Returns [o].
+     */
+    fun sealIn(o: JSONObject, key: String, path: String = key): JSONObject {
+        val plain = if (o.isNull(key)) "" else o.optString(key, "")
+        if (plain.isEmpty()) {
+            heldText(path)?.let { o.put(key, it) }
+            return o
+        }
+        release(path)
+        val sealed = sealValue(plain)
+        if (sealed != plain) o.put(key, sealed)
         return o
     }
 
-    /** Unlocks [key] in [o]. False when it was locked and couldn't be unlocked (it is blank now); true otherwise. */
-    fun openIn(o: JSONObject, key: String): Boolean {
-        var ok = true
-        swap(o, key) { t ->
-            when (val r = openValue(t)) {
-                is Opened.Value -> r.text
-                Opened.Unreadable -> {
-                    ok = false
-                    ""
-                }
+    /**
+     * Unlocks [key] in [o]. False when it was locked and couldn't be unlocked: it is blank now and its locked text is held under
+     * [path]. True otherwise.
+     */
+    fun openIn(o: JSONObject, key: String, path: String = key): Boolean {
+        if (o.isNull(key)) return true
+        val text = o.optString(key, "")
+        return when (val r = openValue(text)) {
+            is Opened.Value -> {
+                if (text != r.text) o.put(key, r.text)
+                release(path)
+                true
+            }
+            Opened.Unreadable -> {
+                o.put(key, "")
+                hold(path, text)
+                false
             }
         }
-        return ok
     }
 
     /** True when [key] holds a value that isn't locked (saved by an older version). */
@@ -82,38 +134,32 @@ class SecretFields(private val cipher: SecretCipher?) {
 
     /** Locks every secret in the settings document [o]. Returns [o]. */
     fun sealSettings(o: JSONObject): JSONObject {
-        eachSettingsField(o) { c, k -> sealIn(c, k) }
+        eachSettingsField(o) { c, k, p -> sealIn(c, k, p) }
         return o
     }
 
-    /** Unlocks every secret in [o]. Returns how many couldn't be unlocked (they are blank now). */
+    /** Unlocks every secret in [o]. Returns how many couldn't be unlocked (they are blank now and held). */
     fun openSettings(o: JSONObject): Int {
         var bad = 0
-        eachSettingsField(o) { c, k -> if (!openIn(c, k)) bad++ }
+        eachSettingsField(o) { c, k, p -> if (!openIn(c, k, p)) bad++ }
         return bad
     }
 
     /** True when some secret in [o] is saved without being locked. */
     fun hasPlain(o: JSONObject): Boolean {
         var any = false
-        eachSettingsField(o) { c, k -> if (isPlainIn(c, k)) any = true }
+        eachSettingsField(o) { c, k, _ -> if (isPlainIn(c, k)) any = true }
         return any
     }
 
-    private fun eachSettingsField(o: JSONObject, f: (JSONObject, String) -> Unit) {
-        for (k in SETTINGS_KEYS) f(o, k)
+    private fun eachSettingsField(o: JSONObject, f: (JSONObject, String, String) -> Unit) {
+        for (k in SETTINGS_KEYS) f(o, k, k)
         val cams = o.optJSONArray("cameras") ?: return
         for (i in 0 until cams.length()) {
             val c = cams.optJSONObject(i) ?: continue
-            for (k in CAMERA_KEYS) f(c, k)
+            val id = c.optString("id", "").ifBlank { "#$i" }
+            for (k in CAMERA_KEYS) f(c, k, "camera:$id:$k")
         }
-    }
-
-    private fun swap(o: JSONObject, key: String, change: (String) -> String) {
-        if (o.isNull(key)) return
-        val old = o.optString(key, "")
-        val new = change(old)
-        if (new != old) o.put(key, new)
     }
 
     companion object {
@@ -132,14 +178,5 @@ object Secrets {
 
 /** How many saved secrets couldn't be unlocked at start (usually after a reinstall), so Settings can say so. */
 object SecretStatus {
-    private val _unreadable = MutableStateFlow(0)
-    val unreadable: StateFlow<Int> = _unreadable
-
-    fun add(n: Int) {
-        if (n > 0) _unreadable.update { it + n }
-    }
-
-    fun clear() {
-        _unreadable.value = 0
-    }
+    val unreadable: StateFlow<Int> get() = Secrets.fields.heldCount
 }
