@@ -23,7 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      # Full history and tags: the release notes list the changes since the previous release.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Restore host names stripped by some upload tools
         id: urls
@@ -109,16 +112,36 @@ jobs:
           name: CamDeck-1.0.${{ github.run_number }}
           path: CamDeck-*.apk
 
+      # What's new: one line per change since the previous release (merged pull request titles, or commit titles), which
+      # the app shows in Settings -> Updates before installing. Bot commits ([skip ci]) are left out. If anything here
+      # fails, the release still goes out with a plain note.
+      - name: Release notes
+        id: notes
+        if: steps.key.outputs.signed == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PREV=$(gh release list --limit 1 --exclude-drafts --json tagName --jq '.[0].tagName // empty' 2>/dev/null || true)
+          if [ -n "$PREV" ] && git rev-parse -q --verify "refs/tags/$PREV" >/dev/null; then
+            git log --no-merges --pretty=format:'%s%n' "$PREV..HEAD" > raw.txt || true
+          else
+            git log --no-merges --pretty=format:'%s%n' -n 15 > raw.txt || true
+          fi
+          grep -v '\[skip ci\]' raw.txt | sed -E 's/ \(#[0-9]+\)$//' | sed '/^[[:space:]]*$/d' | head -n 40 | sed 's/^/- /' > notes.md || true
+          if [ ! -s notes.md ]; then echo "- Maintenance build." > notes.md; fi
+          cat notes.md
+
       - name: Publish GitHub release
         id: release
         if: steps.key.outputs.signed == 'true' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          [ -s notes.md ] || echo "- Maintenance build." > notes.md
           gh release create "v1.0.${{ github.run_number }}" CamDeck-*.apk \
             --target "${{ github.sha }}" \
             --title "CamDeck 1.0.${{ github.run_number }}" \
-            --notes "Automated build."
+            --notes-file notes.md
 
       # One issue called "Build failing" is kept open while the build is broken: each failure adds a comment to it, and the next
       # passing build on main closes it. (Before this there was a new issue for every failed run.)

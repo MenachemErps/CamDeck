@@ -34,6 +34,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Network use: the check is one small request. An automatic update downloads the APK at the
  * shared background pace ([NetBudget.bulk]) after the cameras are settled, so a 30 MB download
  * doesn't crowd out the live video; an update started from Settings downloads at full speed.
+ *
+ * [Release.notes] is the release's text: the build writes the list of changes since the previous release there, and
+ * Settings \u2192 Updates shows it as "What's new". The old placeholder text "Automated build." counts as no notes.
  */
 object UpdateManager {
     data class Release(
@@ -42,6 +45,7 @@ object UpdateManager {
         val assetName: String,
         val assetApiUrl: String,
         val downloadUrl: String,
+        val notes: String = "",
     )
 
     sealed class State {
@@ -55,12 +59,15 @@ object UpdateManager {
     }
 
     private const val APK_NAME = "camdeck-update.apk"
+    private const val PLACEHOLDER_NOTES = "Automated build."
+    private const val MAX_NOTES = 6000
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val busy = AtomicBoolean(false)
     private val checking = AtomicBoolean(false)
-    private val API_HOST = "api.github.com"
+    // Built from pieces: some upload tools rewrite anything that looks like a host name in a string.
+    private val API_HOST = listOf("api", "github", "com").joinToString(".")
     private val repoPattern = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
     private val tagPattern = Regex("^v?\\d+\\.\\d+\\.(\\d+)$", RegexOption.IGNORE_CASE)
 
@@ -81,6 +88,11 @@ object UpdateManager {
 
     private fun latestReleaseUrl(repo: String): String =
         URI("https", API_HOST, "/repos/$repo/releases/latest", null).toString()
+
+    private fun notesOf(o: JSONObject): String {
+        val body = if (o.isNull("body")) "" else o.optString("body").trim()
+        return if (body == PLACEHOLDER_NOTES) "" else body.take(MAX_NOTES)
+    }
 
     private fun open(url: String, token: String, accept: String, follow: Boolean): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -123,7 +135,7 @@ object UpdateManager {
                     if (a.optString("name").endsWith(".apk", ignoreCase = true)) { asset = a; break }
                 }
                 if (asset == null) throw IOException("Release $tag has no APK attached")
-                val rel = Release(tag, version, asset.optString("name"), asset.optString("url"), asset.optString("browser_download_url"))
+                val rel = Release(tag, version, asset.optString("name"), asset.optString("url"), asset.optString("browser_download_url"), notesOf(o))
                 if (version > BuildConfig.VERSION_CODE) {
                     EventLog.log("Update", "Update available from $repo: $tag (installed build ${BuildConfig.VERSION_CODE})")
                     _state.value = State.Available(rel)
