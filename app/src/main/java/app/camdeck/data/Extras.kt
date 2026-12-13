@@ -31,6 +31,10 @@ data class Extras(
     val immichHebYears: Int = 25,
     /** Hebrew-date mode: most pictures taken from any one year. */
     val immichHebPerYear: Int = 6,
+    /** Photo check on the tablet (ML Kit) before pictures are shown. Off = ML Kit is never started. */
+    val immichCheck: Boolean = false,
+    /** How sure the check must be (percent) before it keeps a picture off. */
+    val immichCheckLevel: Int = 60,
     val cardOrder: List<String> = emptyList(),
     val homeGrid: Boolean = true,
     val homeTiles: List<HomeTile> = emptyList(),
@@ -55,6 +59,7 @@ data class Extras(
         .put("immichPlacement", immichPlacement.name).put("immichUrl", immichUrl)
         .put("immichRange", immichRange).put("immichSlideSec", immichSlideSec).put("immichCardDp", immichCardDp)
         .put("immichMode", immichMode).put("immichHebYears", immichHebYears).put("immichHebPerYear", immichHebPerYear)
+        .put("immichCheck", immichCheck).put("immichCheckLevel", immichCheckLevel)
         .put("cardOrder", org.json.JSONArray(cardOrder))
         .put("homeGrid", homeGrid)
         .put("homeTiles", HomeLayout.toJson(homeTiles))
@@ -101,6 +106,8 @@ data class Extras(
                 immichMode = o.optInt("immichMode", d.immichMode).coerceIn(0, 1),
                 immichHebYears = o.optInt("immichHebYears", d.immichHebYears).coerceIn(3, 40),
                 immichHebPerYear = o.optInt("immichHebPerYear", d.immichHebPerYear).coerceIn(1, 20),
+                immichCheck = o.optBoolean("immichCheck", d.immichCheck),
+                immichCheckLevel = o.optInt("immichCheckLevel", d.immichCheckLevel).coerceIn(40, 90),
                 cardOrder = o.optJSONArray("cardOrder")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.distinct() } ?: d.cardOrder,
                 homeGrid = o.optBoolean("homeGrid", d.homeGrid),
                 homeTiles = HomeLayout.fromJson(o.optJSONArray("homeTiles")),
