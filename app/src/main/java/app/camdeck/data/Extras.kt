@@ -19,6 +19,8 @@ data class Extras(
     val vortTestMode: Boolean = false,
     val inviteDailyLimit: Int = 0,
     val inviteMonthlyLimit: Int = 0,
+    /** Test: the Aa button in the invitation camera reads English cards on the tablet (ML Kit) instead of the AI. */
+    val inviteMlKitTest: Boolean = false,
     val musicCacheMb: Int = 1024,
     val immichPlacement: Placement = Placement.OFF,
     val immichUrl: String = "",
@@ -55,6 +57,7 @@ data class Extras(
         .put("musicBlockBeforeMin", musicBlockBeforeMin).put("musicBlockAfterMin", musicBlockAfterMin)
         .put("zShabbosDays", zShabbosDays).put("zMotzeiMin", zMotzeiMin).put("vortTestMode", vortTestMode)
         .put("inviteDailyLimit", inviteDailyLimit).put("inviteMonthlyLimit", inviteMonthlyLimit)
+        .put("inviteMlKitTest", inviteMlKitTest)
         .put("musicCacheMb", musicCacheMb)
         .put("immichPlacement", immichPlacement.name).put("immichUrl", immichUrl)
         .put("immichRange", immichRange).put("immichSlideSec", immichSlideSec).put("immichCardDp", immichCardDp)
@@ -97,6 +100,7 @@ data class Extras(
                 vortTestMode = o.optBoolean("vortTestMode", d.vortTestMode),
                 inviteDailyLimit = o.optInt("inviteDailyLimit", d.inviteDailyLimit).coerceAtLeast(0),
                 inviteMonthlyLimit = o.optInt("inviteMonthlyLimit", d.inviteMonthlyLimit).coerceAtLeast(0),
+                inviteMlKitTest = o.optBoolean("inviteMlKitTest", d.inviteMlKitTest),
                 musicCacheMb = o.optInt("musicCacheMb", d.musicCacheMb).coerceIn(0, 8192),
                 immichPlacement = enumOr(o.optString("immichPlacement"), d.immichPlacement),
                 immichUrl = o.optString("immichUrl", d.immichUrl),

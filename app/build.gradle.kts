@@ -115,6 +115,9 @@ dependencies {
     // Photos: optional on-tablet photo check. Bundled model (works offline, no Google Play services download).
     // Its automatic start-up is removed in the manifest, so it only runs when the check is switched on.
     implementation("com.google.mlkit:image-labeling:17.0.9")
+    // Invitation scanner TEST: read English invitations on the tablet (Latin script only, bundled model).
+    // Only runs when the test reader is switched on in Settings and chosen in the camera (Aa).
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
