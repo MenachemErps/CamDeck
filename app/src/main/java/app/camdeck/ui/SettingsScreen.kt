@@ -566,6 +566,7 @@ private fun KioskSection(activity: MainActivity, s: AppSettings) {
     val bucket = remember(tick, refresh) { KioskHelper.standbyBucket(activity) }
     var showRemoveOwner by remember { mutableStateOf(false) }
     var pinDraft by remember { mutableStateOf("") }
+    var pinAgain by remember { mutableStateOf("") }
     SectionHeader("Always on", "Keep CamDeck on screen and return to the display after inactivity.")
     SettingsCard {
         SliderRow("Go back to the main screen after no touch for", s.homeReturnSec, 0..600, 15,
@@ -616,11 +617,17 @@ private fun KioskSection(activity: MainActivity, s: AppSettings) {
         Hint("Samsung's app pin is lost on reboot. Device-owner mode can re-pin automatically.")
         ThinDivider()
         Text(if (s.pin.isBlank()) "Settings PIN: not set" else "Settings PIN: set", color = Palette.Text, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(pinDraft, { v -> pinDraft = v.filter { it.isDigit() }.take(8) }, label = { Text("New PIN (4\u20138 digits)") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(10.dp))
-            Button(onClick = { Prefs.update { it.copy(pin = pinDraft) }; pinDraft = ""; Toast.makeText(activity, "PIN saved", Toast.LENGTH_SHORT).show() }, enabled = pinDraft.length >= 4) { Text("Save") }
+        // Typed twice, and only saved when both match, so one mistyped digit can't lock you out of Settings.
+        OutlinedTextField(pinDraft, { v -> pinDraft = v.filter { it.isDigit() }.take(8); AppState.touch() }, label = { Text("New PIN (4\u20138 digits)") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(pinAgain, { v -> pinAgain = v.filter { it.isDigit() }.take(8); AppState.touch() }, label = { Text("Type it again") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+        if (pinAgain.isNotEmpty() && pinAgain != pinDraft) Text("The two PINs don't match", color = Palette.Bad, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+            Button(onClick = {
+                Prefs.update { it.copy(pin = pinDraft) }; pinDraft = ""; pinAgain = ""
+                Toast.makeText(activity, "PIN saved", Toast.LENGTH_SHORT).show()
+            }, enabled = pinDraft.length >= 4 && pinDraft == pinAgain) { Text("Save") }
             if (s.pin.isNotBlank()) {
                 Spacer(Modifier.width(6.dp)); TextButton(onClick = { Prefs.update { it.copy(pin = "") } }) { Text("Remove") }
             }
