@@ -70,6 +70,12 @@ data class Place(val name: String, val detail: String, val lat: Double, val lon:
  * Every source is turned into the same Weather object, then cleaned up the same way: a rain or
  * snow icon is only kept when rain is actually likely (see [clean]).
  *
+ * Day or night (sun or moon icon): the Weather Service's "daytime" flag means 6 AM to 6 PM, not the real sun, so a
+ * clear December evening at 5 PM showed a sun and a clear July evening at 7 PM a moon. Its hours and "now" are now
+ * judged by the calculated sunrise and sunset ([SunCalc.isDaylight]). For every source, "now" is checked again against
+ * today's sunrise and sunset each time the forecast is cleaned up, so a forecast saved in daylight doesn't keep its sun
+ * after dark when the app restarts.
+ *
  * Hours: every hour the source gives is kept, up to [MAX_HOURS] (Open-Meteo: 10 days, the Weather
  * Service: about 7, Google: 24 because each extra page is a billed call), so tapping a day in the
  * forecast can show that day's hours. The hourly strips on screen still show only the next 48.
@@ -206,7 +212,9 @@ object WeatherRepository {
             val p = hourly.getJSONObject(i)
             val t = OffsetDateTime.parse(p.getString("startTime")).atZoneSameInstant(zone).toLocalDateTime()
             val pct = p.optJSONObject("probabilityOfPrecipitation")?.let { if (it.isNull("value")) 0 else it.optInt("value") } ?: 0
-            hours += HourForecast(t, nwsCode(p.optString("shortForecast")), p.optDouble("temperature"), pct, p.optBoolean("isDaytime", true), -1.0)
+            // The middle of the hour decides: the hour of sunset shows the sun only if most of it is still light.
+            val day = SunCalc.isDaylight(t.plusMinutes(30), lat, lon) ?: p.optBoolean("isDaytime", true)
+            hours += HourForecast(t, nwsCode(p.optString("shortForecast")), p.optDouble("temperature"), pct, day, -1.0)
             if (hours.size >= MAX_HOURS) break
         }
         // Daily periods come as day / night pairs ("Tonight" first in the evening).
@@ -238,7 +246,7 @@ object WeatherRepository {
             temp = first?.temp ?: 0.0,
             feelsLike = first?.temp ?: 0.0,
             code = first?.code ?: 3,
-            isDay = first?.isDay ?: true,
+            isDay = SunCalc.isDaylight(LocalDateTime.now(), lat, lon) ?: first?.isDay ?: true,
             wind = wind,
             humidity = humidity,
             hours = hours,
@@ -376,9 +384,23 @@ object WeatherRepository {
     private fun isWet(code: Int) = code in 51..67 || code in 71..86 || code in 95..99
 
     /**
+     * Is it light now, by the forecast's own sunrise and sunset for today? When those aren't today's (an old saved
+     * forecast, a source without them), the source's own answer stays.
+     */
+    private fun dayNow(w: Weather): Boolean {
+        val rise = w.sunrise ?: return w.isDay
+        val set = w.sunset ?: return w.isDay
+        val now = LocalDateTime.now()
+        val today = now.toLocalDate()
+        if (rise.toLocalDate() != today || set.toLocalDate() != today) return w.isDay
+        return !now.isBefore(rise) && now.isBefore(set)
+    }
+
+    /**
      * Weather models often mark a whole day (or hour) as "rain" for a trace that never reaches the
      * ground. A rain/snow icon is kept only when [rainWorthShowing]; otherwise it becomes cloudy.
      * "Now" is checked against the next two hours, and today against the hours still to come.
+     * Day or night for "now" is checked against today's sunrise and sunset ([dayNow]).
      */
     private fun clean(w: Weather): Weather {
         val hours = w.hours.map { h -> if (isWet(h.code) && !rainWorthShowing(h.precipPct, h.precipAmount, w.fahrenheit)) h.copy(code = 3) else h }
@@ -392,7 +414,7 @@ object WeatherRepository {
         val nowPct = rainChanceAhead(wh, 2)
         val nowAmt = rainAmountAhead(wh, 2)
         val code = if (isWet(w.code) && !rainWorthShowing(nowPct, nowAmt, w.fahrenheit)) 3 else w.code
-        return w.copy(hours = hours, days = days, code = code, condText = if (code != w.code) "" else w.condText)
+        return w.copy(hours = hours, days = days, code = code, isDay = dayNow(w), condText = if (code != w.code) "" else w.condText)
     }
 
     suspend fun search(query: String): List<Place> {

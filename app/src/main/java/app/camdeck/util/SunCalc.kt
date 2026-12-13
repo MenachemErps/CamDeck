@@ -18,8 +18,8 @@ import kotlin.math.tan
  * "Almanac for Computers" (1990), good to about a minute at mid latitudes.
  *
  * Used as the last fallback when no zmanim source has today's times (internet down, cache from
- * another day), so the Hebrew date still rolls over at shkiah / tzeis, and to give the National
- * Weather Service forecast a sunrise and sunset.
+ * another day), so the Hebrew date still rolls over at shkiah / tzeis, to give the National
+ * Weather Service forecast a sunrise and sunset, and to tell day from night for its icons.
  *
  * Checked against published tables for New York City (Dec 7 2026): sunset 16:28:27 (tables: 4:28 PM),
  * sunrise 07:05:51 (7:06 AM), sun 8.5 degrees down 17:13:30 (OU "Tzeis 8.5": 5:13 PM).
@@ -70,6 +70,30 @@ object SunCalc {
     fun sunset(date: LocalDate, lat: Double, lon: Double): LocalDateTime? = time(date, lat, lon, SUNRISE_SUNSET, rising = false)
 
     fun tzeis(date: LocalDate, lat: Double, lon: Double): LocalDateTime? = time(date, lat, lon, TZEIS_8_5, rising = false)
+
+    /**
+     * True between sunrise and sunset at [at] (tablet's time zone), false outside it. Null when there is no sunrise or sunset
+     * around then (polar day or night), so the caller keeps whatever its source said.
+     *
+     * The daylight of one day can cross local midnight when the time zone is far from the place (a US evening on a tablet set
+     * to UTC: sunset 00:31 the next day). [time] keeps every event on the date asked for, so such a sunset comes back as
+     * 00:31 the same morning, before sunrise. Each day's sunset is therefore moved to after its sunrise, and the previous
+     * day's daylight is checked too, since it may run past midnight into [at]'s date.
+     */
+    fun isDaylight(at: LocalDateTime, lat: Double, lon: Double): Boolean? {
+        val today = daylightSpan(at.toLocalDate(), lat, lon)
+        val yesterday = daylightSpan(at.toLocalDate().minusDays(1), lat, lon)
+        if (today == null && yesterday == null) return null
+        return listOfNotNull(today, yesterday).any { (rise, set) -> !at.isBefore(rise) && at.isBefore(set) }
+    }
+
+    /** Sunrise and the sunset after it for [date]'s daylight; null in polar day or night. */
+    private fun daylightSpan(date: LocalDate, lat: Double, lon: Double): Pair<LocalDateTime, LocalDateTime>? {
+        val rise = sunrise(date, lat, lon) ?: return null
+        var set = sunset(date, lat, lon) ?: return null
+        if (!set.isAfter(rise)) set = set.plusDays(1)
+        return rise to set
+    }
 
     private fun rad(d: Double) = Math.toRadians(d)
     private fun deg(r: Double) = Math.toDegrees(r)
