@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import app.camdeck.info.LabelText
 import app.camdeck.protect.Focus
+import app.camdeck.util.DebugArea
+import app.camdeck.util.DebugLog
 import app.camdeck.util.EventLog
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.common.MlKit
@@ -36,7 +38,8 @@ import kotlin.coroutines.resumeWithException
  *  - the picture it was given is never recycled or changed (the detection still shows it); only its own crop is freed.
  *
  * Speed: Google gives no figures for ML Kit labeling, so it is timed here. The first looks and any slow one are written to
- * Settings \u2192 Diagnostics, and [line] (shown under the switch in Settings) holds the latest result and the average.
+ * Settings \u2192 Diagnostics, and [line] (shown under the switch in Settings) holds the latest result and the average. With "Movement
+ * detection on this tablet" switched on in More logging ([DebugLog]), every look is written, with its time, and so is every skipped one.
  */
 object DetectionLabeler {
     private const val TAG = "Motion"
@@ -89,8 +92,14 @@ object DetectionLabeler {
      * except to cancel.
      */
     suspend fun kindOf(context: Context, picture: Bitmap, focus: Focus?): DetectionKinds.Kind? {
-        if (off) return null
-        if (!lock.tryLock()) return null
+        if (off) {
+            DebugLog.d(DebugArea.MOTION) { "A look was skipped: naming switched itself off after repeated errors" }
+            return null
+        }
+        if (!lock.tryLock()) {
+            DebugLog.d(DebugArea.MOTION) { "A look was skipped: another look is still running" }
+            return null
+        }
         var labeler: ImageLabeler? = null
         var crop: Bitmap? = null
         val t0 = SystemClock.elapsedRealtime()
@@ -107,7 +116,7 @@ object DetectionLabeler {
             fails = 0
             val items = labels.map { it.text to it.confidence }
             val kind = DetectionKinds.classify(items)
-            note(items, kind, SystemClock.elapsedRealtime() - t0)
+            note(items, kind, SystemClock.elapsedRealtime() - t0, crop != null)
             return kind
         } catch (e: CancellationException) {
             throw e
@@ -128,7 +137,7 @@ object DetectionLabeler {
         }
     }
 
-    private fun note(items: List<Pair<String, Float>>, kind: DetectionKinds.Kind, ms: Long) {
+    private fun note(items: List<Pair<String, Float>>, kind: DetectionKinds.Kind, ms: Long, cropped: Boolean) {
         looks++
         totalMs += ms
         val text = LabelText.line(items.map { LabelText.Item(it.first, it.second) }, 4)
@@ -136,10 +145,15 @@ object DetectionLabeler {
         if (looks <= LOG_FIRST || ms > SLOW_MS) {
             EventLog.log(TAG, "Looked at a movement picture: " + text + " -> " + kind.name.lowercase() + " (" + ms + " ms)")
         }
+        DebugLog.d(DebugArea.MOTION) {
+            "Look " + looks + ": " + text + " -> " + kind.name.lowercase() + " in " + ms + " ms (" + (if (cropped) "the moving part" else "the whole picture") +
+                "; " + items.size + " label(s) at 45% or more)"
+        }
     }
 
     private fun noteFailure(why: String) {
         fails++
+        DebugLog.d(DebugArea.MOTION) { "A look failed (" + why + "); " + fails + " in a row" }
         if (fails == 1) EventLog.log(TAG, "Couldn't tell what moved: " + why)
         if (fails >= MAX_FAILS && !off) {
             off = true

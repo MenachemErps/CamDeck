@@ -11,6 +11,8 @@ import app.camdeck.protect.Detection
 import app.camdeck.protect.DetectionFocus
 import app.camdeck.protect.Focus
 import app.camdeck.protect.ProtectPrefs
+import app.camdeck.util.DebugArea
+import app.camdeck.util.DebugLog
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -51,6 +53,10 @@ import java.util.UUID
  *  - a picture that can't be read (some tablets don't allow it) slows the checks to one every 30 s instead of retrying hard;
  *  - the checks slow down by themselves when one takes long (the wait is at least four times what the last one cost);
  *  - it waits while the app is in the background, the camera isn't live or the camera isn't on screen.
+ *
+ * With "Movement detection on this tablet" switched on in Settings \u2192 Diagnostics \u2192 More logging ([DebugLog]), it also writes why checks
+ * wait, a summary every 30 seconds, lighting changes, movement held back by the quiet time, and every detection. Off, that costs a
+ * handful of additions per check.
  */
 object MotionEngine {
     private const val TAG = "Motion"
@@ -63,6 +69,7 @@ object MotionEngine {
     private const val SLOW_AFTER_FAILS = 10
     private const val SLOW_WAIT_MS = 30_000L
     private const val MAX_WAIT_MS = 4_000L
+    private const val BEAT_MS = 30_000L
 
     /** After an ignored movement the next one may be looked at this long after it, not after the whole quiet time. */
     private const val IGNORED_RETRY_MS = 3_000L
@@ -85,7 +92,10 @@ object MotionEngine {
         try {
             MotionAiPrefs.load()
             users[cameraId] = (users[cameraId] ?: 0) + 1
-            if (jobs[cameraId]?.isActive != true) jobs[cameraId] = scope.launch { runCamera(app, cameraId) }
+            if (jobs[cameraId]?.isActive != true) {
+                jobs[cameraId] = scope.launch { runCamera(app, cameraId) }
+                DebugLog.d(DebugArea.MOTION) { "Camera " + cameraId.take(8) + ": detection started" }
+            }
         } catch (e: Throwable) {
             EventLog.log(TAG, "Couldn't start: " + e.javaClass.simpleName)
         }
@@ -98,6 +108,7 @@ object MotionEngine {
                     users.remove(cameraId)
                     jobs.remove(cameraId)?.cancel()
                     LocalMotion.setStatus(cameraId, "")
+                    DebugLog.d(DebugArea.MOTION) { "Camera " + cameraId.take(8) + ": detection stopped (no tile is showing it)" }
                 } else {
                     users[cameraId] = left
                 }
@@ -117,6 +128,13 @@ object MotionEngine {
         var lastPruneAt = 0L
         var lastEvent = ""
         var wait = 500L
+        // For the optional detailed log: why checks are waiting, and a summary every 30 seconds.
+        var lastWhy = ""
+        var beatAt = SystemClock.elapsedRealtime()
+        var beatChecks = 0
+        var beatCost = 0L
+        var beatMax = 0L
+        var beatChanged = 0f
         while (currentCoroutineContext().isActive) {
             val cfg = LocalMotionPrefs.config.value[cameraId] ?: MotionCamera()
             if (!cfg.enabled) {
@@ -128,6 +146,10 @@ object MotionEngine {
             try {
                 if (!AppState.activityStarted.value) {
                     LocalMotion.setStatus(cameraId, "Paused while the app is in the background")
+                    if (lastWhy != "background") {
+                        lastWhy = "background"
+                        DebugLog.d(DebugArea.MOTION) { "Camera " + cameraId.take(8) + ": checks wait, the app is in the background" }
+                    }
                     wait = 2_000L
                     continue
                 }
@@ -135,6 +157,12 @@ object MotionEngine {
                 if (session == null) {
                     LocalMotion.setStatus(cameraId, "Waiting for a live picture from the camera")
                     analyzer?.reset()
+                    if (lastWhy != "nolive") {
+                        lastWhy = "nolive"
+                        DebugLog.d(DebugArea.MOTION) {
+                            "Camera " + cameraId.take(8) + ": checks wait, there is no live picture on screen (the camera isn't playing, isn't live yet, or isn't on the home screen)"
+                        }
+                    }
                     wait = 2_000L
                     continue
                 }
@@ -147,10 +175,21 @@ object MotionEngine {
                     if (grabFails == SLOW_AFTER_FAILS) {
                         EventLog.log(TAG, session.camera.name + ": can't read the picture (" + grab.error + "); checking less often")
                     }
+                    if (lastWhy != "grab") {
+                        lastWhy = "grab"
+                        DebugLog.d(DebugArea.MOTION) { session.camera.name + ": the picture couldn't be read (" + grab.error + "); fails in a row: " + grabFails }
+                    }
                     wait = if (grabFails >= SLOW_AFTER_FAILS) SLOW_WAIT_MS else 1_000L
                     continue
                 }
+                if (grabFails > 0) {
+                    DebugLog.d(DebugArea.MOTION) { session.camera.name + ": the picture can be read again after " + grabFails + " failed tries" }
+                }
                 grabFails = 0
+                if (lastWhy.isNotEmpty()) {
+                    DebugLog.d(DebugArea.MOTION) { session.camera.name + ": checking again (it was waiting: " + lastWhy + ")" }
+                    lastWhy = ""
+                }
                 val w = bmp.width
                 val h = bmp.height
                 val luma = FrameGrabber.luma(bmp)
@@ -167,6 +206,11 @@ object MotionEngine {
                 val canLine = before - lastLineAt >= LINE_COOLDOWN_MS
                 val wantBox = (canZone || canLine) && (ai.crop || ai.tag)
                 val r = withContext(Dispatchers.Default) { a.step(luma, params, clockMs, wantBox) }
+                if (r.lightChange) {
+                    DebugLog.d(DebugArea.MOTION) {
+                        session.camera.name + ": a lighting change (" + "%.0f".format(r.changedRatio * 100) + "% of the picture changed at once); the background is reset and nothing is reported for a few checks"
+                    }
+                }
 
                 val wall = System.currentTimeMillis()
                 var label: String? = null
@@ -174,6 +218,11 @@ object MotionEngine {
                     label = "Line crossed"
                 } else if (r.zoneActive && wall - lastZoneAt >= cfg.cooldownSec * 1000L) {
                     label = "Motion"
+                }
+                if (label == null && (r.zoneActive || r.crossing != 0)) {
+                    DebugLog.d(DebugArea.MOTION) {
+                        session.camera.name + ": movement seen (" + "%.1f".format(r.zoneRatio * 100) + "% of the watched area) but it is within the quiet time"
+                    }
                 }
                 if (label != null) {
                     val added = report(app, session, cameraId, label, wall, r.box)
@@ -197,6 +246,24 @@ object MotionEngine {
                 errors = 0
                 val cost = SystemClock.elapsedRealtime() - t0
                 wait = maxOf(cfg.everyMs.toLong(), minOf(MAX_WAIT_MS, cost * 4))
+
+                // The 30-second summary for the detailed log (the counting is a few additions; the line is built only when it is on).
+                beatChecks++
+                beatCost += cost
+                if (cost > beatMax) beatMax = cost
+                if (r.changedRatio > beatChanged) beatChanged = r.changedRatio
+                val tNow = SystemClock.elapsedRealtime()
+                if (tNow - beatAt >= BEAT_MS) {
+                    DebugLog.d(DebugArea.MOTION) {
+                        session.camera.name + ": last " + (tNow - beatAt) / 1000 + " s: " + beatChecks + " checks, average " + beatCost / beatChecks +
+                            " ms, slowest " + beatMax + " ms, most changed " + "%.1f".format(beatChanged * 100) + "% of the picture; the next check in " + wait + " ms"
+                    }
+                    beatAt = tNow
+                    beatChecks = 0
+                    beatCost = 0L
+                    beatMax = 0L
+                    beatChanged = 0f
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -223,6 +290,10 @@ object MotionEngine {
         val pic: Bitmap? = FrameGrabber.grab(session.player.view, PICTURE_W).bitmap
         val focus: Focus? = if (pic != null) CropMath.focus(box, pic.width, pic.height) else null
         val id = "local-" + UUID.randomUUID()
+        DebugLog.d(DebugArea.MOTION) {
+            session.camera.name + ": reporting '" + label + "'; box " + (box?.joinToString(",") { "%.2f".format(it) } ?: "none") +
+                "; zoom " + (if (focus != null) "yes" else "no") + "; picture " + (if (pic != null) pic.width.toString() + "x" + pic.height else "none")
+        }
         var title = label
         var person = false
         if (ai.keepOnlyAlive && pic != null) {
@@ -232,6 +303,7 @@ object MotionEngine {
                 if (ignoredCount == 1 || ignoredCount % 25 == 0) {
                     EventLog.log(TAG, session.camera.name + ": movement ignored (only plants, shadows or objects in it); " + ignoredCount + " so far")
                 }
+                DebugLog.d(DebugArea.MOTION) { session.camera.name + ": movement ignored (only plants, shadows or objects); " + ignoredCount + " so far" }
                 return false
             }
             title = DetectionKinds.title(label, kind)
