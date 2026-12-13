@@ -730,6 +730,8 @@ private fun BackupSection(activity: MainActivity, s: AppSettings) {
     var importText by remember { mutableStateOf("") }
     SectionHeader("Backup", "Save cameras, layout and events for a reinstall or a second tablet.")
     AutoBackupSettings(activity)
+    // The API keys are kept out of the settings backup, so they have their own passphrase-locked file (ui/KeyVaultSettings.kt).
+    KeyVaultSettings()
     SectionHeader("Copy and paste", "Send the settings as text, or paste them back in.")
     SettingsCard {
         Hint("The export includes stream URLs, camera logins and events, but not the GitHub token or API keys. Invitation photos, music and Shabbos-lock settings aren't included. Keep it private.")
