@@ -231,18 +231,20 @@ class MotionAnalyzerTest {
     }
 
     @Test
-    fun aSpeckTooSmallToBeAThingGivesNoBox() {
+    fun scatteredSpecksAreReportedButGiveNoBoxBecauseNoneOfThemIsAThing() {
         val p = params()
-        val a = MotionAnalyzer(w, h)
-        a.step(flat(100), p, 0L)
-        // Eight single pixels, none touching another: many changed pixels but no blob of the minimum size.
+        // Fourteen single pixels on a diagonal, none touching another by an edge: enough changed pixels to be reported,
+        // but no group of them is as big as the minimum blob.
         fun specks(): IntArray {
             val f = flat(100)
-            for (i in 0 until 8) f[(2 + i * 3) * w + (2 + i * 4)] = 220
+            for (i in 0 until 14) f[(1 + 2 * i) * w + (1 + 2 * i)] = 220
             return f
         }
+        val a = MotionAnalyzer(w, h)
+        a.step(flat(100), p, 0L)
         a.step(specks(), p, 500L, wantBox = true)
         val r = a.step(specks(), p, 1000L, wantBox = true)
+        assertTrue(r.zoneActive)
         assertNull(r.box)
     }
 }
