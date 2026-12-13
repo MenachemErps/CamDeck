@@ -15,11 +15,12 @@ data class Focus(val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
 
 /**
  * Which part of its picture the small thumbnail of a detection shows (the movement, with room around it), by detection id. Kept
- * beside the detection list instead of inside [Detection] so the UniFi code is untouched. Bounded (the newest [MAX] ids), saved with
- * the other saved detections ([DetectionStore]) and gone when they are. Never throws.
+ * beside the detection list instead of inside [Detection] so the UniFi code is untouched. Bounded (the newest [MAX] ids: enough for the
+ * tablet's own detections of every camera at 30 shown each), saved with the other saved detections ([DetectionStore]) and gone when they
+ * are. Never throws.
  */
 object DetectionFocus {
-    private const val MAX = 64
+    private const val MAX = 128
     private val map = LinkedHashMap<String, Focus>()
 
     @Synchronized

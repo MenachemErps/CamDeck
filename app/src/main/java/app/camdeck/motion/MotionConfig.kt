@@ -3,6 +3,7 @@ package app.camdeck.motion
 import android.content.Context
 import app.camdeck.protect.Detection
 import app.camdeck.protect.DetectionFocus
+import app.camdeck.protect.DetectionLimits
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -153,7 +154,12 @@ object LocalMotionPrefs {
 object LocalMotion {
     /** Detections from this tablet carry this in front of the CamDeck camera's id, so they never mix with Protect's. */
     const val ID_PREFIX = "local:"
-    private const val MAX_KEPT = 12
+
+    /**
+     * Most of the tablet's own detections kept at once, in all cameras. Each holds a 480-pixel picture (about half a megabyte), so this
+     * is at most about 20 MB. Before, 12: with the strip able to show 30, the strip couldn't have shown more than 12.
+     */
+    private const val MAX_KEPT = 40
 
     fun detectionCameraId(cameraId: String): String = ID_PREFIX + cameraId
 
@@ -164,7 +170,7 @@ object LocalMotion {
     val status: StateFlow<Map<String, String>> = _status
 
     fun add(d: Detection, keepMinutes: Int) {
-        val cutoff = System.currentTimeMillis() - keepMinutes.coerceIn(10, 240) * 60_000L
+        val cutoff = System.currentTimeMillis() - DetectionLimits.keepMs(keepMinutes)
         _detections.update { list -> (listOf(d) + list).filter { it.at >= cutoff }.sortedByDescending { it.at }.take(MAX_KEPT) }
     }
 
@@ -186,7 +192,7 @@ object LocalMotion {
     }
 
     fun prune(keepMinutes: Int) {
-        val cutoff = System.currentTimeMillis() - keepMinutes.coerceIn(10, 240) * 60_000L
+        val cutoff = System.currentTimeMillis() - DetectionLimits.keepMs(keepMinutes)
         _detections.update { list -> if (list.all { it.at >= cutoff }) list else list.filter { it.at >= cutoff } }
     }
 
