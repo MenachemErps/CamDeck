@@ -20,6 +20,13 @@ import java.util.concurrent.Executors
  * screen was being drawn, and again every time the screen came back on or a setting changed.
  * Each camera still gets its own player; the per-camera choices (TCP, audio, buffer) are set on
  * each stream, not on the engine.
+ *
+ * Ghosting: moving things used to leave smeared, see-through trails. That came from VLC's "hurry up"
+ * decoding (--skip-frames and the software decoder's hurry-up mode): when a frame runs late it skips
+ * part of the decoding work (loop filter, IDCT, whole reference frames), and every following frame is
+ * built on that damaged picture until the next keyframe. Now every frame is decoded fully; a frame
+ * that is too late to show is dropped whole (--drop-late-frames), which at worst looks like a brief
+ * stutter, never like a ghost.
  */
 internal object VlcEngine {
     @Volatile private var instance: LibVLC? = null
@@ -29,7 +36,10 @@ internal object VlcEngine {
             context.applicationContext,
             arrayListOf(
                 "--drop-late-frames",
-                "--skip-frames",
+                "--no-skip-frames",
+                "--no-avcodec-hurry-up",
+                "--avcodec-skip-frame=0",
+                "--avcodec-skip-idct=0",
                 // UniFi/4K keyframes are bigger than live555's default buffer ("frame too large" stalls)
                 "--rtsp-frame-buffer-size=1000000",
                 // Live cameras: don't let VLC's clock smoothing hold pictures back. When a camera's
