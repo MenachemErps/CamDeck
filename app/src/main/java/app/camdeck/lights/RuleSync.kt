@@ -58,6 +58,10 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  * switch: if the switch's own ON fired in the middle of a preset, the preset's safety check would see the light come on and switch it
  * off again. The presets run in this app: when the tablet is off the switch's rules still fire, at the level last set.
  *
+ * No preset is made inside the Shabbos / Yom Tov window ([LightPlanner.locked]: CamDeck writes nothing to the switches then, and a
+ * preset is a write): not at its planned time ([outsideLock]), not as a retry, and it is checked again right before each attempt. An
+ * ON that falls inside the window therefore comes up at the level last set before it.
+ *
  * Only network failures (no answer, refused, timed out) mark a switch as unreachable and start a search for its new address. Any
  * other failure is reported as an error and logged, so a bug never turns into a network scan on every sync.
  */
@@ -167,7 +171,7 @@ object RuleSync {
             if (r.stoppedForLock) stopped = true
             reports[dev.id] = r
         }
-        if (rules.isNotEmpty()) schedulePresets(events)
+        if (rules.isNotEmpty()) schedulePresets(events) { planner.locked(it) }
         val liveRules = rules.map { it.id }.toSet()
         runDirect(soon, ldt, { it.ruleId in liveRules && it.deviceId in ids }) { planner.locked(it) }
 
@@ -461,6 +465,12 @@ object RuleSync {
         return out.sortedWith(compareBy({ it.at }, { it.deviceId }))
     }
 
+    /**
+     * The changes of [acts] that don't fall inside the Shabbos / Yom Tov window ([locked]). A brightness change is a write to the
+     * switch, and CamDeck writes nothing to the switches then (pure, unit-tested).
+     */
+    internal fun outsideLock(acts: List<Act>, locked: (LocalDateTime) -> Boolean): List<Act> = acts.filter { !locked(it.at) }
+
     /** Until when a preset that found the light on keeps trying: [PRESET_GAP_MIN] before the switch's next ON (pure, unit-tested). */
     internal fun litRetryUntil(a: Act, events: List<RuleEvent>): LocalDateTime {
         val nextOn = events.filter { it.deviceId == a.deviceId && it.on && it.at.isAfter(a.at) }.minOfOrNull { it.at }
@@ -477,7 +487,10 @@ object RuleSync {
         }
     }
 
-    /** After a restart during Shabbos (when nothing is written) the brightness changes still need to run. */
+    /**
+     * After a restart the brightness changes that are still ahead need to run. Those that fall inside the Shabbos / Yom Tov window are
+     * left out ([schedulePresets]): nothing is written to the switches then.
+     */
     fun ensurePresets(cfg: LightConfig, planner: LightPlanner) {
         if (synchronized(presetLock) { presetJob?.isActive == true }) return
         val rules = LightStore.rules.value.filter { it.enabled && it.actions.isNotEmpty() }
@@ -485,7 +498,7 @@ object RuleSync {
         val ldt = LocalDateTime.now()
         val ids = distinctSwitches(cfg.devices.filter { it.legacy }).first.map { it.id }.toSet()
         val comp = RuleCompiler.compile(rules, PlannerCalendar(planner), ldt, ldt.plusDays(7))
-        schedulePresets(comp.events.filter { it.deviceId in ids })
+        schedulePresets(comp.events.filter { it.deviceId in ids }) { planner.locked(it) }
     }
 
     /** The switch for a preset, or null when presets should stop (lighting off, rules mode off) or the switch is gone. */
@@ -495,8 +508,13 @@ object RuleSync {
         return cfg.devices.firstOrNull { it.id == id && it.legacy }
     }
 
-    private fun schedulePresets(events: List<RuleEvent>) {
-        val acts = presetPlan(events, LocalDateTime.now())
+    /**
+     * Runs the brightness changes for [events]. A change is a write to the switch, so none is made inside the Shabbos / Yom Tov window
+     * ([locked]): those are left out of the plan ([outsideLock]), and the window is checked again right before each attempt, in case
+     * the times were worked out again since the plan was made.
+     */
+    private fun schedulePresets(events: List<RuleEvent>, locked: (LocalDateTime) -> Boolean) {
+        val acts = outsideLock(presetPlan(events, LocalDateTime.now()), locked)
         synchronized(presetLock) {
             presetJob?.cancel()
             presetJob = scope.launch {
@@ -508,6 +526,10 @@ object RuleSync {
                     val dev = presetDevice(a.deviceId) ?: continue
                     var lit = false
                     for (attempt in 0..BACKOFF.size) {
+                        if (locked(LocalDateTime.now())) {
+                            LightStore.appendLog("${dev.name}: brightness not set to ${a.level}%, because Shabbos / Yom Tov has started")
+                            break
+                        }
                         try {
                             lit = !applyAct(dev.ip, a)
                             break
@@ -525,17 +547,21 @@ object RuleSync {
                     // so the next sync's plan cancels it.
                     if (lit) {
                         val until = litRetryUntil(a, events)
-                        launch { presetWhenOff(a, until) }
+                        launch { presetWhenOff(a, until, locked) }
                     }
                 }
             }
         }
     }
 
-    private suspend fun presetWhenOff(a: Act, until: LocalDateTime) {
+    private suspend fun presetWhenOff(a: Act, until: LocalDateTime, locked: (LocalDateTime) -> Boolean) {
         while (LocalDateTime.now().plusNanos(LIT_POLL_MS * 1_000_000).isBefore(until)) {
             delay(LIT_POLL_MS)
             val dev = presetDevice(a.deviceId) ?: return
+            if (locked(LocalDateTime.now())) {
+                LightStore.appendLog("${dev.name}: brightness not set to ${a.level}%, because Shabbos / Yom Tov has started")
+                return
+            }
             try {
                 if (applyAct(dev.ip, a)) return
             } catch (e: kotlinx.coroutines.CancellationException) {
