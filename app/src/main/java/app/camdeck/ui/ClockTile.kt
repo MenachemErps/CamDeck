@@ -35,11 +35,10 @@ private const val INFO_MAX = 4
  * scrolls, and lines that don't fit shrink ([ShrinkToFit]) instead of being cut off.
  *
  * Wide clock (Dec 13, owner: "the Hebrew stuff is floating around in the box, not neat next to the date"): the time stands
- * alone, then a thin divider, then a date column. The column has the English date on top and, under it, the Hebrew date
- * followed on the same line by the important calendar items (parsha, holiday, Rosh Chodesh, Chanukah day...) as small
- * squared boxes. When they don't fit on that line they wrap under it, starting at the column's left edge ([DateColumn]).
- * Before, the items were centered in all the space left over in the block, so they floated away from the date. The fact /
- * vort buttons stay at the block's end.
+ * alone, then a thin divider, then a date column: the English date, the Hebrew date under it, and under that the important
+ * calendar items (parsha, holiday, Rosh Chodesh, Chanukah day...) as small squared boxes on their own row, wrapping from
+ * the column's left edge ([DateColumn]). Owner, later Dec 13: the items go together on the bottom row, not beside the
+ * Hebrew date. The fact / vort buttons stay at the block's end.
  *
  * Narrow clock: time, date and Hebrew date stacked; the items and buttons in a row under it, items from the left edge.
  */
@@ -99,8 +98,12 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                     ShrinkToFit {
                                         Text(clock.date, fontSize = dateSize, lineHeight = dateSize * 1.15f, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (s.showHebrewDate) {
-                                            val chipSize = ((if (inlineEvent) 11f else 12f) * ClockText.PARSHA.scale(x.textSizes)).sp
-                                            DateColumn(hebrewLine, hebSize, infoTexts, timeColors.ink, chipSize)
+                                            Text(hebrewLine, fontSize = hebSize, lineHeight = hebSize * 1.15f, fontWeight = FontWeight.SemiBold,
+                                                style = Bidi.style(hebrewLine), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (infoTexts.isNotEmpty()) {
+                                                val chipSize = ((if (inlineEvent) 11f else 12f) * ClockText.PARSHA.scale(x.textSizes)).sp
+                                                DateColumn(infoTexts, timeColors.ink, chipSize)
+                                            }
                                         }
                                     }
                                 }
@@ -146,15 +149,13 @@ private fun ClockTime(clock: GridClockContent, timeSize: TextUnit, ampmSize: Tex
 }
 
 /**
- * The Hebrew date followed, on the same line, by the calendar items as squared boxes. Items that don't fit wrap onto the
- * next line, starting at the left edge, so everything stays lined up under the English date.
+ * The calendar items as squared boxes on their own row under the Hebrew date, side by side from the left edge. Items that
+ * don't fit wrap onto the next line, so everything stays lined up under the dates.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DateColumn(hebrew: String, hebSize: TextUnit, items: List<String>, ink: Color, chipSize: TextUnit) {
-    FlowRow(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(hebrew, fontSize = hebSize, lineHeight = hebSize * 1.15f, fontWeight = FontWeight.SemiBold, style = Bidi.style(hebrew),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.CenterVertically))
+private fun DateColumn(items: List<String>, ink: Color, chipSize: TextUnit) {
+    FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         items.forEach { InfoSquare(it, ink, chipSize, Modifier.align(Alignment.CenterVertically)) }
     }
 }
