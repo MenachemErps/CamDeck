@@ -87,8 +87,9 @@ private fun timeText(ms: Long, use24h: Boolean): String =
 
 /**
  * Recent UniFi detections as a column of thumbnails along one side of the camera (like the Protect app's timeline),
- * newest on top, each with its time. Tap one to see it larger; tap again (or wait) to close. Hidden on small tiles,
- * when the feature is off, and when there's nothing recent.
+ * newest on top, each with its time. Tap one to see it larger; tap again to close it, or it closes by itself after
+ * the "close the big picture after" setting (30 s by default). Hidden on small tiles, when the feature is off, and
+ * when there's nothing recent.
  *
  * The filtered list is remembered until the detections or the settings change, so the camera tile redrawing (its
  * LIVE label, a status change) doesn't filter the list and format every time again.
@@ -122,8 +123,10 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
             }
             val shown = items.firstOrNull { it.id == open }
             if (shown != null) {
-                LaunchedEffect(shown.id) {
-                    delay(20_000)
+                // Closes by itself so a picture left open never keeps covering the camera.
+                val closeAfterMs = cfg.closeSeconds.coerceIn(5, 300) * 1000L
+                LaunchedEffect(shown.id, closeAfterMs) {
+                    delay(closeAfterMs)
                     open = null
                 }
                 DetectionLarge(shown, use24h, Modifier.align(Alignment.Center).fillMaxWidth(0.6f)) { open = null }
