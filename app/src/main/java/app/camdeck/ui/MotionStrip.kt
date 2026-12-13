@@ -50,6 +50,8 @@ import app.camdeck.motion.MotionAiPrefs
 import app.camdeck.motion.MotionEngine
 import app.camdeck.protect.Detection
 import app.camdeck.protect.DetectionFocus
+import app.camdeck.protect.DetectionGroupPrefs
+import app.camdeck.protect.DetectionGrouping
 import app.camdeck.protect.DetectionStore
 import app.camdeck.protect.Focus
 import app.camdeck.protect.ProtectEvents
@@ -118,6 +120,11 @@ private fun timeText(ms: Long, use24h: Boolean): String =
  * is switched on for the camera. Tap one to see it larger; tap again to close it, or it closes by itself after the
  * "close the big picture after" setting (30 s by default). Hidden on small tiles and when there's nothing recent.
  *
+ * One picture per visit (Settings \u2192 Cameras \u2192 UniFi detections): when Protect sends several detections of one camera for one visit,
+ * the strip can show all of them (the default), only the first or only the latest ([DetectionGrouping]). That is applied to the UniFi
+ * detections before the list is cut to "Most shown at once", so with one picture per visit that number counts visits, not pictures.
+ * Detections the tablet found itself are never combined.
+ *
  * With "Zoom the small picture onto the movement" on (Settings \u2192 Cameras \u2192 What moved), a thumbnail of a detection the tablet found
  * shows the part of the picture where the movement is; the big picture is always the whole frame.
  *
@@ -130,12 +137,14 @@ private fun timeText(ms: Long, use24h: Boolean): String =
 @Composable
 fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    remember { LocalMotionPrefs.init(context); MotionAiPrefs.load(); true }
+    remember { LocalMotionPrefs.init(context); MotionAiPrefs.load(); DetectionGroupPrefs.load(); true }
     val cfg by ProtectPrefs.config.collectAsState()
     val all by ProtectEvents.detections.collectAsState()
     val local by LocalMotion.detections.collectAsState()
     val motion by LocalMotionPrefs.config.collectAsState()
     val ai by MotionAiPrefs.config.collectAsState()
+    val groupMode by DetectionGroupPrefs.mode.collectAsState()
+    val groupSec by DetectionGroupPrefs.windowSec.collectAsState()
     val motionOn = motion[cameraId]?.enabled == true
     DisposableEffect(cameraId, motionOn) {
         val stop = if (motionOn) MotionEngine.attach(context.applicationContext, cameraId) else null
@@ -143,12 +152,14 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
     }
     var open by remember { mutableStateOf<String?>(null) }
     val link = cfg.linkFor(cameraId)
-    val items = remember(all, local, cfg, cameraId, motionOn) {
+    val items = remember(all, local, cfg, cameraId, motionOn, groupMode, groupSec) {
         val fromProtect = if (!cfg.ready || link.isEmpty()) emptyList() else all.filter {
             (link == "*" || it.cameraId == link) && (!cfg.peopleOnly || it.person)
         }
+        // One picture per visit is decided before the list is cut to the "Most shown at once" number, so that number counts visits.
+        val visits = DetectionGrouping.collapse(fromProtect, groupMode, groupSec, { it.cameraId }, { it.at })
         val fromTablet = if (motionOn) local.filter { it.cameraId == LocalMotion.detectionCameraId(cameraId) } else emptyList()
-        (fromProtect + fromTablet).sortedByDescending { it.at }.take(cfg.maxShown.coerceIn(1, 8))
+        (visits + fromTablet).sortedByDescending { it.at }.take(cfg.maxShown.coerceIn(1, 8))
     }
     if (items.isEmpty()) return
     val manyCameras = remember(items) { items.map { it.cameraId }.distinct().size > 1 }

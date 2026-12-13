@@ -96,6 +96,9 @@ fun ProtectEventsSettings(s: AppSettings) {
                 ProtectPrefs.update { it.copy(closeSeconds = v) }
             }
             Hint("Tap a detection to see it larger. The big picture closes by itself after this time, or tap it to close it sooner.")
+            ThinDivider()
+            DetectionGroupSettings()
+            ThinDivider()
             SwitchRow("Accept the console's own certificate", "UniFi consoles use a self-signed certificate. Turn off only if yours has a trusted one.", cfg.trustSelfSigned) { v ->
                 ProtectPrefs.update { it.copy(trustSelfSigned = v) }
             }
