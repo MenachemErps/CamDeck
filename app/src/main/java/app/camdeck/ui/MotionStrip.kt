@@ -44,6 +44,7 @@ import app.camdeck.motion.LocalMotion
 import app.camdeck.motion.LocalMotionPrefs
 import app.camdeck.motion.MotionEngine
 import app.camdeck.protect.Detection
+import app.camdeck.protect.DetectionStore
 import app.camdeck.protect.ProtectEvents
 import app.camdeck.protect.ProtectPrefs
 import app.camdeck.protect.StripSide
@@ -57,13 +58,27 @@ import java.util.Locale
 /**
  * Keeps the UniFi detection feed running while the display is on screen and the feature is on. Placed once, on the
  * dashboard. Off, or with no address or key, it doesn't connect at all.
+ *
+ * It also starts the saving of recent detections ([DetectionStore], docs/detections.md) while UniFi detections or movement
+ * detection is on, so the strip is still there after the app restarts or updates, and removes what it saved when both are off.
  */
 @Composable
 fun ProtectEventsRunner() {
     val context = LocalContext.current
-    remember { ProtectPrefs.init(context) }
+    remember { ProtectPrefs.init(context); LocalMotionPrefs.init(context) }
     val cfg by ProtectPrefs.config.collectAsState()
+    val motion by LocalMotionPrefs.config.collectAsState()
     val started by AppState.activityStarted.collectAsState()
+    val keepOn = cfg.enabled || motion.values.any { it.enabled }
+    LaunchedEffect(keepOn) {
+        try {
+            if (keepOn) DetectionStore.start(context.applicationContext) else DetectionStore.discard(context.applicationContext)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            EventLog.log("Detections", "Couldn't start saving detections: ${e.javaClass.simpleName}")
+        }
+    }
     LaunchedEffect(cfg.connectionKey, started) {
         if (!cfg.ready) {
             ProtectEvents.clear()

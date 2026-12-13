@@ -19,9 +19,14 @@ import kotlin.coroutines.resumeWithException
  * the app, looks at each small thumbnail on the tablet and says whether it shows swimming, bathing and the like. Pictures
  * never leave the tablet for this (ML Kit only sends Google usage statistics about the feature itself).
  *
+ * ML Kit gives back every label it is at least [FLOOR] sure of (ordinary ones too: a smile, a dog, a tree). [matches] keeps only
+ * the private ones and the app remembers just the yes or no; [describe] returns all of them, for the info line the photo viewer
+ * can show (Settings \u2192 Photos \u2192 Picture labels, see [PhotoLabels]).
+ *
  * Off means off: ML Kit's automatic start-up is removed from the manifest, so nothing of it is set up, loaded or run until
- * the check is switched on and a photo list is actually being checked. The labeler (and its model) is created for one
- * batch of pictures and closed again right after ([release]), so it doesn't sit in the tablet's memory.
+ * the check is switched on and a photo list is actually being checked (or the picture labels are switched on and a picture's
+ * info is opened). The labeler (and its model) is created for one batch of pictures and closed again right after
+ * ([release]), so it doesn't sit in the tablet's memory.
  */
 object PhotoGuard {
     /**
@@ -58,6 +63,16 @@ object PhotoGuard {
         ).also { labeler = it }
         val labels = l.process(InputImage.fromBitmap(bmp, 0)).awaitTask()
         labels.filter { it.confidence >= minConfidence && it.text.lowercase() in PRIVATE_LABELS }.map { it.text }
+    }
+
+    /** Every label of [bmp] at or above [FLOOR], as (text, confidence 0..1), most sure first. Throws if it couldn't look. */
+    suspend fun describe(context: Context, bmp: Bitmap): List<Pair<String, Float>> = lock.withLock {
+        start(context)
+        val l = labeler ?: ImageLabeling.getClient(
+            ImageLabelerOptions.Builder().setConfidenceThreshold(FLOOR).build()
+        ).also { labeler = it }
+        l.process(InputImage.fromBitmap(bmp, 0)).awaitTask()
+            .sortedByDescending { it.confidence }.map { it.text to it.confidence }
     }
 
     /** Closes the labeler so the model is unloaded until the next check. */

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,6 +58,8 @@ import app.camdeck.data.Prefs
 import app.camdeck.info.HebrewDate
 import app.camdeck.info.ImmichMemories
 import app.camdeck.info.PhotoGuard
+import app.camdeck.info.PhotoLabelPrefs
+import app.camdeck.info.PhotoLabels
 import app.camdeck.util.NetworkMonitor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -201,7 +204,9 @@ fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
  * The photo viewer: a large box over the screen, like the music player and the other detail windows (not the whole screen), so the
  * home screen still shows around it and a tap outside closes it. Top to bottom, nothing on top of the picture:
  *  - one slim header: the date line and where/when it was taken (one line each, shortened if long), the n / total count, a
- *    slideshow button, Hide and Close. Today / This week sit on the same line on a wide screen and on a second slim line on a narrow one;
+ *    slideshow button, Hide, an info button when Picture labels is on (Settings \u2192 Photos), and Close. Today / This week sit on
+ *    the same line on a wide screen and on a second slim line on a narrow one;
+ *  - when the info button is on, one slim line of what the tablet recognises in the picture ("Smile 93% \u00B7 Dog 71%");
  *  - the photo, fitted inside its own area (pinch or double-tap to zoom; the zoomed picture stays inside the box);
  *  - the strip of thumbnails. Tap the photo to hide or show the strip and give the photo more room.
  * Hide asks first, then takes the picture off the dashboard for good ([ImmichMemories.hide]); the viewer moves on to the next one.
@@ -222,6 +227,9 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     var showStrip by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     var confirmHide by remember { mutableStateOf<String?>(null) }
+    remember { PhotoLabelPrefs.load(); true }
+    val labelsOn by PhotoLabelPrefs.on.collectAsState()
+    var showLabels by remember { mutableStateOf(false) }
     val strip = rememberLazyListState()
     LaunchedEffect(pager.currentPage, photos) {
         zoomed = false
@@ -273,10 +281,24 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
                             }
                         }
                         TextButton(onClick = { playing = false; confirmHide = cur.id; AppState.touch() }) { Text("Hide") }
+                        // Only when Settings \u2192 Photos \u2192 Picture labels is on: shows or hides the line of labels under this header.
+                        if (labelsOn) IconButton(onClick = { showLabels = !showLabels; AppState.touch() }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.Info, "What the tablet recognises in this picture", Modifier.size(20.dp),
+                                tint = if (showLabels) colors.primary else colors.onSurfaceVariant)
+                        }
                         IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close photos") }
                     }
                     if (!wide && x.immichMode == 0) {
                         Box(Modifier.padding(start = 12.dp, bottom = 2.dp)) { rangeChips() }
+                    }
+                    if (labelsOn && showLabels) {
+                        // One look per picture, only while this line is open (see PhotoLabels).
+                        val seen by produceState<PhotoLabels.Result>(PhotoLabels.Result.Looking, cur.id) {
+                            value = PhotoLabels.of(context, cur.id)
+                        }
+                        Text(PhotoLabels.describe(seen), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 4.dp))
                     }
                     Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp).clip(MaterialTheme.shapes.large)
                         .background(Color.Black).clipToBounds()) {
@@ -395,6 +417,8 @@ fun ImmichSettings() {
     val privAlbum by ImmichMemories.privateAlbum.collectAsState()
     val privProblem by ImmichMemories.privateProblem.collectAsState()
     val checkN by ImmichMemories.checkHidden.collectAsState()
+    remember { PhotoLabelPrefs.load(); true }
+    val labelsOn by PhotoLabelPrefs.on.collectAsState()
     LaunchedEffect(Unit) {
         ImmichMemories.loadHiddenCount()
         ImmichMemories.privateAlbumNow()
@@ -562,6 +586,20 @@ fun ImmichSettings() {
                 "on screen meanwhile. A picture that can't be checked isn't shown. Each picture is checked once and the answer " +
                 "remembered. Lower = keeps more off (and some ordinary pictures too); higher = keeps fewer off. It can miss a picture, " +
                 "so Hide and the private album still work alongside it. When Off, nothing of it runs on the tablet."
+        )
+    }
+    SectionHeader("Picture labels", "A small info button in the photo viewer that shows what the tablet recognises in the picture.")
+    SettingsCard {
+        SwitchRow("Show picture labels", null, labelsOn) { v ->
+            PhotoLabelPrefs.set(v)
+            if (!v) PhotoLabels.clear()
+        }
+        Hint(
+            "When on, the photo viewer gets a small info button. Tap it to see the words Google ML Kit puts to the picture on " +
+                "this tablet, such as Smile, Dog or Tree, with how sure it is (30% and up). It looks at one picture at a time, " +
+                "only while the info is open, and works with the Photo check on or off (the Photo check itself keeps only a " +
+                "yes or no for each picture, not these words). The labels are general and can be wrong. The pictures never leave " +
+                "the tablet (Google receives only usage statistics about the feature). When Off, nothing of it runs."
         )
     }
     SectionHeader("Hidden pictures")

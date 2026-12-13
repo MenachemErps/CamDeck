@@ -167,6 +167,12 @@ object LocalMotion {
         _detections.update { list -> (listOf(d) + list).filter { it.at >= cutoff }.sortedByDescending { it.at }.take(MAX_KEPT) }
     }
 
+    /** Puts detections saved before a restart back in the strip (merged with any found meanwhile). */
+    fun restore(list: List<Detection>) {
+        if (list.isEmpty()) return
+        _detections.update { cur -> (cur + list).distinctBy { it.id }.sortedByDescending { it.at }.take(MAX_KEPT) }
+    }
+
     fun prune(keepMinutes: Int) {
         val cutoff = System.currentTimeMillis() - keepMinutes.coerceIn(10, 240) * 60_000L
         _detections.update { list -> if (list.all { it.at >= cutoff }) list else list.filter { it.at >= cutoff } }
