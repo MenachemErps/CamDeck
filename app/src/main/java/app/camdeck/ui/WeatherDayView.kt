@@ -2,6 +2,7 @@
 
 package app.camdeck.ui
 
+import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,13 +26,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle as UiTextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.camdeck.data.AppSettings
 import app.camdeck.info.HourForecast
@@ -47,6 +51,53 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/** How big the weather detail boxes (rain, wind, sunrise ...) are drawn. Kept on the tablet between openings. */
+internal enum class TileSize(val label: String, val pad: Dp, val widthScale: Float) {
+    SMALL("Small", 6.dp, 0.8f), MEDIUM("Medium", 10.dp, 1f), LARGE("Large", 14.dp, 1.3f);
+
+    @Composable fun labelStyle(): UiTextStyle = when (this) {
+        SMALL -> MaterialTheme.typography.labelSmall
+        MEDIUM -> MaterialTheme.typography.labelMedium
+        LARGE -> MaterialTheme.typography.labelLarge
+    }
+    @Composable fun valueStyle(): UiTextStyle = when (this) {
+        SMALL -> MaterialTheme.typography.titleSmall
+        MEDIUM -> MaterialTheme.typography.titleMedium
+        LARGE -> MaterialTheme.typography.headlineSmall
+    }
+}
+
+/** What the day view shows: the graphs, the hour-by-hour list, or both. */
+internal enum class DayLayout(val label: String) { GRAPHS("Graphs"), LIST("List"), BOTH("Both") }
+
+/** Which graphs the day view draws. */
+internal enum class DayCharts(val label: String) { TEMP("Temperature"), RAIN("Rain"), BOTH("Both") }
+
+/** A choice saved on the tablet (its own small preferences file, so it never touches the main settings). */
+@Composable
+internal fun <T : Enum<T>> rememberWeatherChoice(key: String, default: T, values: Array<T>): MutableState<T> {
+    val context = LocalContext.current
+    val sp = remember { context.getSharedPreferences("weather_view", Context.MODE_PRIVATE) }
+    val state = remember(key) { mutableStateOf(values.firstOrNull { it.name == sp.getString(key, null) } ?: default) }
+    LaunchedEffect(key, state.value) { sp.edit().putString(key, state.value.name).apply() }
+    return state
+}
+
+/** A titled row of chips; one is selected. Scrolls sideways when it doesn't fit. */
+@Composable
+internal fun <T> OptionChips(title: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(min = 96.dp))
+        options.forEach { (v, l) -> FilterChip(selected = v == selected, onClick = { onSelect(v) }, label = { Text(l) }) }
+    }
+}
+
+@Composable
+internal fun TileSizeChips(size: TileSize, onSelect: (TileSize) -> Unit) =
+    OptionChips("Detail boxes", TileSize.entries.map { it to it.label }, size, onSelect)
 
 private fun minuteOfDay(t: LocalDateTime) = t.hour * 60 + t.minute
 
@@ -69,7 +120,7 @@ internal fun WeatherDayStrip(days: List<LocalDate>, selected: LocalDate, onSelec
             Column(
                 Modifier.widthIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
                     .clickable(role = Role.Button, onClickLabel = "Show the weather for $d") { onSelect(d) }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(d.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()), style = type.labelMedium, color = colors.onSurfaceVariant)
@@ -83,8 +134,8 @@ internal fun WeatherDayStrip(days: List<LocalDate>, selected: LocalDate, onSelec
 }
 
 /**
- * The day's temperature as a filled line graph across the whole day (midnight to midnight), with the hour icons above
- * it, a temperature scale on the right, time labels below and the high (H) and low (L) marked. Hours the forecast no
+ * The day's temperature as a filled line graph across the whole day (midnight to midnight), with hour icons above it,
+ * a temperature scale on the right, time labels below and the high (H) and low (L) marked. Hours the forecast no
  * longer has (earlier today) are left empty.
  */
 @Composable
@@ -108,7 +159,7 @@ internal fun DayTempChart(hours: List<HourForecast>, use24h: Boolean, modifier: 
     val axisW = 44.dp
     Column(modifier) {
         BoxWithConstraints(Modifier.fillMaxWidth().height(26.dp)) {
-            val plotW = maxWidth - axisW
+            val plotW = (maxWidth - axisW).coerceAtLeast(20.dp)
             hours.filter { it.time.hour % 2 == 0 }.forEach { h ->
                 val f = minuteOfDay(h.time) / 1440f
                 val x = (plotW * f).coerceIn(0.dp, plotW - 20.dp)
@@ -214,12 +265,16 @@ internal fun DayRainChart(hours: List<HourForecast>, use24h: Boolean, modifier: 
 
 /**
  * One day of the forecast, opened by tapping a day: like the iOS weather "Conditions" view. A strip of days on top
- * switches between them without closing; then the temperature graph, the chance of rain through the day, the day's
- * figures and its hours one under another.
+ * switches between them without closing. "View" (top right) lets the user choose graphs, list or both, which graphs,
+ * and how big the detail boxes are; the choices are kept on the tablet.
  */
 @Composable
 internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate, onDismiss: () -> Unit) {
     var day by remember { mutableStateOf(startDay) }
+    var showOptions by remember { mutableStateOf(false) }
+    var layout by rememberWeatherChoice("dayLayout", DayLayout.BOTH, DayLayout.entries.toTypedArray())
+    var charts by rememberWeatherChoice("dayCharts", DayCharts.BOTH, DayCharts.entries.toTypedArray())
+    var tiles by rememberWeatherChoice("tileSize", TileSize.MEDIUM, TileSize.entries.toTypedArray())
     val d = w.days.firstOrNull { it.date == day }
     val hours = remember(w, day) { w.hours.filter { it.time.toLocalDate() == day }.sortedBy { it.time } }
     val speed = if (w.fahrenheit) "mph" else "km/h"
@@ -237,14 +292,23 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
         }
         add("Moon tonight" to MoonPhase.label(moon))
     }
-    DetailDialog(TextArea.FORECAST, "Conditions", sub, onDismiss) {
+    DetailDialog(TextArea.FORECAST, "Conditions", sub, onDismiss, actions = {
+        FilterChip(selected = showOptions, onClick = { showOptions = !showOptions }, label = { Text("View") })
+    }) {
         val colors = MaterialTheme.colorScheme
         val type = MaterialTheme.typography
         val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val light = colors.background.luminance() > 0.5f
         val sun = if (light) Color(0xFF795000) else Color(0xFFFFD477)
         val rain = if (light) Color(0xFF005A75) else Color(0xFF8EE6FF)
+        val showGraphs = layout != DayLayout.LIST
+        val showList = layout != DayLayout.GRAPHS
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (showOptions) ForecastSection("View") {
+                OptionChips("Show", DayLayout.entries.map { it to it.label }, layout) { layout = it }
+                if (showGraphs) OptionChips("Graphs", DayCharts.entries.map { it to it.label }, charts) { charts = it }
+                TileSizeChips(tiles) { tiles = it }
+            }
             WeatherDayStrip(w.days.map { it.date }, day) { day = it }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.padding(horizontal = 4.dp)) {
@@ -257,21 +321,22 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
                     Text("H:${d.max.roundToInt()}\u00B0  L:${d.min.roundToInt()}\u00B0", color = colors.onSurfaceVariant, style = type.bodyMedium)
                 }
             }
-            ForecastSection("Temperature") {
-                if (hours.size >= 2) DayTempChart(hours, s.use24h)
-                else Text(when {
-                    w.source.startsWith("Google") -> "Google gives hourly weather for the next 24 hours only."
-                    else -> "Hourly weather isn't available this far ahead yet."
-                }, color = colors.onSurfaceVariant, style = type.bodyMedium)
-                if (isToday && hours.isNotEmpty()) Text("Earlier hours of today aren't kept by the forecast.", color = colors.onSurfaceVariant, style = type.labelSmall)
+            ForecastSection("The day") { StatTiles(stats, tiles) }
+            val noHours = when {
+                w.source.startsWith("Google") -> "Google gives hourly weather for the next 24 hours only. The day's figures are above."
+                else -> "Hourly weather isn't available this far ahead yet. The day's figures are above."
             }
-            ForecastSection("Chance of precipitation") {
-                val chance = d?.precipPct ?: hours.maxOfOrNull { it.precipPct } ?: 0
+            if (hours.isEmpty()) Text(noHours, color = colors.onSurfaceVariant, style = type.bodyMedium, modifier = Modifier.padding(horizontal = 4.dp))
+            if (showGraphs && charts != DayCharts.RAIN && hours.size >= 2) ForecastSection("Temperature") {
+                DayTempChart(hours, s.use24h)
+                if (isToday) Text("Earlier hours of today aren't kept by the forecast.", color = colors.onSurfaceVariant, style = type.labelSmall)
+            }
+            if (showGraphs && charts != DayCharts.TEMP && hours.isNotEmpty()) ForecastSection("Chance of precipitation") {
+                val chance = d?.precipPct ?: hours.maxOf { it.precipPct }
                 Text("${if (isToday) "Today's" else "The day's"} chance: $chance%", color = colors.onSurfaceVariant, style = type.bodyMedium)
-                if (hours.isNotEmpty()) DayRainChart(hours, s.use24h)
+                DayRainChart(hours, s.use24h)
             }
-            ForecastSection("The day") { StatTiles(stats) }
-            if (hours.isNotEmpty()) ForecastSection("Hour by hour") {
+            if (showList && hours.isNotEmpty()) ForecastSection("Hour by hour") {
                 val lo = hours.minOf { it.temp }
                 val span = (hours.maxOf { it.temp } - lo).coerceAtLeast(1.0)
                 val hasRain = hours.any { it.precipPct > 0 }
