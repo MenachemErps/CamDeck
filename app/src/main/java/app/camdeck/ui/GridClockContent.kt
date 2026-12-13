@@ -3,21 +3,17 @@ package app.camdeck.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -131,43 +127,37 @@ internal fun gridClockEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean
 
 /**
  * One action button, exactly [size] big (Material's IconButton always reserves a 48 dp touch area, which pushed two
- * stacked buttons apart and against the text). Drawn as a framed rounded square: a slightly different shade from the
- * block behind it, a thin edge and a soft shadow, so it reads as a button. It shrinks a little while pressed. On a light
- * theme the tile is a soft dark one, because the pastel picture would otherwise be hard to see on a pale block.
+ * stacked buttons apart and against the text). Drawn like the weather icon (owner, Dec 12): a round, soft tint of the
+ * block's own text color behind the picture, with no frame or shadow, so it sits in the block as part of it. The tint
+ * deepens and the button shrinks a little while pressed. It follows the block colors from Settings \u2192 Colors.
  */
 @Composable
 private fun TorahActionButton(size: Dp, description: String, onClick: () -> Unit, icon: @Composable (Dp) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val light = colors.background.luminance() > 0.5f
+    val ink = LocalContentColor.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.9f else 1f, label = "torahPress")
-    val shape = RoundedCornerShape(size * 0.28f)
-    val fill = if (light) Color.Black.copy(alpha = 0.55f) else colors.surfaceContainerHighest
-    val edge = if (light) Color.White.copy(alpha = 0.35f) else colors.outlineVariant
     Box(
         Modifier.size(size)
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .shadow(if (pressed) 0.dp else 3.dp, shape)
-            .clip(shape)
-            .background(fill)
-            .border(1.dp, edge, shape)
+            .clip(CircleShape)
+            .background(ink.copy(alpha = if (pressed) 0.26f else 0.15f))
             .clickable(interactionSource = interaction, indication = LocalIndication.current,
                 onClickLabel = description, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
-    ) { icon(size * 0.74f) }
+    ) { icon(size * 0.7f) }
 }
 
-/** Size of one button when two are stacked at the end of the Hebrew block, when three are, and when only the fact button is shown. */
-internal val TorahPairIcon = 30.dp
+/** Size of one button when two are stacked at the end of the time block, when three are, and when only the fact button is shown. */
+internal val TorahPairIcon = 32.dp
 internal val TorahTrioIcon = 26.dp
-internal val TorahSingleIcon = 40.dp
+internal val TorahSingleIcon = 42.dp
 
 /**
  * The shortcuts beside the Hebrew date: the fact button, on Fridays (or in vort test mode) the vort button, and when
- * turned on in Settings → Zmanim the kids' fact star. [stacked] puts them one above the other at the end of the Hebrew
- * date block (fact on top); otherwise they sit side by side. A lone fact button is drawn larger; three stacked are a
- * little smaller so they still fit beside the date.
+ * turned on in Settings \u2192 Zmanim the kids' fact star. [stacked] puts them one above the other at the end of the time
+ * block (fact on top); otherwise they sit side by side. A lone fact button is drawn larger; three stacked are a little
+ * smaller so they still fit beside the date.
  */
 @Composable
 internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = false) {
@@ -184,7 +174,7 @@ internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = fa
         request = Triple(kind, date, clock.rolled)
     }
     val count = 1 + (if (showVort) 1 else 0) + (if (showKids) 1 else 0)
-    val size = if (!stacked) 34.dp else when (count) { 1 -> TorahSingleIcon; 2 -> TorahPairIcon; else -> TorahTrioIcon }
+    val size = if (!stacked) 36.dp else when (count) { 1 -> TorahSingleIcon; 2 -> TorahPairIcon; else -> TorahTrioIcon }
     val fact: @Composable () -> Unit = {
         TorahActionButton(size, "Fact about this Hebrew date", { open(TorahBits.Kind.FACT) }) {
             FactIcon(it, description = "Fact about this Hebrew date")
