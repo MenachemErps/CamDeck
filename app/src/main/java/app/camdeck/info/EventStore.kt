@@ -28,7 +28,13 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.TimeZone
 
-/** CamDeck is the master list. Calendar copies are optional and never silently duplicated. */
+/**
+ * CamDeck is the master list. Calendar copies are optional and never silently duplicated.
+ *
+ * CamDeck only ever deletes events in the calendar it made itself (the local "CamDeck" calendar). In a calendar you chose (Google,
+ * Samsung ...) it may link to an identical event that is already there, but it never deletes an identical-looking second one: that
+ * could be a real event of yours (two children's appointments with the same title and time, say).
+ */
 object EventStore {
     const val RED = 0xFFE53935.toInt()
     private const val ACCOUNT = "CamDeck"
@@ -40,6 +46,14 @@ object EventStore {
     private val mutex = Mutex()
     private val _status = MutableStateFlow("")
     val status: StateFlow<String> = _status
+
+    /**
+     * What has been written to Diagnostics already, so a retry every 15 minutes (a calendar copy that was removed is never recreated, so
+     * the daily sync stays "incomplete" and is tried again) doesn't fill the log with the same lines. Only touched inside [mutex].
+     */
+    private val missingLogged = HashSet<String>()
+    private val leftAloneLogged = HashSet<String>()
+    private var incompleteLoggedDay = ""
 
     fun canWrite(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
@@ -87,12 +101,9 @@ object EventStore {
             .sortedWith(compareBy({ isOver(it.first, it.second, now) }, { it.first }, { it.second.start }))
     }
 
-    fun isOver(day: LocalDate, ev: CustomEvent, now: LocalDateTime = LocalDateTime.now()): Boolean {
-        val st = ev.start ?: return day.isBefore(now.toLocalDate())
-        if (day.isBefore(now.toLocalDate())) return true
-        if (day.isAfter(now.toLocalDate())) return false
-        return now.toLocalTime().isAfter(ev.end ?: st.plusHours(1))
-    }
+    /** Whether [ev] on [day] is over at [now] (see [EventTiming]). */
+    fun isOver(day: LocalDate, ev: CustomEvent, now: LocalDateTime = LocalDateTime.now()): Boolean =
+        EventTiming.isOver(day, ev.start, ev.end, now)
 
     fun save(context: Context, ev: CustomEvent) {
         Prefs.update { s ->
@@ -141,10 +152,16 @@ object EventStore {
             Prefs.current.customEvents.map { it.id }.forEach { if (!mirror(app, it)) ok = false }
             if (ok) {
                 Prefs.putCache("calsync_day", LocalDate.now().toString())
+                incompleteLoggedDay = ""
                 EventLog.log("Events", "Calendar sync completed")
             } else {
                 Prefs.putCache("calsync_day", "")
-                EventLog.log("Events", "Calendar sync incomplete; will retry")
+                // Tried again every 15 minutes: said once a day, not every time.
+                val today = LocalDate.now().toString()
+                if (incompleteLoggedDay != today) {
+                    incompleteLoggedDay = today
+                    EventLog.log("Events", "Calendar sync incomplete; will retry")
+                }
             }
         } }
     }
@@ -164,9 +181,23 @@ object EventStore {
     }
 
     /**
+     * True only for the local calendar CamDeck made itself (account "CamDeck", type local), where every event is CamDeck's. Any doubt
+     * (a query that fails, a calendar that is gone) counts as not owned, so nothing is deleted.
+     */
+    private fun ownsCalendar(context: Context, calId: Long): Boolean = try {
+        context.contentResolver.query(
+            CalendarContract.Calendars.CONTENT_URI, arrayOf("_id"),
+            "_id = ? AND account_name = ? AND account_type = ?",
+            arrayOf(calId.toString(), ACCOUNT, CalendarContract.ACCOUNT_TYPE_LOCAL), null
+        )?.use { it.moveToFirst() } ?: false
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
      * Copies of [ev] already in calendar [calId]: same title, same start, same place and notes, not
      * deleted. Used to re-link an existing copy instead of adding another one, and to remove extra
-     * identical copies left by older versions.
+     * identical copies left by older versions (only in CamDeck's own calendar, see [ownsCalendar]).
      */
     private fun findCopies(context: Context, ev: CustomEvent, calId: Long, start: Long): List<Long> {
         val out = mutableListOf<Long>()
@@ -215,9 +246,10 @@ object EventStore {
                     )?.use { it.moveToFirst() && it.getInt(1) == 0 } ?: false
                     if (!exists) {
                         _status.value = "A calendar copy was removed. It was not recreated; review the event in CamDeck."
-                        EventLog.log("Events", "Calendar copy missing for event ID $id; no duplicate created")
+                        if (missingLogged.add(id)) EventLog.log("Events", "Calendar copy missing for event ID $id; no duplicate created")
                         return false
                     }
+                    missingLogged.remove(id)
                     val updated = context.contentResolver.update(uri, v, null, null)
                     if (updated != 1) {
                         _status.value = "Calendar update failed for an existing event."
@@ -244,15 +276,21 @@ object EventStore {
                 if (newId != existingId) Prefs.update { s ->
                     s.copy(customEvents = s.customEvents.map { if (it.id == id) it.copy(phoneEventId = newId) else it })
                 }
-                // Clean up identical extra copies made by older versions (same calendar, title,
-                // start, place and notes). The linked copy is kept.
+                // Identical extra copies, made by older versions, are removed, but only from CamDeck's own calendar. In a calendar you
+                // chose they could be real events of yours, so they are left alone. The linked copy is always kept.
                 val extras = findCopies(context, ev, calId, start).filter { it != newId }
-                extras.forEach { dup ->
-                    try {
-                        context.contentResolver.delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, dup), null, null)
-                    } catch (_: Exception) {}
+                if (extras.isNotEmpty()) {
+                    if (ownsCalendar(context, calId)) {
+                        extras.forEach { dup ->
+                            try {
+                                context.contentResolver.delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, dup), null, null)
+                            } catch (_: Exception) {}
+                        }
+                        EventLog.log("Events", "Removed ${extras.size} duplicate calendar copy(ies) for event ID $id")
+                    } else if (leftAloneLogged.add(id)) {
+                        EventLog.log("Events", "Found ${extras.size} more identical event(s) for event ID $id in a calendar CamDeck doesn't own; left them alone")
+                    }
                 }
-                if (extras.isNotEmpty()) EventLog.log("Events", "Removed ${extras.size} duplicate calendar copy(ies) for event ID $id")
                 _status.value = "Calendar copy updated."
                 true
             }
