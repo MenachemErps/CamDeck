@@ -27,19 +27,15 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle as UiTextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.camdeck.data.AppSettings
 import app.camdeck.info.HourForecast
-import app.camdeck.info.MoonPhase
 import app.camdeck.info.Weather
 import app.camdeck.info.WeatherRepository
 import java.time.LocalDate
@@ -68,8 +64,8 @@ internal enum class TileSize(val label: String, val pad: Dp, val widthScale: Flo
     }
 }
 
-/** What the day view shows: the graphs, the hour-by-hour list, or both. */
-internal enum class DayLayout(val label: String) { GRAPHS("Graphs"), LIST("List"), BOTH("Both") }
+/** What the day view shows: the graphs, the hourly strip, or both. */
+internal enum class DayLayout(val label: String) { GRAPHS("Graphs"), LIST("Hourly"), BOTH("Both") }
 
 /** Which graphs the day view draws. */
 internal enum class DayCharts(val label: String) { TEMP("Temperature"), RAIN("Rain"), BOTH("Both") }
@@ -265,8 +261,11 @@ internal fun DayRainChart(hours: List<HourForecast>, use24h: Boolean, modifier: 
 
 /**
  * One day of the forecast, opened by tapping a day: like the iOS weather "Conditions" view. A strip of days on top
- * switches between them without closing. "View" (top right) lets the user choose graphs, list or both, which graphs,
- * and how big the detail boxes are; the choices are kept on the tablet.
+ * switches between them without closing. "View" (top right) lets the user choose graphs, the hourly strip or both,
+ * which graphs, and how big the detail boxes are; the choices are kept on the tablet.
+ *
+ * Dec 13 (owner, with iOS screenshots): the hours are a sideways strip ([HourlyStrip]) instead of a long list, and the
+ * day's figures are iOS-style boxes with a sun arc and a drawn moon ([DayCards]).
  */
 @Composable
 internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate, onDismiss: () -> Unit) {
@@ -277,27 +276,13 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
     var tiles by rememberWeatherChoice("tileSize", TileSize.MEDIUM, TileSize.entries.toTypedArray())
     val d = w.days.firstOrNull { it.date == day }
     val hours = remember(w, day) { w.hours.filter { it.time.toLocalDate() == day }.sortedBy { it.time } }
-    val speed = if (w.fahrenheit) "mph" else "km/h"
     val isToday = day == LocalDate.now()
     val sub = day.format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault()))
-    val moon = remember(day) { MoonPhase.on(day) }
-    val stats = buildList {
-        if (d != null) {
-            if (d.precipPct > 0) add("Rain" to withAmount(d.precipPct, d.precipAmount, w.fahrenheit))
-            if (d.windMax > 0) add("Gusts up to" to "${d.windMax.roundToInt()} $speed")
-            if (d.uvMax > 0) add("UV index max" to String.format(Locale.US, "%.0f", d.uvMax))
-            d.sunrise?.let { add("Sunrise" to hm(it, s.use24h)) }
-            d.sunset?.let { add("Sunset" to hm(it, s.use24h)) }
-            daylightText(d.sunrise, d.sunset)?.let { add("Daylight" to it) }
-        }
-        add("Moon tonight" to MoonPhase.label(moon))
-    }
     DetailDialog(TextArea.FORECAST, "Conditions", sub, onDismiss, actions = {
         FilterChip(selected = showOptions, onClick = { showOptions = !showOptions }, label = { Text("View") })
     }) {
         val colors = MaterialTheme.colorScheme
         val type = MaterialTheme.typography
-        val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val light = colors.background.luminance() > 0.5f
         val sun = if (light) Color(0xFF795000) else Color(0xFFFFD477)
         val rain = if (light) Color(0xFF005A75) else Color(0xFF8EE6FF)
@@ -321,12 +306,13 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
                     Text("H:${d.max.roundToInt()}\u00B0  L:${d.min.roundToInt()}\u00B0", color = colors.onSurfaceVariant, style = type.bodyMedium)
                 }
             }
-            ForecastSection("The day") { StatTiles(stats, tiles) }
             val noHours = when {
-                w.source.startsWith("Google") -> "Google gives hourly weather for the next 24 hours only. The day's figures are above."
-                else -> "Hourly weather isn't available this far ahead yet. The day's figures are above."
+                w.source.startsWith("Google") -> "Google gives hourly weather for the next 24 hours only. The day's figures are below."
+                else -> "Hourly weather isn't available this far ahead yet. The day's figures are below."
             }
             if (hours.isEmpty()) Text(noHours, color = colors.onSurfaceVariant, style = type.bodyMedium, modifier = Modifier.padding(horizontal = 4.dp))
+            if (showList && hours.isNotEmpty()) ForecastSection("Hour by hour") { HourlyStrip(hours, d, s.use24h, isToday) }
+            DayCards(w, d, day, isToday, s.use24h, tiles)
             if (showGraphs && charts != DayCharts.RAIN && hours.size >= 2) ForecastSection("Temperature") {
                 DayTempChart(hours, s.use24h)
                 if (isToday) Text("Earlier hours of today aren't kept by the forecast.", color = colors.onSurfaceVariant, style = type.labelSmall)
@@ -335,32 +321,6 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
                 val chance = d?.precipPct ?: hours.maxOf { it.precipPct }
                 Text("${if (isToday) "Today's" else "The day's"} chance: $chance%", color = colors.onSurfaceVariant, style = type.bodyMedium)
                 DayRainChart(hours, s.use24h)
-            }
-            if (showList && hours.isNotEmpty()) ForecastSection("Hour by hour") {
-                val lo = hours.minOf { it.temp }
-                val span = (hours.maxOf { it.temp } - lo).coerceAtLeast(1.0)
-                val hasRain = hours.any { it.precipPct > 0 }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    hours.forEachIndexed { i, h ->
-                        if (i > 0) HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(hm(h.time, s.use24h), style = type.labelLarge, maxLines = 1, modifier = Modifier.width(72.dp * font))
-                            WeatherGlyph(h.code, h.isDay, Modifier.size(24.dp), colors.onSurfaceVariant, celestial = sun, precipitation = rain)
-                            Text(WeatherRepository.describe(h.code, h.isDay).second, color = colors.onSurfaceVariant, style = type.bodySmall,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            if (hasRain) Text(if (h.precipPct > 0) "${h.precipPct}%" else "", color = rain, style = type.labelMedium,
-                                maxLines = 1, textAlign = TextAlign.End, modifier = Modifier.width(44.dp * font))
-                            Row(Modifier.width(72.dp).height(6.dp).clip(CircleShape).background(colors.surfaceContainerHighest)) {
-                                val f = ((h.temp - lo) / span).toFloat().coerceIn(0.04f, 1f)
-                                Box(Modifier.weight(f).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(colors.primary, sun))))
-                                if (f < 1f) Spacer(Modifier.weight(1f - f))
-                            }
-                            Text("${h.temp.roundToInt()}\u00B0", style = type.titleMedium, maxLines = 1, textAlign = TextAlign.End,
-                                modifier = Modifier.width(44.dp * font))
-                        }
-                    }
-                }
             }
         }
     }
