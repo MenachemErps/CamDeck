@@ -17,7 +17,7 @@ The time of a detection is the event's own start. If that is more than 10 minute
 
 ### The live status line
 
-Settings \u2192 Cameras \u2192 UniFi detections \u2192 **Live status** says what the console is sending, for example:
+Settings → Cameras → UniFi detections → **Live status** says what the console is sending, for example:
 
 `Connected. 12 events: 5 shown, 7 skipped by People only. Types: motion 7, smartDetectZone [person] 5. Last: 4:12 PM.`
 
@@ -50,7 +50,7 @@ Detections from the tablet's own movement detection use a copy of the video pict
 
 ## One picture per visit
 
-Protect often sends **more than one detection of the same camera for one person walking by**, a few seconds apart, each with its own event id and its own picture. CamDeck keeps one strip entry per event id, so the strip then shows the same visit twice (or more). **Settings \u2192 Cameras \u2192 UniFi detections \u2192 Several detections for one visit** chooses what to do:
+Protect often sends **more than one detection of the same camera for one person walking by**, a few seconds apart, each with its own event id and its own picture. CamDeck keeps one strip entry per event id, so the strip then shows the same visit twice (or more). **Settings → Cameras → UniFi detections → Several detections for one visit** chooses what to do:
 
 - **Show all of them** (the default, how it always worked);
 - **Show only the first** of each visit;
@@ -94,18 +94,18 @@ Not saved: the UniFi connection state, the "thumbnails work on this console" fla
 
 ## When something doesn't show
 
-Look at **Settings \u2192 Cameras \u2192 UniFi detections** first, in this order:
+Look at **Settings → Cameras → UniFi detections** first, in this order:
 
 1. **"API key: saved, but this tablet couldn't unlock it yet"**: the tablet's key store wasn't ready (it sometimes isn't right after a boot). CamDeck tries again every 15 seconds for about five minutes and connects by itself when it works. If it never does, enter the key again.
 2. **"The console refused the API key"**: the key was deleted, changed or lacks permission. It is tried again after 30 seconds, then less and less often (up to every 10 minutes).
 3. **"Can't reach the console" / "Secure connection failed"**: address, network or certificate. It retries by itself (5 s, 10 s ... up to 2 minutes).
 4. **Connected, but "No events received yet"**: the console sends nothing. Check that Protect's detections for that camera are on, and that you waited for a real event.
 5. **Connected, with *skipped by People only***: switch People only off.
-6. **Connected, with events shown but nothing in the strip**: the camera isn't linked to that Protect camera (**Detections on \u2026**, *None* or another camera), the camera tile is narrower than 300 dp (the strip is hidden on small tiles), or the home screen wasn't showing when the events came.
+6. **Connected, with events shown but nothing in the strip**: the camera isn't linked to that Protect camera (**Detections on …**, *None* or another camera), the camera tile is narrower than 300 dp (the strip is hidden on small tiles), or the home screen wasn't showing when the events came.
 7. **Times that look wrong or events that vanish at once**: the console's clock is far from the tablet's; Diagnostics says so. Fix the console's time zone or time source.
 
-Diagnostics (Settings \u2192 Diagnostics) has the rest: each kind of event seen, a picture that failed, the console's answers.
+Diagnostics (Settings → Diagnostics) has the rest: each kind of event seen, a picture that failed, the console's answers.
 
 ## Picture labels in the photo viewer
 
-Separate from all of the above: **Settings \u2192 Photos \u2192 Picture labels** adds a small info button to the photo viewer that shows what Google ML Kit's image labeling recognises in the picture. See `info/PhotoLabels.kt`.
+Separate from all of the above: **Settings → Photos → Picture labels** adds a small info button to the photo viewer that shows what Google ML Kit's image labeling recognises in the picture. See `info/PhotoLabels.kt`.
