@@ -89,6 +89,9 @@ private fun timeText(ms: Long, use24h: Boolean): String =
  * Recent UniFi detections as a column of thumbnails along one side of the camera (like the Protect app's timeline),
  * newest on top, each with its time. Tap one to see it larger; tap again (or wait) to close. Hidden on small tiles,
  * when the feature is off, and when there's nothing recent.
+ *
+ * The filtered list is remembered until the detections or the settings change, so the camera tile redrawing (its
+ * LIVE label, a status change) doesn't filter the list and format every time again.
  */
 @Composable
 fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier) {
@@ -96,11 +99,13 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
     val all by ProtectEvents.detections.collectAsState()
     var open by remember { mutableStateOf<String?>(null) }
     val link = cfg.linkFor(cameraId)
-    val items = if (!cfg.ready || link.isEmpty()) emptyList() else all.filter {
-        (link == "*" || it.cameraId == link) && (!cfg.peopleOnly || it.person)
-    }.take(cfg.maxShown.coerceIn(1, 8))
+    val items = remember(all, cfg, cameraId) {
+        if (!cfg.ready || link.isEmpty()) emptyList() else all.filter {
+            (link == "*" || it.cameraId == link) && (!cfg.peopleOnly || it.person)
+        }.take(cfg.maxShown.coerceIn(1, 8))
+    }
     if (items.isEmpty()) return
-    val manyCameras = link == "*" && items.map { it.cameraId }.distinct().size > 1
+    val manyCameras = remember(items, link) { link == "*" && items.map { it.cameraId }.distinct().size > 1 }
     BoxWithConstraints(modifier.fillMaxSize()) {
         if (maxWidth >= 300.dp) {
             val w = (maxWidth * 0.17f).coerceIn(86.dp, 160.dp)
@@ -142,7 +147,7 @@ private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int) {
 @Composable
 private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, onTap: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
-    val time = timeText(d.at, use24h)
+    val time = remember(d.at, use24h) { timeText(d.at, use24h) }
     Box(
         Modifier
             .fillMaxWidth()
