@@ -2,6 +2,7 @@ package app.camdeck.motion
 
 import android.content.Context
 import app.camdeck.protect.Detection
+import app.camdeck.protect.DetectionFocus
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -165,6 +166,17 @@ object LocalMotion {
     fun add(d: Detection, keepMinutes: Int) {
         val cutoff = System.currentTimeMillis() - keepMinutes.coerceIn(10, 240) * 60_000L
         _detections.update { list -> (listOf(d) + list).filter { it.at >= cutoff }.sortedByDescending { it.at }.take(MAX_KEPT) }
+    }
+
+    /** Changes the detection with [id] (when it is still there): the name it got once it was looked at. Does nothing for an id that has gone. */
+    fun update(id: String, change: (Detection) -> Detection) {
+        _detections.update { list -> if (list.none { it.id == id }) list else list.map { if (it.id == id) change(it) else it } }
+    }
+
+    /** Removes the detection with [id] and the view it had. */
+    fun remove(id: String) {
+        DetectionFocus.remove(id)
+        _detections.update { list -> if (list.none { it.id == id }) list else list.filter { it.id != id } }
     }
 
     /** Puts detections saved before a restart back in the strip (merged with any found meanwhile). */
