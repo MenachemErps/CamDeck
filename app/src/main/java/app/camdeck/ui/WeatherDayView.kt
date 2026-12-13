@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.camdeck.data.AppSettings
 import app.camdeck.info.HourForecast
+import app.camdeck.info.MoonPhase
 import app.camdeck.info.Weather
 import app.camdeck.info.WeatherRepository
 import java.time.LocalDate
@@ -264,8 +265,9 @@ internal fun DayRainChart(hours: List<HourForecast>, use24h: Boolean, modifier: 
  * switches between them without closing. "View" (top right) lets the user choose graphs, the hourly strip or both,
  * which graphs, and how big the detail boxes are; the choices are kept on the tablet.
  *
- * Dec 13 (owner, with iOS screenshots): the hours are a sideways strip ([HourlyStrip]) instead of a long list, and the
- * day's figures are iOS-style boxes with a sun arc and a drawn moon ([DayCards]).
+ * Dec 13 (owner, with iOS screenshots): the hours are a sideways strip ([HourlyStrip]) instead of a long list. The
+ * iOS-style sun / moon / detail boxes live on the first weather page ([WeatherTodayRow]), not here; this view keeps
+ * the day's figures as plain tiles.
  */
 @Composable
 internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate, onDismiss: () -> Unit) {
@@ -277,6 +279,8 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
     val d = w.days.firstOrNull { it.date == day }
     val hours = remember(w, day) { w.hours.filter { it.time.toLocalDate() == day }.sortedBy { it.time } }
     val isToday = day == LocalDate.now()
+    val moon = remember(day) { MoonPhase.on(day) }
+    val speed = if (w.fahrenheit) "mph" else "km/h"
     val sub = day.format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault()))
     DetailDialog(TextArea.FORECAST, "Conditions", sub, onDismiss, actions = {
         FilterChip(selected = showOptions, onClick = { showOptions = !showOptions }, label = { Text("View") })
@@ -312,7 +316,17 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
             }
             if (hours.isEmpty()) Text(noHours, color = colors.onSurfaceVariant, style = type.bodyMedium, modifier = Modifier.padding(horizontal = 4.dp))
             if (showList && hours.isNotEmpty()) ForecastSection("Hour by hour") { HourlyStrip(hours, d, s.use24h, isToday) }
-            DayCards(w, d, day, isToday, s.use24h, tiles)
+            if (d != null) ForecastSection("The day") {
+                StatTiles(buildList {
+                    add("Precipitation" to withAmount(d.precipPct, d.precipAmount, w.fahrenheit))
+                    if (d.windMax > 0) add("Wind up to" to "${d.windMax.roundToInt()} $speed")
+                    if (d.uvMax > 0) add("UV index max" to String.format(Locale.US, "%.0f", d.uvMax))
+                    d.sunrise?.let { add("Sunrise" to hm(it, s.use24h)) }
+                    d.sunset?.let { add("Sunset" to hm(it, s.use24h)) }
+                    daylightText(d.sunrise, d.sunset)?.let { add("Daylight" to it) }
+                    add("Moon" to MoonPhase.label(moon))
+                }, tiles)
+            }
             if (showGraphs && charts != DayCharts.RAIN && hours.size >= 2) ForecastSection("Temperature") {
                 DayTempChart(hours, s.use24h)
                 if (isToday) Text("Earlier hours of today aren't kept by the forecast.", color = colors.onSurfaceVariant, style = type.labelSmall)

@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,8 +18,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.camdeck.info.DayForecast
 import app.camdeck.info.HourForecast
@@ -39,10 +40,13 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /*
- * The weather day view, iOS-style (owner, Dec 13, with iOS screenshots): the hours as a sideways strip, a sunrise /
- * sunset arc, a moon card with a drawn moon, and square detail boxes (feels like, precipitation, humidity, UV, wind,
- * daylight). Only figures the forecast sources actually give are shown: none of the three gives pressure, visibility,
- * wind direction or moonrise for every source, so those boxes are left out rather than faked.
+ * iOS-style weather pieces (owner, Dec 13, with iOS screenshots): the hours as a sideways strip, a sunrise / sunset
+ * arc, a drawn moon, and small detail boxes (feels like, precipitation, humidity, UV, wind).
+ *
+ * Dec 13, later (owner): the sun, moon and detail boxes belong on the FIRST weather page, not under a day, and must sit
+ * on ONE row because the tablet has little height. [WeatherTodayRow] lays them side by side: they share the full width
+ * when they fit, and the row scrolls sideways when they don't. Only figures the forecast sources actually give are
+ * shown: none gives pressure, visibility, wind direction or moonrise for every source, so those are left out.
  */
 
 private sealed class StripItem {
@@ -111,44 +115,36 @@ internal fun HourlyStrip(hours: List<HourForecast>, d: DayForecast?, use24h: Boo
     }
 }
 
-/** A rounded box with a small capital heading, like the iOS weather boxes. */
+/** A compact rounded box with a small capital heading, like the iOS weather boxes but short enough for one row. */
 @Composable
-private fun InfoCard(title: String, tiles: TileSize, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun MiniCard(title: String, tiles: TileSize, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(modifier, shape = MaterialTheme.shapes.large, color = colors.surfaceContainerHigh, contentColor = colors.onSurface) {
-        Column(Modifier.padding(tiles.pad + 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title.uppercase(Locale.getDefault()), style = tiles.labelStyle(), color = colors.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.padding(horizontal = tiles.pad + 2.dp, vertical = tiles.pad), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title.uppercase(Locale.getDefault()), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             content()
         }
     }
 }
 
 @Composable
-private fun BigValue(text: String, tiles: TileSize) {
+private fun MiniValue(text: String, tiles: TileSize) {
     val style = when (tiles) {
-        TileSize.SMALL -> MaterialTheme.typography.headlineSmall
-        TileSize.MEDIUM -> MaterialTheme.typography.headlineMedium
-        TileSize.LARGE -> MaterialTheme.typography.headlineLarge
+        TileSize.SMALL -> MaterialTheme.typography.titleMedium
+        TileSize.MEDIUM -> MaterialTheme.typography.titleLarge
+        TileSize.LARGE -> MaterialTheme.typography.headlineSmall
     }
-    Text(text, style = style, maxLines = 1)
+    Text(text, style = style, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
-private fun Note(text: String) =
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun MiniNote(text: String, lines: Int = 1) =
+    Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = lines, overflow = TextOverflow.Ellipsis)
 
-/** Lays cards out [cols] to a row, each row as tall as its tallest card. */
-@Composable
-private fun CardGrid(cards: List<@Composable (Modifier) -> Unit>, cols: Int) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        cards.chunked(cols).forEach { row ->
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { it(Modifier.weight(1f).fillMaxHeight()) }
-                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
-}
+/** One box of the row: the narrowest it may be drawn, and how to draw it into the given modifier. */
+private class RowCard(val minWidth: Dp, val content: @Composable (Modifier) -> Unit)
 
 /** Dew point (Magnus formula) in the same unit as [temp]; null without a humidity. */
 private fun dewPoint(temp: Double, humidity: Int, fahrenheit: Boolean): Double? {
@@ -167,11 +163,17 @@ private fun uvWord(uv: Double) = when {
     else -> "Extreme"
 }
 
-/** Days until the next full and new moon after [date]'s evening. */
+/** Days until the next full and new moon. */
 private fun moonCountdown(i: MoonPhase.Info): Pair<Int, Int> {
     val toFull = ((if (i.fraction < 0.5) 0.5 else 1.5) - i.fraction) * MoonPhase.SYNODIC_DAYS
     val toNew = (1.0 - i.fraction) * MoonPhase.SYNODIC_DAYS
     return toFull.roundToInt() to toNew.roundToInt()
+}
+
+private fun inDays(n: Int, what: String) = when (n) {
+    0 -> "$what tonight"
+    1 -> "$what in 1 day"
+    else -> "$what in $n days"
 }
 
 /** The moon drawn as seen: the lit part on the right while waxing, on the left while waning. */
@@ -241,117 +243,122 @@ private fun SunArc(rise: LocalDateTime, set: LocalDateTime, now: LocalDateTime?,
             val m = min(now)
             val p = Offset(x(m), y(m))
             val up = m in r..s
-            drawCircle(if (up) sunColor else dotFill, 6.dp.toPx(), p)
-            drawCircle(if (up) Color.White.copy(alpha = 0.8f) else horizonColor, 6.dp.toPx(), p, style = Stroke(2.dp.toPx()))
+            drawCircle(if (up) sunColor else dotFill, 5.dp.toPx(), p)
+            drawCircle(if (up) Color.White.copy(alpha = 0.8f) else horizonColor, 5.dp.toPx(), p, style = Stroke(2.dp.toPx()))
         }
     }
 }
 
 /**
- * Everything under the day's headline: the sun and moon cards, then the detail boxes. Boxes that need "right now"
- * figures (feels like, humidity, wind now) only appear on today.
+ * Today's sun, moon and detail boxes as ONE row under the banner on the first weather page. The sun and moon boxes are
+ * wider (they carry a drawing); the rest are small. When all of them fit they share the width; on a narrower screen
+ * (or with larger boxes chosen under "View") the row scrolls sideways instead of wrapping, so it never takes more
+ * than one box of height.
  */
 @Composable
-internal fun DayCards(w: Weather, d: DayForecast?, day: LocalDate, isToday: Boolean, use24h: Boolean, tiles: TileSize) {
+internal fun WeatherTodayRow(w: Weather, use24h: Boolean, tiles: TileSize) {
+    val day = LocalDate.now()
+    val d = w.days.firstOrNull { it.date == day }
     val speed = if (w.fahrenheit) "mph" else "km/h"
     val moon = remember(day) { MoonPhase.on(day) }
-    val nowTime = if (isToday) LocalDateTime.now() else null
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val cols = if (maxWidth > 720.dp) 3 else 2
-        val big = buildList<@Composable (Modifier) -> Unit> {
-            val rise = d?.sunrise
-            val set = d?.sunset
-            if (rise != null && set != null) add { m ->
-                val next = if (nowTime != null && nowTime.isAfter(rise) && nowTime.isBefore(set)) "Sunset" to set
-                    else if (nowTime != null && !nowTime.isBefore(set)) "Sunset" to set else "Sunrise" to rise
-                InfoCard(next.first, tiles, m) {
-                    BigValue(hm(next.second, use24h), tiles)
-                    SunArc(rise, set, nowTime, Modifier.fillMaxWidth().height(64.dp))
-                    Note(if (next.first == "Sunrise") "Sunset: ${hm(set, use24h)}" else "Sunrise: ${hm(rise, use24h)}")
-                    daylightText(rise, set)?.let { Note("Daylight: $it") }
-                }
+    val now = LocalDateTime.now()
+    val rise = d?.sunrise ?: w.sunrise
+    val set = d?.sunset ?: w.sunset
+    val tomorrowRise = w.days.firstOrNull { it.date == day.plusDays(1) }?.sunrise
+    val k = tiles.widthScale * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val small = 118.dp * k
+    val cards = buildList {
+        if (rise != null && set != null) add(RowCard(200.dp * k) { m ->
+            val (label, time) = when {
+                now.isBefore(rise) -> "Sunrise" to rise
+                now.isBefore(set) -> "Sunset" to set
+                tomorrowRise != null -> "Sunrise" to tomorrowRise
+                else -> "Sunset" to set
             }
-            add { m ->
-                InfoCard(moon.name, tiles, m) {
-                    val (toFull, toNew) = moonCountdown(moon)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            MoonRow("Illumination", "${moon.illumination}%")
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            MoonRow("Next full moon", if (toFull == 0) "Tonight" else "$toFull days")
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            MoonRow("Next new moon", if (toNew == 0) "Tonight" else "$toNew days")
-                        }
-                        MoonDisc(moon, Modifier.size(76.dp))
+            MiniCard(label, tiles, m) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        MiniValue(hm(time, use24h), tiles)
+                        MiniNote(if (label == "Sunrise") "Sunset ${hm(set, use24h)}" else "Sunrise ${hm(rise, use24h)}")
+                        daylightText(rise, set)?.let { MiniNote("$it daylight") }
                     }
+                    SunArc(rise, set, now, Modifier.weight(1f).height(44.dp))
                 }
             }
-        }
-        val small = buildList<@Composable (Modifier) -> Unit> {
-            if (isToday && !w.feelsLike.isNaN()) add { m ->
-                InfoCard("Feels like", tiles, m) {
-                    BigValue("${w.feelsLike.roundToInt()}\u00B0", tiles)
-                    Spacer(Modifier.weight(1f))
-                    val diff = w.feelsLike - w.temp
-                    Note(when {
-                        diff <= -2 -> "Wind is making it feel cooler."
-                        diff >= 2 -> "Humidity is making it feel warmer."
-                        else -> "Similar to the actual temperature."
-                    })
+        })
+        add(RowCard(190.dp * k) { m ->
+            val (toFull, toNew) = moonCountdown(moon)
+            MiniCard(moon.name, tiles, m) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        MiniValue("${moon.illumination}% lit", tiles)
+                        MiniNote(inDays(toFull, "Full moon"))
+                        MiniNote(inDays(toNew, "New moon"))
+                    }
+                    MoonDisc(moon, Modifier.size(46.dp))
                 }
             }
-            if (d != null) add { m ->
-                InfoCard("Precipitation", tiles, m) {
-                    val amt = WeatherRepository.amountText(d.precipAmount, w.fahrenheit)
-                    BigValue(if (amt.isNotEmpty()) amt else "${d.precipPct}%", tiles)
-                    Text(if (isToday) "Today" else "This day", style = MaterialTheme.typography.titleSmall)
-                    Spacer(Modifier.weight(1f))
-                    val next = w.days.firstOrNull { it.date.isAfter(day) && WeatherRepository.rainWorthShowing(it.precipPct, it.precipAmount, w.fahrenheit) }
-                    Note(when {
-                        amt.isNotEmpty() && d.precipPct > 0 -> "${d.precipPct}% chance. " + (next?.let { "Next expected ${it.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())}." } ?: "")
-                        next != null -> "Next expected ${next.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())}."
-                        else -> "None expected in the forecast."
-                    })
-                }
+        })
+        if (!w.feelsLike.isNaN()) add(RowCard(small) { m ->
+            MiniCard("Feels like", tiles, m) {
+                MiniValue("${w.feelsLike.roundToInt()}\u00B0", tiles)
+                val diff = w.feelsLike - w.temp
+                MiniNote(when {
+                    diff <= -2 -> "Wind makes it feel cooler"
+                    diff >= 2 -> "Humidity makes it feel warmer"
+                    else -> "About the same as the actual"
+                }, lines = 2)
             }
-            if (isToday && w.humidity > 0) add { m ->
-                InfoCard("Humidity", tiles, m) {
-                    BigValue("${w.humidity}%", tiles)
-                    Spacer(Modifier.weight(1f))
-                    dewPoint(w.temp, w.humidity, w.fahrenheit)?.let { Note("The dew point is ${it.roundToInt()}\u00B0 right now.") }
-                }
+        })
+        if (d != null) add(RowCard(small) { m ->
+            MiniCard("Precipitation", tiles, m) {
+                val amt = WeatherRepository.amountText(d.precipAmount, w.fahrenheit)
+                MiniValue(if (amt.isNotEmpty()) amt else "${d.precipPct}%", tiles)
+                val next = w.days.firstOrNull { it.date.isAfter(day) && WeatherRepository.rainWorthShowing(it.precipPct, it.precipAmount, w.fahrenheit) }
+                MiniNote(when {
+                    amt.isNotEmpty() -> "${d.precipPct}% chance today"
+                    next != null -> "Next: ${next.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())}"
+                    else -> "None expected"
+                }, lines = 2)
             }
-            if (d != null && d.uvMax > 0) add { m ->
-                InfoCard("UV index", tiles, m) {
-                    BigValue(String.format(Locale.US, "%.0f", d.uvMax), tiles)
-                    Text(uvWord(d.uvMax), style = MaterialTheme.typography.titleSmall)
-                    UvBar(d.uvMax)
-                }
+        })
+        if (w.humidity > 0) add(RowCard(small) { m ->
+            MiniCard("Humidity", tiles, m) {
+                MiniValue("${w.humidity}%", tiles)
+                dewPoint(w.temp, w.humidity, w.fahrenheit)?.let { MiniNote("Dew point ${it.roundToInt()}\u00B0", lines = 2) }
             }
-            if ((isToday && w.wind > 0) || (d != null && d.windMax > 0)) add { m ->
-                InfoCard("Wind", tiles, m) {
-                    if (isToday && w.wind > 0) {
-                        BigValue("${w.wind.roundToInt()} $speed", tiles)
-                        Text("Now", style = MaterialTheme.typography.titleSmall)
-                    } else BigValue("${d!!.windMax.roundToInt()} $speed", tiles)
-                    Spacer(Modifier.weight(1f))
-                    if (d != null && d.windMax > 0) Note(if (isToday && w.wind > 0) "Up to ${d.windMax.roundToInt()} $speed today." else "Strongest wind of the day.")
+        })
+        if (d != null && d.uvMax > 0) add(RowCard(small) { m ->
+            MiniCard("UV index", tiles, m) {
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MiniValue(String.format(Locale.US, "%.0f", d.uvMax), tiles)
+                    Text(uvWord(d.uvMax), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 3.dp))
                 }
+                Spacer(Modifier.height(4.dp))
+                UvBar(d.uvMax)
             }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            CardGrid(big, 2)
-            if (small.isNotEmpty()) CardGrid(small, cols)
-        }
+        })
+        if (w.wind > 0 || (d != null && d.windMax > 0)) add(RowCard(small) { m ->
+            MiniCard("Wind", tiles, m) {
+                MiniValue("${w.wind.roundToInt()} $speed", tiles)
+                if (d != null && d.windMax > 0) MiniNote("Gusts up to ${d.windMax.roundToInt()}", lines = 2)
+            }
+        })
     }
-}
-
-@Composable
-private fun MoonRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1)
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.End, maxLines = 1)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = 8.dp
+        val need = cards.fold(0.dp) { sum, c -> sum + c.minWidth } + gap * (cards.size - 1)
+        if (maxWidth >= need) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                cards.forEach { c -> c.content(Modifier.weight(c.minWidth.value).fillMaxHeight()) }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(gap)) {
+                cards.forEach { c -> c.content(Modifier.width(c.minWidth).fillMaxHeight()) }
+            }
+        }
     }
 }
 

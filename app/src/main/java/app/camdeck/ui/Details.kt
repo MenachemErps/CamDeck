@@ -46,7 +46,6 @@ import app.camdeck.info.DailyZmanim
 import app.camdeck.info.HebcalMonth
 import app.camdeck.info.HebrewDate
 import app.camdeck.info.HolidayItem
-import app.camdeck.info.MoonPhase
 import app.camdeck.info.TorahBits
 import app.camdeck.info.Weather
 import app.camdeck.info.WeatherRepository
@@ -138,37 +137,6 @@ internal fun ForecastSection(title: String, content: @Composable ColumnScope.() 
     }
 }
 
-/**
- * The weather numbers (rain, wind, humidity, sunrise, sunset ...) as small tiles on the sky banner. They are split
- * into lines of nearly equal length (5 tiles in 3 + 2), and the last line is padded so every tile has the same width.
- * [size] makes the boxes smaller (more per line) or larger (fewer per line, bigger text).
- */
-@Composable
-private fun BannerStats(stats: List<Pair<String, String>>, columns: Int, fill: Color, ink: Color, muted: Color, modifier: Modifier,
-    size: TileSize = TileSize.MEDIUM) {
-    val cols = when (size) {
-        TileSize.SMALL -> columns + 1
-        TileSize.MEDIUM -> columns
-        TileSize.LARGE -> (columns - 1).coerceAtLeast(2)
-    }.coerceAtLeast(1)
-    val lines = ((stats.size + cols - 1) / cols).coerceAtLeast(1)
-    val perLine = ((stats.size + lines - 1) / lines).coerceAtLeast(1)
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        stats.chunked(perLine).forEach { line ->
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                line.forEach { (label, value) ->
-                    Column(Modifier.weight(1f).fillMaxHeight().clip(MaterialTheme.shapes.medium).background(fill)
-                        .padding(horizontal = size.pad, vertical = size.pad * 0.7f), verticalArrangement = Arrangement.Center) {
-                        Text(label, color = muted, style = size.labelStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(value, color = ink, style = size.valueStyle(), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                repeat(perLine - line.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
-}
-
 /** Equal-width tiles in balanced rows (3 + 2 rather than 4 + 1), for the detail sections. [size] sets how big they are. */
 @Composable
 internal fun StatTiles(stats: List<Pair<String, String>>, size: TileSize = TileSize.MEDIUM) {
@@ -203,30 +171,22 @@ internal fun StatTiles(stats: List<Pair<String, String>>, size: TileSize = TileS
     }
 }
 
+/**
+ * The first weather page: the sky banner (temperature and summary), then today's sun / moon / detail boxes on ONE row
+ * ([WeatherTodayRow]; owner, Dec 13: keep them here, on one row, because the tablet has little height), then the
+ * sideways hourly strip and the daily list.
+ */
 @Composable
 fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
     val now = LocalDateTime.now()
     val date = now.toLocalDate()
     val today = w.days.firstOrNull { it.date == date }
-    val speed = if (w.fahrenheit) "mph" else "km/h"
     val rainPct = WeatherRepository.rainChanceAhead(w)
     val rainAmt = WeatherRepository.rainAmountAhead(w)
     val updated = SimpleDateFormat(if (s.use24h) "HH:mm" else "h:mm a", Locale.US).format(Date(w.fetchedAt))
-    val moon = remember(date) { MoonPhase.at(System.currentTimeMillis()) }
     var openDay by remember { mutableStateOf<LocalDate?>(null) }
     var showOptions by remember { mutableStateOf(false) }
     var tiles by rememberWeatherChoice("tileSize", TileSize.MEDIUM, TileSize.entries.toTypedArray())
-    val stats = buildList {
-        add("Rain, next 12 h" to withAmount(rainPct, rainAmt, w.fahrenheit))
-        add("Wind" to "${w.wind.roundToInt()} $speed")
-        if (w.humidity > 0) add("Humidity" to "${w.humidity}%")
-        if (today != null && today.windMax > 0) add("Gusts today up to" to "${today.windMax.roundToInt()} $speed")
-        if (today != null && today.uvMax > 0) add("UV index max" to String.format(Locale.US, "%.0f", today.uvMax))
-        w.sunrise?.let { add("Sunrise" to hm(it, s.use24h)) }
-        w.sunset?.let { add("Sunset" to hm(it, s.use24h)) }
-        daylightText(w.sunrise, w.sunset)?.let { add("Daylight" to it) }
-        add("Moon" to MoonPhase.label(moon))
-    }
     DetailDialog(TextArea.FORECAST, s.weatherPlace.substringBefore(',').ifBlank { "Weather" }, "Updated $updated \u00B7 ${w.source}", onDismiss,
         actions = { FilterChip(selected = showOptions, onClick = { showOptions = !showOptions }, label = { Text("View") }) }) {
         val colors = MaterialTheme.colorScheme
@@ -238,108 +198,100 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
         val rain = if (light) Color(0xFF005A75) else Color(0xFF8EE6FF)
         val nowHour = now.withMinute(0).withSecond(0).withNano(0)
         val hours = w.hours.filter { !it.time.isBefore(nowHour) }.take(48)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            // On a wide dialog the weather numbers sit on the banner next to the temperature; narrower ones keep them in
-            // their own section. Large boxes need more room, so they move off the banner sooner.
-            val statsOnBanner = maxWidth >= 640.dp * font * tiles.widthScale
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (showOptions) ForecastSection("View") { TileSizeChips(tiles) { tiles = it } }
-                BoxWithConstraints(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
-                    .background(Brush.horizontalGradient(listOf(c.sky, c.horizon))).padding(16.dp)) {
-                    val narrow = maxWidth < 320.dp * font
-                    @Composable fun Reading() {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            WeatherGlyph(w.code, w.isDay, Modifier.size(if (narrow) 32.dp else 48.dp), c.muted,
-                                describe = false, celestial = c.sun, precipitation = c.rain)
-                            Text("${w.temp.roundToInt()}\u00B0", color = c.ink, style = if (narrow) type.displaySmall else type.displayMedium,
-                                fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-                    }
-                    @Composable fun Summary() {
-                        Text(w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second }, color = c.ink, style = type.titleMedium)
-                        Text("Feels like ${w.feelsLike.roundToInt()}\u00B0", color = c.muted, style = type.bodyMedium)
-                        if (today != null) Text("High ${today.max.roundToInt()}\u00B0 \u00B7 Low ${today.min.roundToInt()}\u00B0", color = c.muted, style = type.bodyMedium)
-                    }
-                    if (narrow) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { Reading(); Summary() }
-                    else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        Reading()
-                        Column(Modifier.weight(if (statsOnBanner) 0.8f else 1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { Summary() }
-                        if (statsOnBanner) BannerStats(stats, if (stats.size >= 7) 4 else 3,
-                            fill = if (light) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f),
-                            ink = c.ink, muted = c.muted, modifier = Modifier.weight(2.2f), size = tiles)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (showOptions) ForecastSection("View") { TileSizeChips(tiles) { tiles = it } }
+            BoxWithConstraints(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
+                .background(Brush.horizontalGradient(listOf(c.sky, c.horizon))).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                val narrow = maxWidth < 320.dp * font
+                @Composable fun Reading() {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WeatherGlyph(w.code, w.isDay, Modifier.size(if (narrow) 32.dp else 48.dp), c.muted,
+                            describe = false, celestial = c.sun, precipitation = c.rain)
+                        Text("${w.temp.roundToInt()}\u00B0", color = c.ink, style = if (narrow) type.displaySmall else type.displayMedium,
+                            fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
-                if (hours.isNotEmpty()) ForecastSection("Hourly forecast") {
-                    val hasRain = hours.any { it.precipPct > 0 }
-                    val hasAmount = hours.any { it.precipAmount > 0 }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        hours.forEach { h ->
-                            val current = h.time == nowHour
-                            val ink = if (current) c.ink else colors.onSurface
-                            val muted = if (current) c.muted else colors.onSurfaceVariant
-                            Column(Modifier.width(78.dp * font).clip(MaterialTheme.shapes.medium)
-                                .background(if (current) c.horizon else Color.Transparent).padding(vertical = 5.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(h.time.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()), color = muted, style = type.labelSmall)
-                                Text(if (current) "Now" else hm(h.time, s.use24h), color = ink, style = type.labelMedium, maxLines = 1)
-                                WeatherGlyph(h.code, h.isDay, Modifier.size(24.dp), muted, celestial = sun, precipitation = rain)
-                                Text("${h.temp.roundToInt()}\u00B0", color = ink, style = type.titleMedium, maxLines = 1)
-                                if (hasRain) Text(if (h.precipPct > 0) "${h.precipPct}%" else " ", color = rain, style = type.labelSmall, maxLines = 1)
-                                if (hasAmount) Text(if (h.precipAmount > 0) WeatherRepository.amountText(h.precipAmount, w.fahrenheit) else " ",
-                                    color = muted, style = type.labelSmall, maxLines = 1)
-                            }
-                        }
-                    }
+                @Composable fun Summary() {
+                    Text(w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second }, color = c.ink, style = type.titleMedium)
+                    if (today != null) Text("High ${today.max.roundToInt()}\u00B0 \u00B7 Low ${today.min.roundToInt()}\u00B0", color = c.muted, style = type.bodyMedium)
+                    Text("Rain, next 12 h: ${withAmount(rainPct, rainAmt, w.fahrenheit)}", color = c.muted, style = type.bodyMedium)
                 }
-                if (w.days.isNotEmpty()) ForecastSection("Daily forecast \u00B7 tap a day for its conditions") {
-                    val min = w.days.minOf { it.min }
-                    val span = (w.days.maxOf { it.max } - min).coerceAtLeast(1.0)
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        // On wide screens the day name gets a fixed column so the temperature bar fills the rest of the row.
-                        val roomy = maxWidth >= 560.dp * font
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            w.days.forEachIndexed { index, d ->
-                                if (index > 0) HorizontalDivider(color = colors.outlineVariant)
-                                val dayName = if (d.date == date) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
-                                Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
-                                    .clickable(role = Role.Button, onClickLabel = "Show the conditions for $dayName") { openDay = d.date }
-                                    .padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    WeatherGlyph(d.code, true, Modifier.size(24.dp), colors.onSurfaceVariant, describe = false,
-                                        celestial = sun, precipitation = rain)
-                                    Column(if (roomy) Modifier.width(170.dp * font) else Modifier.weight(1f)) {
-                                        Text(dayName, color = if (d.date == date) colors.primary else colors.onSurface, style = type.titleSmall)
-                                        Text(WeatherRepository.describe(d.code).second, color = colors.onSurfaceVariant, style = type.bodySmall)
-                                        if (d.precipPct > 0) Text("Rain ${withAmount(d.precipPct, d.precipAmount, w.fahrenheit)}", color = rain, style = type.labelSmall)
-                                    }
-                                    Column(Modifier.weight(if (roomy) 1f else 0.8f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("${d.min.roundToInt()}\u00B0", color = colors.onSurfaceVariant, style = type.labelLarge)
-                                            Text("${d.max.roundToInt()}\u00B0", color = colors.onSurface, style = type.labelLarge)
-                                        }
-                                        Row(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.surfaceContainerHighest)) {
-                                            val start = ((d.min - min) / span).toFloat().coerceIn(0f, 0.98f)
-                                            val length = ((d.max - d.min) / span).toFloat().coerceAtLeast(0.02f).coerceAtMost(1f - start)
-                                            val end = 1f - start - length
-                                            if (start > 0f) Spacer(Modifier.weight(start))
-                                            Box(Modifier.weight(length).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(colors.primary, sun))))
-                                            if (end > 0f) Spacer(Modifier.weight(end))
-                                        }
-                                    }
-                                    Text("\u203A", color = colors.onSurfaceVariant, style = type.titleLarge)
-                                }
-                            }
-                        }
-                    }
+                if (narrow) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { Reading(); Summary() }
+                else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Reading()
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { Summary() }
                 }
-                if (!statsOnBanner) ForecastSection("Weather details") { StatTiles(stats, tiles) }
-                Text(when {
-                    w.source.startsWith("Google") -> "Weather data: Google"
-                    w.source.startsWith("US National") -> "Weather data: US National Weather Service (weather.gov)"
-                    else -> "Weather data: ${w.source} \u00B7 Open-Meteo.com (CC BY 4.0)"
-                } + " \u00B7 Moon phase worked out on this tablet", color = colors.onSurfaceVariant, style = type.labelSmall)
             }
+            WeatherTodayRow(w, s.use24h, tiles)
+            if (hours.isNotEmpty()) ForecastSection("Hourly forecast") {
+                val hasRain = hours.any { it.precipPct > 0 }
+                val hasAmount = hours.any { it.precipAmount > 0 }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    hours.forEach { h ->
+                        val current = h.time == nowHour
+                        val ink = if (current) c.ink else colors.onSurface
+                        val muted = if (current) c.muted else colors.onSurfaceVariant
+                        Column(Modifier.width(78.dp * font).clip(MaterialTheme.shapes.medium)
+                            .background(if (current) c.horizon else Color.Transparent).padding(vertical = 5.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(h.time.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()), color = muted, style = type.labelSmall)
+                            Text(if (current) "Now" else hm(h.time, s.use24h), color = ink, style = type.labelMedium, maxLines = 1)
+                            WeatherGlyph(h.code, h.isDay, Modifier.size(24.dp), muted, celestial = sun, precipitation = rain)
+                            Text("${h.temp.roundToInt()}\u00B0", color = ink, style = type.titleMedium, maxLines = 1)
+                            if (hasRain) Text(if (h.precipPct > 0) "${h.precipPct}%" else " ", color = rain, style = type.labelSmall, maxLines = 1)
+                            if (hasAmount) Text(if (h.precipAmount > 0) WeatherRepository.amountText(h.precipAmount, w.fahrenheit) else " ",
+                                color = muted, style = type.labelSmall, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            if (w.days.isNotEmpty()) ForecastSection("Daily forecast \u00B7 tap a day for its conditions") {
+                val min = w.days.minOf { it.min }
+                val span = (w.days.maxOf { it.max } - min).coerceAtLeast(1.0)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // On wide screens the day name gets a fixed column so the temperature bar fills the rest of the row.
+                    val roomy = maxWidth >= 560.dp * font
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        w.days.forEachIndexed { index, d ->
+                            if (index > 0) HorizontalDivider(color = colors.outlineVariant)
+                            val dayName = if (d.date == date) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+                            Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                                .clickable(role = Role.Button, onClickLabel = "Show the conditions for $dayName") { openDay = d.date }
+                                .padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                WeatherGlyph(d.code, true, Modifier.size(24.dp), colors.onSurfaceVariant, describe = false,
+                                    celestial = sun, precipitation = rain)
+                                Column(if (roomy) Modifier.width(170.dp * font) else Modifier.weight(1f)) {
+                                    Text(dayName, color = if (d.date == date) colors.primary else colors.onSurface, style = type.titleSmall)
+                                    Text(WeatherRepository.describe(d.code).second, color = colors.onSurfaceVariant, style = type.bodySmall)
+                                    if (d.precipPct > 0) Text("Rain ${withAmount(d.precipPct, d.precipAmount, w.fahrenheit)}", color = rain, style = type.labelSmall)
+                                }
+                                Column(Modifier.weight(if (roomy) 1f else 0.8f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("${d.min.roundToInt()}\u00B0", color = colors.onSurfaceVariant, style = type.labelLarge)
+                                        Text("${d.max.roundToInt()}\u00B0", color = colors.onSurface, style = type.labelLarge)
+                                    }
+                                    Row(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.surfaceContainerHighest)) {
+                                        val start = ((d.min - min) / span).toFloat().coerceIn(0f, 0.98f)
+                                        val length = ((d.max - d.min) / span).toFloat().coerceAtLeast(0.02f).coerceAtMost(1f - start)
+                                        val end = 1f - start - length
+                                        if (start > 0f) Spacer(Modifier.weight(start))
+                                        Box(Modifier.weight(length).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(colors.primary, sun))))
+                                        if (end > 0f) Spacer(Modifier.weight(end))
+                                    }
+                                }
+                                Text("\u203A", color = colors.onSurfaceVariant, style = type.titleLarge)
+                            }
+                        }
+                    }
+                }
+            }
+            Text(when {
+                w.source.startsWith("Google") -> "Weather data: Google"
+                w.source.startsWith("US National") -> "Weather data: US National Weather Service (weather.gov)"
+                else -> "Weather data: ${w.source} \u00B7 Open-Meteo.com (CC BY 4.0)"
+            } + " \u00B7 Moon phase worked out on this tablet", color = colors.onSurfaceVariant, style = type.labelSmall)
         }
     }
     openDay?.let { d -> DayConditionsDialog(s, w, d) { openDay = null } }
