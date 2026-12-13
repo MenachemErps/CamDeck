@@ -45,7 +45,13 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Pictures from Immich for the photo card, in one of two modes (Settings \u2192 Photos \u2192 Which photos):
+ * Pictures for the photo card, in one of three ways (Settings \u2192 Photos \u2192 Pictures from, [PhotoSource]): from Immich (the default),
+ * from a folder on a network share, or from a folder on this tablet. The folder sources are in [PhotoFiles]; they feed the same list,
+ * card and viewer, and Hide, the Photo check, Picture labels and the overnight preload work on their pictures too. A picture of a
+ * folder has an id of its own kind ([PhotoFileRules.isFileId]) that no Immich id can have, so the two never mix. Everything below this
+ * paragraph is about Immich unless it says otherwise.
+ *
+ * Immich pictures, in one of two modes (Settings \u2192 Photos \u2192 Which photos):
  *
  *  1. Immich's own "on this day" memories (the default), for today or each day of the last week.
  *     Immich decides which pictures; the only calls are GET /api/memories and the thumbnails.
@@ -179,6 +185,8 @@ object ImmichMemories {
     private const val MAX_DISK = 300L * 1024 * 1024
     private const val REFRESH_MS = 6 * 3600_000L
     private const val HEB_REFRESH_MS = 24 * 3600_000L
+    /** A folder source's daily set is made again after this long (and at midnight, because the date is part of its signature). */
+    private const val FILES_REFRESH_MS = 24 * 3600_000L
     private const val EARLIEST_MS = 7 * 86_400_000L
     /** The overnight preload runs from 2:00 to 5:59. */
     private const val NIGHT_START = 2
@@ -238,7 +246,12 @@ object ImmichMemories {
 
     fun hasKey(): Boolean = Prefs.getCache(SECRET_KEY) != null
 
-    fun configured(): Boolean = ExtraPrefs.current.immichUrl.isNotBlank() && hasKey()
+    /** True when the chosen source is set up: Immich has an address and key, a folder source has a folder. */
+    fun configured(): Boolean {
+        PhotoSourcePrefs.load()
+        val cfg = PhotoSourcePrefs.config.value
+        return if (cfg.source == PhotoSource.IMMICH) ExtraPrefs.current.immichUrl.isNotBlank() && hasKey() else PhotoFiles.configured(cfg)
+    }
 
     /**
      * Encrypts and saves the API key. Returns false when the tablet's key store couldn't encrypt it (a rare device fault):
@@ -381,7 +394,7 @@ object ImmichMemories {
 
     /**
      * Takes a picture off the dashboard for good: remembered on the tablet, removed from the current list at once
-     * (and the saved list), and its saved copies deleted. Nothing is changed in Immich.
+     * (and the saved list), and its saved copies deleted. Nothing is changed in Immich (or in the folder a picture came from).
      */
     fun hide(context: Context, id: String) {
         if (id.isBlank()) return
@@ -464,6 +477,7 @@ object ImmichMemories {
      * The pictures of [list] that the photo check lets through. Each one not checked before is downloaded as a small
      * thumbnail (as the list would anyway) and checked on the tablet. Fail closed: a picture that couldn't be checked is
      * left out this time and not remembered, so it is tried again at the next update. The model is unloaded when done.
+     * A folder picture is made into its copies instead of downloaded ([fetchToDisk]); [base] and [key] are then unused.
      */
     private suspend fun checkList(context: Context, base: String, key: String, list: List<Photo>, level: Int): List<Photo> {
         val m = checked()
@@ -835,12 +849,17 @@ object ImmichMemories {
         if (restored || !Prefs.ready) return
         restored = true
         loadPrivate()
-        // A private album whose ids were never read: the saved list could hold its pictures, so it isn't shown.
-        if (privateUnread()) return
+        PhotoSourcePrefs.load()
+        val files = PhotoSourcePrefs.config.value.source != PhotoSource.IMMICH
+        // A private album whose ids were never read: the saved Immich list could hold its pictures, so it isn't shown.
+        if (!files && privateUnread()) return
         try {
             val o = JSONObject(Prefs.getCache(CACHE_KEY) ?: return)
+            // A list saved for another source (Immich versus a folder) isn't shown for this one.
+            val savedSig = o.optString("sig")
+            if (savedSig.startsWith("files|") != files) return
             // With the photo check on, a saved list that wasn't checked (or at another level) isn't shown either.
-            if (ExtraPrefs.current.immichCheck && !o.optString("sig").endsWith(checkTag())) return
+            if (ExtraPrefs.current.immichCheck && !savedSig.endsWith(checkTag())) return
             val a = o.getJSONArray("photos")
             val hidden = hiddenIds()
             val priv = privateIds
@@ -896,9 +915,25 @@ object ImmichMemories {
     private fun inNightWindow(): Boolean = LocalTime.now().hour in NIGHT_START..NIGHT_END
 
     /**
+     * Changes to another source (Settings \u2192 Photos \u2192 Pictures from): the old list and every saved copy of its pictures go, and the
+     * new source's list is made at once. Never throws (except to cancel).
+     */
+    suspend fun switchSource(context: Context) {
+        try {
+            withContext(Dispatchers.IO) { lock.withLock { blankList(context, "") } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Photos", "Couldn't clear the old photos: ${e.javaClass.simpleName}")
+        }
+        refresh(context, force = true)
+    }
+
+    /**
      * Downloads the list when it is due, otherwise only the saved list is shown (no network at all).
      * Memories mode: a new day, 6 hours old, a different server or range, or [force]. Hebrew-date
      * mode: a different Hebrew date (at midnight), different settings (including how wide the search is), 24 hours old, or [force].
+     * A folder source ([PhotoSource.NETWORK], [PhotoSource.DEVICE]) is handled by [refreshFromFiles] instead.
      *
      * With a private album chosen, its picture ids are read first. If that fails and they were never read for this album,
      * every picture is taken off the dashboard (fail closed) until they can be read. If they were read before (for
@@ -913,6 +948,11 @@ object ImmichMemories {
     private suspend fun refreshList(context: Context, force: Boolean) {
         lock.withLock {
             restore()
+            PhotoSourcePrefs.load()
+            if (PhotoSourcePrefs.config.value.source != PhotoSource.IMMICH) {
+                refreshFromFiles(context, force)
+                return
+            }
             val x = ExtraPrefs.current
             val s = Prefs.current
             val base = cleanUrl(x.immichUrl)
@@ -1035,10 +1075,119 @@ object ImmichMemories {
     }
 
     /**
+     * The daily set from a folder on a network share or on this tablet ([PhotoFiles]). Called inside [refreshList]'s lock.
+     *
+     * Due when: the choice or the photo check changed, the date changed (a new random set at midnight), it is 24 hours old, or
+     * [force]. Then it looks at the folder (names and dates only, nothing downloaded), picks the day's pictures, reads each one's
+     * date from the start of its file (paced), and shows the list. The pictures themselves are read when first needed ([fetchToDisk]),
+     * so a big folder is never fetched all at once. With the photo check on, each picture of the new set is made and checked before
+     * the list is shown, like Immich's.
+     *
+     * A folder that can't be reached keeps the last saved list on screen with a line saying why. Never throws except to cancel.
+     */
+    private suspend fun refreshFromFiles(context: Context, force: Boolean) {
+        val x = ExtraPrefs.current
+        val cfg = PhotoSourcePrefs.config.value
+        val today = LocalDate.now()
+        val tag = checkTag()
+        val sig = "files|" + cfg.tag() + "|" + today + tag
+        val cur = _state.value
+        if (!PhotoFiles.configured(cfg)) {
+            val why = PhotoFiles.notConfiguredText(cfg)
+            if (cur.photos.isNotEmpty()) {
+                withContext(Dispatchers.IO) { blankList(context, why) }
+            } else {
+                _state.value = cur.copy(status = why, loading = false)
+            }
+            return
+        }
+        val age = System.currentTimeMillis() - cur.updatedAt
+        val due = force || savedSig() != sig || age > FILES_REFRESH_MS
+        if (!due) return
+        if (x.immichCheck && !savedSig().endsWith(tag)) {
+            _state.value = State(loading = true, status = "Checking pictures\u2026")
+        }
+        // A scheduled refresh waits for the cameras to settle; Refresh in Settings goes now.
+        if (!force) NetBudget.awaitQuiet()
+        val shown = _state.value
+        _state.value = shown.copy(loading = true)
+        val found = try {
+            withContext(Dispatchers.IO) { PhotoFiles.list(context, cfg) }
+        } catch (e: CancellationException) {
+            _state.value = _state.value.copy(loading = false)
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Photos", "Photos from a folder failed: ${e.javaClass.simpleName}")
+            val why = e.message ?: "Couldn't read that folder."
+            _state.value = shown.copy(loading = false, status = why + if (shown.photos.isNotEmpty()) " Showing the last saved photos." else "")
+            return
+        }
+        val hidden = hiddenIds()
+        val candidates = found.entries.filterNot { PhotoFileRules.idFor(it.ref) in hidden }
+        val seed = today.toEpochDay() * 31L + cfg.tag().hashCode()
+        val chosen = PhotoFileRules.pick(candidates, cfg.count, seed) { it.ref }
+        var list: List<Photo> = emptyList()
+        try {
+            val refs = HashMap<String, String>()
+            val raw = ArrayList<Photo>(chosen.size)
+            withContext(Dispatchers.IO) {
+                for (e in chosen) {
+                    val taken = PhotoFiles.takenOf(context, e)
+                    val id = PhotoFileRules.idFor(e.ref)
+                    refs[id] = e.ref
+                    raw += Photo(id, taken.year, today, PhotoFileRules.takenText(taken), false, e.folder)
+                    delay(20)   // a breath between pictures, so the cameras keep running smoothly
+                }
+            }
+            PhotoFiles.rememberRefs(refs)
+            val sorted = raw.sortedByDescending { it.takenAt }
+            list = if (x.immichCheck && sorted.isNotEmpty()) {
+                _state.value = _state.value.copy(loading = true, status = "Checking pictures\u2026")
+                try {
+                    checkList(context, "", "", sorted, x.immichCheckLevel)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Fail closed: nothing unchecked is shown.
+                    EventLog.log("Photos", "Photo check failed: ${e.javaClass.simpleName}")
+                    emptyList()
+                }
+            } else sorted
+        } catch (e: CancellationException) {
+            _state.value = _state.value.copy(loading = false)
+            throw e
+        }
+        val note = when {
+            found.entries.isEmpty() -> "No pictures were found in that folder (jpg, png and webp are read)."
+            candidates.isEmpty() -> "Every picture there is hidden. Show them again in Settings \u2192 Photos."
+            found.truncated -> "Only the first ${"%,d".format(PhotoFiles.scanLimit)} pictures of that folder were looked at. Choose a smaller folder for a fairer mix."
+            else -> ""
+        }
+        val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, status = note)
+        _state.value = next
+        try {
+            persist(next, sig)
+        } catch (e: Exception) {
+            EventLog.log("Photos", "Couldn't save the photo list: ${e.javaClass.simpleName}")
+        }
+        EventLog.log("Photos", "Photos from a " + (if (cfg.source == PhotoSource.NETWORK) "network folder" else "folder on this tablet") +
+            ": looked at ${found.entries.size}, showing ${list.size}" + if (found.truncated) " (stopped looking early)" else "")
+        try {
+            // The previous set's copies go now, so the cache never holds more than the current list.
+            withContext(Dispatchers.IO) { prune(context, list) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Photos", "Cleaning the old pictures failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
      * Saves the full-size picture of every photo in the current list on the tablet, so the card and the viewer
      * open instantly. Runs only inside the night window unless [anyTime]; once per list; pictures that are already
      * saved are skipped, and each download waits for the cameras to settle. If the window closes before the list is
      * finished it continues the next night, and the viewer simply fetches whatever is missing when you open it.
+     * For a folder source the same: each picture is read and made into its copies ([PhotoFiles.ensure]), one at a time.
      */
     suspend fun preloadPreviews(context: Context, anyTime: Boolean = false) {
         if (!anyTime && !inNightWindow()) return
@@ -1046,9 +1195,11 @@ object ImmichMemories {
         try {
             val photos = _state.value.photos.take(MAX_PHOTOS)
             if (photos.isEmpty()) return
-            val base = cleanUrl(ExtraPrefs.current.immichUrl)
-            val key = apiKey() ?: return
-            if (base.isEmpty()) return
+            PhotoSourcePrefs.load()
+            val files = PhotoSourcePrefs.config.value.source != PhotoSource.IMMICH
+            val base = if (files) "" else cleanUrl(ExtraPrefs.current.immichUrl)
+            val key = if (files) "" else (apiKey() ?: return)
+            if (!files && base.isEmpty()) return
             val marker = _state.value.updatedAt.toString()
             if (Prefs.getCache(PRELOAD_KEY) == marker) return
             var saved = 0
@@ -1306,9 +1457,19 @@ object ImmichMemories {
         return File(dir(context), safe + if (big) "_p" else "_t")
     }
 
+    /**
+     * The saved picture file, made first when it isn't there. For an Immich picture it is downloaded ([base] and [key] are the
+     * server's); for a folder picture ([PhotoFileRules.isFileId]) both sizes are made from the original in the folder
+     * ([PhotoFiles.ensure]) and [base] and [key] are unused.
+     */
     private fun fetchToDisk(context: Context, base: String, key: String, id: String, big: Boolean): File {
         val f = file(context, id, big)
         if (f.exists() && f.length() > 0) return f
+        if (PhotoFileRules.isFileId(id)) {
+            PhotoFiles.ensure(context, id, file(context, id, false), file(context, id, true))
+            if (f.exists() && f.length() > 0) return f
+            throw IOException("That picture isn't available")
+        }
         val bytes = getBytes("$base/api/assets/$id/thumbnail?size=" + if (big) "preview" else "thumbnail", key, 25 * 1024 * 1024)
         // A name of its own, so the overnight preload and a picture opened at the same moment never write the same temporary file.
         val tmp = File(f.parentFile, f.name + "." + System.nanoTime() + ".tmp")
@@ -1359,10 +1520,14 @@ object ImmichMemories {
             try {
                 var f = file(context, id, big)
                 if (!(f.exists() && f.length() > 0)) {
-                    val base = cleanUrl(ExtraPrefs.current.immichUrl)
-                    val key = apiKey() ?: return@withContext null
-                    if (base.isEmpty()) return@withContext null
-                    f = fetchToDisk(context, base, key, id, big)
+                    f = if (PhotoFileRules.isFileId(id)) {
+                        fetchToDisk(context, "", "", id, big)
+                    } else {
+                        val base = cleanUrl(ExtraPrefs.current.immichUrl)
+                        val key = apiKey() ?: return@withContext null
+                        if (base.isEmpty()) return@withContext null
+                        fetchToDisk(context, base, key, id, big)
+                    }
                 }
                 f.setLastModified(System.currentTimeMillis())
                 val b = decode(f, maxPx)
@@ -1378,13 +1543,20 @@ object ImmichMemories {
 
     /** Starts saving the next pictures of a slideshow, so the next slide appears without waiting. */
     suspend fun warm(context: Context, ids: List<String>) {
+        val wanted = ids.filter { id -> _state.value.photos.any { it.id == id } }
+        if (wanted.isEmpty()) return
         val base = cleanUrl(ExtraPrefs.current.immichUrl)
-        val key = apiKey() ?: return
-        if (base.isEmpty()) return
+        val key = apiKey()
         withContext(Dispatchers.IO) {
-            ids.filter { id -> _state.value.photos.any { it.id == id } }.forEach { id ->
+            wanted.forEach { id ->
                 NetBudget.awaitQuiet(20_000)
-                try { fetchToDisk(context, base, key, id, true) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                try {
+                    if (PhotoFileRules.isFileId(id)) fetchToDisk(context, "", "", id, true)
+                    else if (key != null && base.isNotEmpty()) fetchToDisk(context, base, key, id, true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
             }
         }
     }
