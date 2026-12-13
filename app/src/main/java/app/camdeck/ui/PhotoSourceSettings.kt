@@ -40,9 +40,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Settings \u2192 Photos, first card: where the photo card gets its pictures. Immich (the default), a folder on a network share saved
- * under Settings \u2192 Music, or a folder on this tablet. Only the chosen source is used; the others do nothing. The folder sources are
- * read-only, and everything they read is saved only as small copies in the app's cache (see [PhotoFiles]).
+ * Settings \u2192 Photos, first card: where the photo card gets its pictures ("Photo source"). Immich (the default), a folder on a network
+ * share saved under Settings \u2192 Music, or a folder on this tablet. Only the chosen source is used; the others do nothing. The folder
+ * sources are read-only, and everything they read is saved only as small copies in the app's cache (see [PhotoFiles]).
+ *
+ * Not to be confused with "Pictures from" further down, which is how wide the Immich Hebrew-date search is.
  *
  * Changing the source starts the list afresh. Changing a folder, the count or the subfolders switch only saves the choice, and the
  * list is updated once, a moment after the last change here, never once per step of the slider.
@@ -79,10 +81,10 @@ fun PhotoSourceSettings() {
         }
     }
 
-    SectionHeader("Photos", "Where the photo card gets its pictures. Only the source you choose is used; the others do nothing.")
+    SectionHeader("Photo source", "Where the photo card gets its pictures. Only the source you choose is used; the others do nothing.")
     SettingsCard {
         ChoiceRow(
-            "Pictures from",
+            "Photo source",
             listOf(
                 PhotoSource.IMMICH to "Immich",
                 PhotoSource.NETWORK to "A folder on a network share",
