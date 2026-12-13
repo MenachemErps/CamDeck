@@ -284,7 +284,7 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
         Hint(if (mode == Draw.ZONE) "Drag on the picture to draw the zone." else "Drag on the picture from one end of the line to the other.")
     }
     // Only one camera is opened at a time, from any card in Settings.
-    val startGrab = {
+    val startGrab: () -> Unit = {
         grabMsg = ""
         grabbing = true
         AppState.touch()
