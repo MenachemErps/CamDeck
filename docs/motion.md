@@ -10,6 +10,7 @@ For cameras that aren't UniFi Protect. Off for every camera until switched on in
 | `motion/MotionEngine.kt` | One coroutine per switched-on camera: waits for a live, on-screen picture, grabs, analyses, adds a detection. |
 | `motion/CropMath.kt`, `protect/DetectionFocus.kt` | Which part of the picture the small thumbnail shows (pure, unit tested), and where that is remembered per detection. |
 | `motion/DetectionKinds.kt`, `motion/DetectionLabeler.kt`, `motion/MotionAiConfig.kt` | Naming what moved with ML Kit (below). |
+| `motion/PictureGrabRules.kt`, `ui/MotionPictureGrab.kt` | "Get a picture now" in the zone and line editor: the pure limits and decisions (unit tested) and the short-lived player that takes the picture in Settings (below). |
 | `player/LiveSessions.kt` | The running `CameraSession`s; a session lists itself on `start()` and leaves on `stop()`. |
 | `ui/MotionStrip.kt` | Starts the engine for the camera while its switch is on; shows Protect and tablet detections in one strip. |
 | `ui/MotionSettings.kt` | The settings card, the zone / line editor and the "What moved" card. |
@@ -24,7 +25,16 @@ For cameras that aren't UniFi Protect. Off for every camera until switched on in
 
 ## Drawing zones and the line
 
-The zone and line editor draws on a small picture the detector saves from the camera. The detector only runs **while the camera is on the home screen**, and it saves its first picture at its **first successful check** (a few seconds), then a fresh one every minute. So after switching detection on for a camera: go back to the display, wait a few seconds, return to Settings → Cameras and the picture appears by itself (the editor looks for it every 3 seconds while there is none; *Refresh picture* reloads it). Until there is one, *Add a zone* and *Add a line* are greyed out, and the text above them says why and shows the detector's status line ("Waiting for a live picture from the camera", "Paused while the app is in the background", "Can't read the picture: …"). The picture file is written whole and then renamed, so the editor never reads half of it.
+The zone and line editor draws on a small picture of the camera. **Settings replaces the home screen, so no camera is playing while Settings is open**, and the detector (which only runs on the home screen) has nothing to give. So the editor has its own way to get a picture:
+
+- **Get a picture now** (or **Get a fresh picture** when there already is one) opens that one camera inside the card for a few seconds, waits until pictures are arriving, takes one with the same `FrameGrabber` the detector uses, saves it where the editor looks for it, and closes the camera again. The little live box shows "Connecting to …" and then "Taking the picture…". **Cancel** stops it at any time.
+- It uses the camera's low-res stream when it has one (a picture to draw on doesn't need more), has its own player and no sound (the same kind of player as the small second camera), and only one camera is opened at a time from Settings: the other cards' buttons are switched off meanwhile.
+- It gives up after **25 seconds** and says why in plain words ("The camera didn't give a picture in 25 seconds (connecting).", "This camera has no stream address.", "the video surface isn't ready", "Can't …"). A black picture (a video surface that hasn't been drawn yet) isn't taken; it just waits for the next one. The player is released however the attempt ends or if the screen is left, and the picture is written to a temporary file and then renamed, so the editor never reads half of it. The result is also a line in Settings → Diagnostics.
+- The detector also saves a picture by itself at its first successful check and then once a minute **while the camera is on the home screen**. The editor looks for that file every 3 seconds until there is one, so a picture saved that way appears without pressing anything.
+
+A tablet that refuses to hand over a hardware-decoded picture (see below) will refuse here too: the message then says so, and the zone editor can't be used on that tablet until that is solved.
+
+The README still says to leave the camera on the display for a minute before drawing zones; that is no longer needed.
 
 ## What moved (optional, off by default)
 
@@ -70,4 +80,4 @@ Google publishes no figures for ML Kit's labeling, and none were measured here. 
 
 ## Not verified on a device
 
-PixelCopy from a hardware-decoded video surface is allowed on most tablets, but some refuse; the status line then says "Can't read the picture". The first real-tablet checks are still open, and for the ML Kit part: that the labels come back, how long a look takes, and whether the lists recognise your cameras' pictures.
+PixelCopy from a hardware-decoded video surface is allowed on most tablets, but some refuse; the status line then says "Can't read the picture". The first real-tablet checks are still open: that "Get a picture now" connects and takes a picture in Settings on your tablet (both with libVLC and with ExoPlayer cameras), how long it takes, and, for the ML Kit part, that the labels come back, how long a look takes, and whether the lists recognise your cameras' pictures.
