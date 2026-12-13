@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import app.camdeck.AppState
 import app.camdeck.data.AppSettings
+import app.camdeck.lights.LightPin
 import app.camdeck.lights.LightStore
 import app.camdeck.lights.LightSync
 import app.camdeck.util.EventLog
@@ -103,16 +104,17 @@ object KasaShortcut {
 }
 
 /**
- * "Set Shabbos lighting": a home-screen tile that asks for the PIN, then offers CamDeck's own
+ * "Set Shabbos lighting": a home-screen tile that asks for the lighting PIN, then offers CamDeck's own
  * schedule screen (saved on the Kasa switches) or opening Kasa / Tapo.
- * With no PIN set it refuses, so the lights can't be changed by anyone passing by.
+ * The lighting PIN is its own PIN, set in Settings \u2192 Always on (see docs/pins.md); until one is set the tile asks for the
+ * Settings PIN instead. With neither set it refuses, so the lights can't be changed by anyone passing by.
  * When CamDeck's schedules are on, the tile also shows whether the switches were checked
  * recently, so a problem is seen before Shabbos without opening anything.
  */
 @Composable
 internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: Modifier) {
     val context = LocalContext.current
-    remember { LightStore.init(context); true }
+    remember { LightStore.init(context); LightPin.init(context); true }
     var askPin by remember { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
     var plan by remember { mutableStateOf(false) }
@@ -155,7 +157,7 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
             .background(Brush.linearGradient(listOf(Palette.CardHi, Palette.Card)))
             .border(1.dp, if (lights != null && lights.second != Palette.Good) lights.second.copy(alpha = 0.7f) else Palette.Stroke.copy(alpha = 0.6f), shape)
             .clickable {
-                if (settings.pin.isBlank()) note = "Set a PIN in Settings first" else askPin = true
+                if (!LightPin.hasPin() && settings.pin.isBlank()) note = "Set a lighting PIN in Settings first" else askPin = true
             }
     ) {
         val density = LocalDensity.current
@@ -204,14 +206,15 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
 
     if (askPin) {
         ReturnWhenIdle(60) { askPin = false }
-        PinDialog(
-            expected = settings.pin,
-            onSuccess = {
-                askPin = false
-                choose = true
-            },
-            onDismiss = { askPin = false }
-        )
+        val unlocked: () -> Unit = {
+            askPin = false
+            choose = true
+        }
+        if (LightPin.hasPin()) {
+            LightPinDialog(length = LightPin.length(), onSuccess = unlocked, onDismiss = { askPin = false })
+        } else {
+            PinDialog(expected = settings.pin, onSuccess = unlocked, onDismiss = { askPin = false })
+        }
     }
 
     if (choose) {
