@@ -1,5 +1,6 @@
 package app.camdeck.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,18 +34,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.motion.LocalMotion
 import app.camdeck.motion.LocalMotionPrefs
+import app.camdeck.motion.MotionAiPrefs
 import app.camdeck.motion.MotionEngine
 import app.camdeck.protect.Detection
+import app.camdeck.protect.DetectionFocus
 import app.camdeck.protect.DetectionStore
+import app.camdeck.protect.Focus
 import app.camdeck.protect.ProtectEvents
 import app.camdeck.protect.ProtectPrefs
 import app.camdeck.protect.StripSide
@@ -54,6 +61,7 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Keeps the UniFi detection feed running while the display is on screen and the feature is on. Placed once, on the
@@ -110,6 +118,9 @@ private fun timeText(ms: Long, use24h: Boolean): String =
  * is switched on for the camera. Tap one to see it larger; tap again to close it, or it closes by itself after the
  * "close the big picture after" setting (30 s by default). Hidden on small tiles and when there's nothing recent.
  *
+ * With "Zoom the small picture onto the movement" on (Settings \u2192 Cameras \u2192 What moved), a thumbnail of a detection the tablet found
+ * shows the part of the picture where the movement is; the big picture is always the whole frame.
+ *
  * The detector for this camera (see [MotionEngine]) is started here while its switch in Settings is on and the tile is
  * on screen, and stopped when either stops being true. With the switch off nothing starts.
  *
@@ -119,11 +130,12 @@ private fun timeText(ms: Long, use24h: Boolean): String =
 @Composable
 fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    remember { LocalMotionPrefs.init(context) }
+    remember { LocalMotionPrefs.init(context); MotionAiPrefs.load(); true }
     val cfg by ProtectPrefs.config.collectAsState()
     val all by ProtectEvents.detections.collectAsState()
     val local by LocalMotion.detections.collectAsState()
     val motion by LocalMotionPrefs.config.collectAsState()
+    val ai by MotionAiPrefs.config.collectAsState()
     val motionOn = motion[cameraId]?.enabled == true
     DisposableEffect(cameraId, motionOn) {
         val stop = if (motionOn) MotionEngine.attach(context.applicationContext, cameraId) else null
@@ -152,7 +164,9 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items.forEach { d -> DetectionThumb(d, use24h, manyCameras) { open = if (open == d.id) null else d.id } }
+                items.forEach { d ->
+                    DetectionThumb(d, use24h, manyCameras, if (ai.crop) DetectionFocus.of(d.id) else null) { open = if (open == d.id) null else d.id }
+                }
             }
             val shown = items.firstOrNull { it.id == open }
             if (shown != null) {
@@ -168,11 +182,25 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
     }
 }
 
+/** [focus]: draw only that part of the picture (stretched to the box, which has the same 16:9 shape); null draws the whole picture. */
 @Composable
-private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int) {
+private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int, focus: Focus? = null) {
     Box(modifier.background(Color(0xFF1C2330)), contentAlignment = Alignment.Center) {
         val img = d.image
         when {
+            img != null && focus != null -> Canvas(Modifier.fillMaxSize()) {
+                val sx = (focus.x1 * img.width).roundToInt().coerceIn(0, img.width - 1)
+                val sy = (focus.y1 * img.height).roundToInt().coerceIn(0, img.height - 1)
+                val sw = ((focus.x2 - focus.x1) * img.width).roundToInt().coerceIn(1, img.width - sx)
+                val sh = ((focus.y2 - focus.y1) * img.height).roundToInt().coerceIn(1, img.height - sy)
+                drawImage(
+                    img,
+                    srcOffset = IntOffset(sx, sy),
+                    srcSize = IntSize(sw, sh),
+                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                    filterQuality = FilterQuality.Medium,
+                )
+            }
             img != null -> Image(img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             d.imageFailed -> Text(if (d.person) "\uD83D\uDC64" else "\u25CF", fontSize = iconSize.sp, color = Color(0xCCFFFFFF))
             else -> CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(16.dp))
@@ -181,7 +209,7 @@ private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int) {
 }
 
 @Composable
-private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, onTap: () -> Unit) {
+private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, focus: Focus?, onTap: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     val time = remember(d.at, use24h) { timeText(d.at, use24h) }
     Box(
@@ -192,7 +220,7 @@ private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, o
             .border(1.dp, Color.White.copy(alpha = 0.6f), shape)
             .clickable(onClickLabel = "Show the ${d.label.lowercase()} detection at $time") { onTap() }
     ) {
-        DetectionPicture(d, Modifier.fillMaxSize(), 20)
+        DetectionPicture(d, Modifier.fillMaxSize(), 20, focus)
         Row(
             Modifier
                 .align(Alignment.BottomStart)

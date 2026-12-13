@@ -34,7 +34,8 @@ import java.util.concurrent.ConcurrentHashMap
  * are still within the "keep for" time are put back in the strip; after that the files mirror the strip.
  *
  * Only as many as the strip can show are kept: per camera the newest "Most shown at once" plus 2 ([DetectionIndex.perCamera]),
- * and never more than [DetectionIndex.ABS_MAX] in all. Older ones and their pictures are deleted at the next pass.
+ * and never more than [DetectionIndex.ABS_MAX] in all. Older ones and their pictures are deleted at the next pass. A detection's
+ * name (Person, Animal, ...) is saved with it, and so is the part of the picture its small thumbnail zooms onto ([DetectionFocus]).
  *
  * Built so that it cannot hurt anything else:
  *  - it runs in its own scope on [Dispatchers.IO] with a handler that only logs, never on the main thread;
@@ -109,6 +110,7 @@ object DetectionStore {
         scope.launch {
             try {
                 savedRef.clear()
+                DetectionFocus.clear()
                 dir(app, create = false)?.deleteRecursively()
             } catch (_: Throwable) {
             }
@@ -155,6 +157,7 @@ object DetectionStore {
             }
             if (img != null) savedRef[s.id] = img
         }
+        DetectionFocus.put(s.id, s.focus)
         return Detection(s.id, s.cameraId, s.cameraName, s.label, s.person, s.at, image = img, imageFailed = img == null)
     }
 
@@ -193,7 +196,7 @@ object DetectionStore {
                     }
                     if (picture) savedRef[det.id] = img else savedRef.remove(det.id)
                 }
-                saved += SavedDetection(det.id, det.cameraId, det.cameraName, det.label, det.person, det.at, picture)
+                saved += SavedDetection(det.id, det.cameraId, det.cameraName, det.label, det.person, det.at, picture, DetectionFocus.of(det.id))
             }
             savedRef.keys.retainAll(kept.map { it.id }.toSet())
             if (!writeIndex(d, saved)) {

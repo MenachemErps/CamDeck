@@ -2,6 +2,8 @@ package app.camdeck.motion
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,9 +13,13 @@ class MotionAnalyzerTest {
 
     private fun flat(v: Int) = IntArray(w * h) { v }
 
+    private fun block(f: IntArray, x: Int, y: Int, size: Int, v: Int = 200) {
+        for (yy in y until y + size) for (xx in x until x + size) f[yy * w + xx] = v
+    }
+
     private fun withBlock(x: Int, y: Int, size: Int, v: Int = 200): IntArray {
         val f = flat(100)
-        for (yy in y until y + size) for (xx in x until x + size) f[yy * w + xx] = v
+        block(f, x, y, size, v)
         return f
     }
 
@@ -144,5 +150,101 @@ class MotionAnalyzerTest {
         assertEquals(255, l[0])
         assertEquals(0, l[1])
         assertEquals(76, l[2])
+    }
+
+    // ---- the box around the movement
+
+    @Test
+    fun theBoxIsTheMovingBlockAsFractionsOfThePicture() {
+        val a = MotionAnalyzer(w, h)
+        val p = params()
+        a.step(flat(100), p, 0L)
+        a.step(withBlock(8, 10, 8), p, 500L, wantBox = true)
+        val r = a.step(withBlock(8, 10, 8), p, 1000L, wantBox = true)
+        assertTrue(r.zoneActive)
+        val b = r.box
+        assertNotNull(b)
+        assertEquals(8f / 40f, b!![0], 0.001f)
+        assertEquals(10f / 30f, b[1], 0.001f)
+        assertEquals(16f / 40f, b[2], 0.001f)
+        assertEquals(18f / 30f, b[3], 0.001f)
+    }
+
+    @Test
+    fun noBoxUnlessItIsAskedFor() {
+        val a = MotionAnalyzer(w, h)
+        val p = params()
+        a.step(flat(100), p, 0L)
+        a.step(withBlock(8, 10, 8), p, 500L)
+        val r = a.step(withBlock(8, 10, 8), p, 1000L)
+        assertTrue(r.zoneActive)
+        assertNull(r.box)
+    }
+
+    @Test
+    fun noBoxWhileNothingIsBeingReported() {
+        val a = MotionAnalyzer(w, h)
+        val p = params()
+        a.step(flat(100), p, 0L)
+        // The first check with movement is not yet a detection (two in a row are needed).
+        val first = a.step(withBlock(8, 10, 8), p, 500L, wantBox = true)
+        assertFalse(first.zoneActive)
+        assertNull(first.box)
+        // A still picture is nothing to report either.
+        val still = MotionAnalyzer(w, h)
+        still.step(flat(100), p, 0L)
+        assertNull(still.step(flat(100), p, 500L, wantBox = true).box)
+    }
+
+    @Test
+    fun withZonesTheBoxStaysOnTheMovementInsideThem() {
+        val zone = listOf(intArrayOf(20, 0, 40, 30))
+        val p = params(zones = zone)
+        // A bigger movement outside the zone, a smaller one inside it.
+        fun frame(): IntArray {
+            val f = flat(100)
+            block(f, 2, 10, 12)
+            block(f, 26, 10, 8)
+            return f
+        }
+        val a = MotionAnalyzer(w, h)
+        a.step(flat(100), p, 0L)
+        a.step(frame(), p, 500L, wantBox = true)
+        val r = a.step(frame(), p, 1000L, wantBox = true)
+        assertTrue(r.zoneActive)
+        val b = r.box
+        assertNotNull(b)
+        assertEquals(26f / 40f, b!![0], 0.001f)
+        assertEquals(34f / 40f, b[2], 0.001f)
+    }
+
+    @Test
+    fun aCrossingAlsoCarriesTheBox() {
+        val line = LineSpec(20f, 0f, 20f, 30f, 0)
+        val p = params(line = line)
+        val a = MotionAnalyzer(w, h)
+        a.step(flat(100), p, 0L)
+        a.step(withBlock(8, 10, 6), p, 500L, wantBox = true)
+        val r = a.step(withBlock(24, 10, 6), p, 1000L, wantBox = true)
+        assertEquals(1, r.crossing)
+        assertNotNull(r.box)
+    }
+
+    @Test
+    fun scatteredSpecksAreReportedButGiveNoBoxBecauseNoneOfThemIsAThing() {
+        val p = params()
+        // Fourteen single pixels on a diagonal, none touching another by an edge: enough changed pixels to be reported,
+        // but no group of them is as big as the minimum blob.
+        fun specks(): IntArray {
+            val f = flat(100)
+            for (i in 0 until 14) f[(1 + 2 * i) * w + (1 + 2 * i)] = 220
+            return f
+        }
+        val a = MotionAnalyzer(w, h)
+        a.step(flat(100), p, 0L)
+        a.step(specks(), p, 500L, wantBox = true)
+        val r = a.step(specks(), p, 1000L, wantBox = true)
+        assertTrue(r.zoneActive)
+        assertNull(r.box)
     }
 }

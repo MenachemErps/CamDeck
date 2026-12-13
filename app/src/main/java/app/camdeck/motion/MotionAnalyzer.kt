@@ -54,6 +54,10 @@ class MotionParams(
  * the movement goes on; the caller applies a quiet period between events). [crossing]: 1 or -1 when something crossed
  * the line this check in a direction that counts, else 0. [lightChange]: the whole picture changed at once (lights,
  * the camera's night mode, exposure), which is not movement.
+ *
+ * [box]: x1, y1, x2, y2 as fractions of the picture (0..1) around the biggest moving blob (inside the zones, when zones are used),
+ * only when the caller asked for it ([MotionAnalyzer.step]'s wantBox) and something is being reported; null otherwise, and null
+ * when the biggest blob is too small to be the thing that moved.
  */
 class MotionResult(
     val zoneActive: Boolean,
@@ -61,6 +65,7 @@ class MotionResult(
     val crossing: Int,
     val lightChange: Boolean,
     val changedRatio: Float,
+    val box: FloatArray? = null,
 ) {
     companion object {
         val NONE = MotionResult(false, 0f, 0, false, 0f)
@@ -89,14 +94,17 @@ object Luma {
  *     in a row.
  *  4. Line: the biggest changed blob is followed; when its centre goes from one side of the line to the other, between
  *     the line's two ends, in a direction that counts, that is a crossing.
+ *  5. Box (only when asked): the bounding box of the biggest changed blob, for zooming a thumbnail onto the movement.
  *
  * Pure arithmetic on arrays: no Android, so it is unit tested. The work per check is a few passes over
- * w * h numbers (14,400 for the 160 x 90 grid CamDeck uses), allocation-free after construction.
+ * w * h numbers (14,400 for the 160 x 90 grid CamDeck uses), allocation-free after construction. The blob search (also a
+ * pass over the grid) runs only for the line, and for the box only when something is about to be reported.
  */
 class MotionAnalyzer(val w: Int, val h: Int) {
     private val n = w * h
     private val bg = FloatArray(n)
     private val mask = ByteArray(n)
+    private val zmask = ByteArray(n)
     private val seen = ByteArray(n)
     private val queue = IntArray(n)
     private var primed = false
@@ -109,6 +117,10 @@ class MotionAnalyzer(val w: Int, val h: Int) {
     private var blobSize = 0
     private var blobX = 0f
     private var blobY = 0f
+    private var blobMinX = 0
+    private var blobMinY = 0
+    private var blobMaxX = 0
+    private var blobMaxY = 0
 
     /** Forget the background and any followed movement (a camera restart, a changed setting). */
     fun reset() {
@@ -118,8 +130,11 @@ class MotionAnalyzer(val w: Int, val h: Int) {
         hasPrev = false
     }
 
-    /** [luma]: brightness 0..255 of every grid pixel, row by row. [nowMs]: any steadily increasing clock. */
-    fun step(luma: IntArray, p: MotionParams, nowMs: Long): MotionResult {
+    /**
+     * [luma]: brightness 0..255 of every grid pixel, row by row. [nowMs]: any steadily increasing clock. [wantBox]: also work out
+     * [MotionResult.box] when something is being reported (it costs one more pass over the grid, so ask only when it will be used).
+     */
+    fun step(luma: IntArray, p: MotionParams, nowMs: Long, wantBox: Boolean = false): MotionResult {
         if (n <= 0 || luma.size != n) return MotionResult.NONE
         if (!primed) {
             for (i in 0 until n) bg[i] = luma[i].toFloat()
@@ -184,11 +199,48 @@ class MotionAnalyzer(val w: Int, val h: Int) {
         var crossing = 0
         val line = p.line
         if (line != null) crossing = trackLine(line, p.minBlob, nowMs) else hasPrev = false
-        return MotionResult(zoneStreak >= p.minFrames, bestRatio, crossing, false, ratio)
+        val active = zoneStreak >= p.minFrames
+        val box = if (wantBox && (active || crossing != 0)) motionBox(p) else null
+        return MotionResult(active, bestRatio, crossing, false, ratio, box)
+    }
+
+    /**
+     * The box around the biggest changed blob, as fractions of the picture. With zones drawn only the changes inside them count, so a
+     * bigger movement outside every zone can't pull the box away from the one that was reported. Null when that blob is too small to be
+     * the thing that moved (scattered noise), so the caller shows the whole picture.
+     */
+    private fun motionBox(p: MotionParams): FloatArray? {
+        val m = if (p.watchZones && p.zones.isNotEmpty()) {
+            zoneMask(p)
+            zmask
+        } else {
+            mask
+        }
+        largestBlob(m)
+        if (blobSize < p.minBlob.coerceAtLeast(MIN_BOX_BLOB)) return null
+        return floatArrayOf(
+            blobMinX.toFloat() / w, blobMinY.toFloat() / h,
+            (blobMaxX + 1).toFloat() / w, (blobMaxY + 1).toFloat() / h,
+        )
+    }
+
+    /** [mask] cut down to the zones. */
+    private fun zoneMask(p: MotionParams) {
+        java.util.Arrays.fill(zmask, 0.toByte())
+        for (z in p.zones) {
+            val x1 = z[0].coerceIn(0, w)
+            val y1 = z[1].coerceIn(0, h)
+            val x2 = z[2].coerceIn(x1, w)
+            val y2 = z[3].coerceIn(y1, h)
+            for (y in y1 until y2) {
+                val row = y * w
+                for (x in x1 until x2) zmask[row + x] = mask[row + x]
+            }
+        }
     }
 
     private fun trackLine(line: LineSpec, minBlob: Int, nowMs: Long): Int {
-        largestBlob()
+        largestBlob(mask)
         if (blobSize < minBlob) {
             hasPrev = false
             return 0
@@ -226,14 +278,21 @@ class MotionAnalyzer(val w: Int, val h: Int) {
         return result
     }
 
-    /** Finds the biggest group of touching changed pixels: its size and centre end up in [blobSize], [blobX], [blobY]. */
-    private fun largestBlob() {
+    /**
+     * Finds the biggest group of touching changed pixels in [m]: its size, centre and bounding box end up in [blobSize], [blobX], [blobY]
+     * and [blobMinX] .. [blobMaxY].
+     */
+    private fun largestBlob(m: ByteArray) {
         java.util.Arrays.fill(seen, 0.toByte())
         blobSize = 0
         blobX = 0f
         blobY = 0f
+        blobMinX = 0
+        blobMinY = 0
+        blobMaxX = 0
+        blobMaxY = 0
         for (start in 0 until n) {
-            if (mask[start].toInt() == 0 || seen[start].toInt() == 1) continue
+            if (m[start].toInt() == 0 || seen[start].toInt() == 1) continue
             var head = 0
             var tail = 0
             queue[tail++] = start
@@ -241,6 +300,10 @@ class MotionAnalyzer(val w: Int, val h: Int) {
             var size = 0
             var sx = 0L
             var sy = 0L
+            var minX = w
+            var minY = h
+            var maxX = -1
+            var maxY = -1
             while (head < tail) {
                 val i = queue[head++]
                 val x = i % w
@@ -248,19 +311,23 @@ class MotionAnalyzer(val w: Int, val h: Int) {
                 size++
                 sx += x
                 sy += y
-                if (x > 0 && mask[i - 1].toInt() == 1 && seen[i - 1].toInt() == 0) {
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+                if (x > 0 && m[i - 1].toInt() == 1 && seen[i - 1].toInt() == 0) {
                     seen[i - 1] = 1
                     queue[tail++] = i - 1
                 }
-                if (x < w - 1 && mask[i + 1].toInt() == 1 && seen[i + 1].toInt() == 0) {
+                if (x < w - 1 && m[i + 1].toInt() == 1 && seen[i + 1].toInt() == 0) {
                     seen[i + 1] = 1
                     queue[tail++] = i + 1
                 }
-                if (y > 0 && mask[i - w].toInt() == 1 && seen[i - w].toInt() == 0) {
+                if (y > 0 && m[i - w].toInt() == 1 && seen[i - w].toInt() == 0) {
                     seen[i - w] = 1
                     queue[tail++] = i - w
                 }
-                if (y < h - 1 && mask[i + w].toInt() == 1 && seen[i + w].toInt() == 0) {
+                if (y < h - 1 && m[i + w].toInt() == 1 && seen[i + w].toInt() == 0) {
                     seen[i + w] = 1
                     queue[tail++] = i + w
                 }
@@ -269,6 +336,10 @@ class MotionAnalyzer(val w: Int, val h: Int) {
                 blobSize = size
                 blobX = sx.toFloat() / size
                 blobY = sy.toFloat() / size
+                blobMinX = minX
+                blobMinY = minY
+                blobMaxX = maxX
+                blobMaxY = maxY
             }
         }
     }
@@ -287,5 +358,7 @@ class MotionAnalyzer(val w: Int, val h: Int) {
         const val MAX_JUMP = 0.5f
         /** Both sides of the line must be at least this far (in pixels) from it, so a blob on the line does not count. */
         const val SIDE_MARGIN = 0.75f
+        /** The box is only reported around a blob of at least this many pixels (or the sensitivity's own minimum, if bigger). */
+        const val MIN_BOX_BLOB = 4
     }
 }

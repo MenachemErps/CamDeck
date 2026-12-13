@@ -43,9 +43,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.data.AppSettings
 import app.camdeck.data.CameraConfig
+import app.camdeck.motion.DetectionLabeler
 import app.camdeck.motion.LocalMotion
 import app.camdeck.motion.LocalMotionPrefs
 import app.camdeck.motion.MOTION_MAX_ZONES
+import app.camdeck.motion.MotionAiPrefs
 import app.camdeck.motion.MotionCamera
 import app.camdeck.motion.MotionLine
 import app.camdeck.motion.MotionZone
@@ -67,6 +69,7 @@ private val LINE_COLOR = Color(0xFFFFB74D)
 /**
  * Settings \u2192 Cameras \u2192 Movement detection on this tablet: for cameras that aren't UniFi Protect. Off for every
  * camera until switched on here. Zones and a trip line are drawn on a picture the detector saved from the camera.
+ * Below the cameras, "What moved" holds the three optional ML Kit switches ([MotionAiCard]).
  */
 @Composable
 fun MotionDetectionSettings(s: AppSettings) {
@@ -86,6 +89,7 @@ fun MotionDetectionSettings(s: AppSettings) {
     s.cameras.forEach { cam ->
         key(cam.id) { MotionCameraCard(cam, all[cam.id] ?: MotionCamera(), status[cam.id].orEmpty()) }
     }
+    if (all.values.any { it.enabled }) MotionAiCard()
     if (!protect.enabled && all.values.any { it.enabled }) {
         SettingsCard {
             Text("Detection strip", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
@@ -100,6 +104,43 @@ fun MotionDetectionSettings(s: AppSettings) {
                 ProtectPrefs.update { it.copy(closeSeconds = v) }
             }
         }
+    }
+}
+
+/**
+ * The three optional ML Kit switches for movement the tablet finds itself: name what moved, zoom the small picture onto the movement,
+ * ignore movement that is only plants, shadows or objects. All off by default; see docs/motion.md for what each does and can't do.
+ */
+@Composable
+private fun MotionAiCard() {
+    remember { MotionAiPrefs.load(); true }
+    val ai by MotionAiPrefs.config.collectAsState()
+    val line by DetectionLabeler.line.collectAsState()
+    SectionHeader(
+        "What moved",
+        "Optional. Uses Google ML Kit on this tablet to look at the picture of each movement the tablet finds. Nothing leaves the tablet. Not for UniFi detections."
+    )
+    SettingsCard {
+        SwitchRow("Tell what moved", "Names the moving part: Person, Animal or Vehicle, instead of Motion.", ai.tag) { v ->
+            MotionAiPrefs.update { it.copy(tag = v) }
+            if (v) DetectionLabeler.reset()
+        }
+        SwitchRow("Zoom the small picture onto the movement", "The small picture in the strip shows where it moved, with room around it. The big picture is always the whole frame.", ai.crop) { v ->
+            MotionAiPrefs.update { it.copy(crop = v) }
+        }
+        if (ai.tag) {
+            SwitchRow("Ignore movement that is only plants, shadows or objects", "Only when the tablet recognised things in the moving part and none was a person, animal or vehicle.", ai.onlyKeep) { v ->
+                MotionAiPrefs.update { it.copy(onlyKeep = v) }
+            }
+            if (line.isNotBlank()) Hint(line)
+        }
+        Hint(
+            "Each look loads the model, looks once at one small picture and unloads it, at most one at a time, so the cameras are not affected. " +
+                "If a look fails or takes too long the detection is kept as plain Motion. Google gives no speed figures for this, so the time of the " +
+                "latest look is shown above and the first few are written to Diagnostics. The word lists that decide Person, Animal or Vehicle are " +
+                "guesses, so check what it says about your cameras before using the third switch; infrared night pictures may be labeled poorly. " +
+                "Not tried on a tablet yet."
+        )
     }
 }
 

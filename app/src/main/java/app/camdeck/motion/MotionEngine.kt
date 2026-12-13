@@ -8,6 +8,8 @@ import app.camdeck.AppState
 import app.camdeck.player.CameraSession
 import app.camdeck.player.LiveSessions
 import app.camdeck.protect.Detection
+import app.camdeck.protect.DetectionFocus
+import app.camdeck.protect.Focus
 import app.camdeck.protect.ProtectPrefs
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.CancellationException
@@ -33,6 +35,11 @@ import java.util.UUID
  * is on screen, every [MotionCamera.everyMs] it copies a small picture from the player's video surface ([FrameGrabber]),
  * hands it to [MotionAnalyzer] and, when it sees movement in a zone or something crossing the line, adds a detection to
  * the strip ([LocalMotion]). The video itself is never touched.
+ *
+ * Optional, each with its own switch (Settings \u2192 Cameras \u2192 What moved, [MotionAiConfig], all off by default): the detection can be
+ * named (Person, Animal, Vehicle: [DetectionLabeler]), its small picture can zoom onto the movement ([CropMath]), and a movement that
+ * is only plants, shadows or objects can be ignored. Every one of them fails open: if naming can't be done the detection is added as
+ * plain "Motion", exactly as without the switches.
  *
  * Staying safe:
  *  - everything runs in its own coroutine scope with a handler that only logs, so nothing here can crash the app;
@@ -67,6 +74,7 @@ object MotionEngine {
      */
     fun attach(app: Context, cameraId: String): () -> Unit {
         try {
+            MotionAiPrefs.load()
             users[cameraId] = (users[cameraId] ?: 0) + 1
             if (jobs[cameraId]?.isActive != true) jobs[cameraId] = scope.launch { runCamera(app, cameraId) }
         } catch (e: Throwable) {
@@ -141,7 +149,15 @@ object MotionEngine {
                 val a = analyzer?.takeIf { it.w == w && it.h == h } ?: MotionAnalyzer(w, h).also { analyzer = it }
                 val params = cfg.toParams(w, h)
                 val clockMs = SystemClock.elapsedRealtime()
-                val r = withContext(Dispatchers.Default) { a.step(luma, params, clockMs) }
+
+                // The box around the movement costs one more pass over the grid, so it is only asked for when a detection could be
+                // reported this check and something will use it.
+                val ai = MotionAiPrefs.config.value
+                val before = System.currentTimeMillis()
+                val canZone = before - lastZoneAt >= cfg.cooldownSec * 1000L
+                val canLine = before - lastLineAt >= LINE_COOLDOWN_MS
+                val wantBox = (canZone || canLine) && (ai.crop || ai.tag)
+                val r = withContext(Dispatchers.Default) { a.step(luma, params, clockMs, wantBox) }
 
                 val wall = System.currentTimeMillis()
                 var label: String? = null
@@ -153,7 +169,7 @@ object MotionEngine {
                     label = "Motion"
                 }
                 if (label != null) {
-                    report(session, cameraId, label, wall)
+                    report(app, session, cameraId, label, wall, r.box)
                     lastEvent = label + " " + clock(wall)
                 }
                 if (wall - lastPreviewAt >= PREVIEW_EVERY_MS) {
@@ -183,21 +199,57 @@ object MotionEngine {
         }
     }
 
-    /** Adds the detection to the strip with a bigger picture of the moment. */
-    private suspend fun report(session: CameraSession, cameraId: String, label: String, at: Long) {
+    /**
+     * Adds the detection to the strip with a bigger picture of the moment. With "What moved" on, it is also named, and its thumbnail
+     * can zoom onto the movement ([box] is the analyzer's box around it). Naming never stops a detection: a look that can't be done
+     * leaves it as plain "Motion". Only with "ignore movement that is only plants, shadows or objects" does the detection wait for the
+     * look (at most a few seconds), and only a clear "only plants, shadows or objects" drops it.
+     */
+    private suspend fun report(app: Context, session: CameraSession, cameraId: String, label: String, at: Long, box: FloatArray?) {
+        val ai = MotionAiPrefs.config.value
         val pic: Bitmap? = FrameGrabber.grab(session.player.view, PICTURE_W).bitmap
+        val focus: Focus? = if (pic != null) CropMath.focus(box, pic.width, pic.height) else null
+        val id = "local-" + UUID.randomUUID()
+        var title = label
+        var person = false
+        if (ai.keepOnlyAlive && pic != null) {
+            val kind = DetectionLabeler.kindOf(app, pic, focus)
+            if (kind == DetectionKinds.Kind.OTHER) {
+                EventLog.log(TAG, session.camera.name + ": movement ignored (only plants, shadows or objects in it)")
+                return
+            }
+            title = DetectionKinds.title(label, kind)
+            person = kind == DetectionKinds.Kind.PERSON
+        }
+        if (ai.crop) DetectionFocus.put(id, focus)
         val d = Detection(
-            id = "local-" + UUID.randomUUID(),
+            id = id,
             cameraId = LocalMotion.detectionCameraId(cameraId),
             cameraName = session.camera.name,
-            label = label,
-            person = false,
+            label = title,
+            person = person,
             at = at,
             image = pic?.asImageBitmap(),
             imageFailed = pic == null,
         )
         LocalMotion.add(d, ProtectPrefs.config.value.keepMinutes)
-        EventLog.log(TAG, session.camera.name + ": " + label)
+        EventLog.log(TAG, session.camera.name + ": " + title)
+        if (ai.tag && !ai.keepOnlyAlive && pic != null) nameLater(app, id, label, pic, focus)
+    }
+
+    /** Names an already shown detection a moment later, so the strip never waits for it. A look that can't be done changes nothing. */
+    private fun nameLater(app: Context, id: String, label: String, pic: Bitmap, focus: Focus?) {
+        scope.launch {
+            try {
+                val kind = DetectionLabeler.kindOf(app, pic, focus) ?: return@launch
+                val title = DetectionKinds.title(label, kind)
+                if (title == label) return@launch
+                LocalMotion.update(id) { it.copy(label = title, person = kind == DetectionKinds.Kind.PERSON) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     /** A small picture for the zone editor in Settings, kept as a file so it is there after a restart. */

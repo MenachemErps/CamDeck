@@ -2,6 +2,7 @@ package app.camdeck.protect
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,6 +16,40 @@ class DetectionIndexTest {
     fun whatIsSavedComesBackTheSame() {
         val items = listOf(d("a1", 5_000_000L), d("local-9f", 6_000_000L, pic = false, cam = "local:cam7"))
         assertEquals(items, DetectionIndex.decode(DetectionIndex.encode(items)))
+    }
+
+    @Test
+    fun theZoomedViewOfAPictureComesBackTheSame() {
+        val items = listOf(
+            d("a1", 5_000_000L, cam = "local:cam7").copy(focus = Focus(0.1f, 0.2f, 0.6f, 0.7f)),
+            d("a2", 6_000_000L, cam = "local:cam7"),
+        )
+        val back = DetectionIndex.decode(DetectionIndex.encode(items))
+        assertEquals(items, back)
+        assertNull(back[1].focus)
+    }
+
+    @Test
+    fun aBadViewIsDroppedButTheDetectionIsKept() {
+        val text = """{"v":1,"items":[
+            {"id":"v1","at":5,"f":[0.5,0.1]},
+            {"id":"v2","at":6,"f":[2,0,3,1]},
+            {"id":"v3","at":7,"f":[0.5,0.5,0.5,0.5]},
+            {"id":"v4","at":8,"f":"junk"},
+            {"id":"v5","at":9,"f":[0.1,0.1,0.6,0.6]}
+        ]}"""
+        val out = DetectionIndex.decode(text)
+        assertEquals(listOf("v1", "v2", "v3", "v4", "v5"), out.map { it.id })
+        assertTrue(out.take(4).all { it.focus == null })
+        assertEquals(Focus(0.1f, 0.1f, 0.6f, 0.6f), out[4].focus)
+    }
+
+    @Test
+    fun anIndexWrittenBeforeViewsExistedStillReads() {
+        val old = """{"v":1,"items":[{"id":"old1","cam":"c","name":"n","label":"Person","person":true,"at":5,"pic":true}]}"""
+        val out = DetectionIndex.decode(old)
+        assertEquals(1, out.size)
+        assertNull(out[0].focus)
     }
 
     @Test

@@ -3,7 +3,10 @@ package app.camdeck.protect
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One saved detection: what the strip needs, without the picture itself (that is a small file next to the index). */
+/**
+ * One saved detection: what the strip needs, without the picture itself (that is a small file next to the index). [focus] is the part of
+ * the picture the small thumbnail shows (the movement found on this tablet, with room around it), or null for the whole picture.
+ */
 data class SavedDetection(
     val id: String,
     val cameraId: String,
@@ -13,6 +16,7 @@ data class SavedDetection(
     val at: Long,
     /** A picture file was saved for it. Without one, a placeholder shows after a restart. */
     val picture: Boolean,
+    val focus: Focus? = null,
 )
 
 /**
@@ -46,12 +50,24 @@ object DetectionIndex {
     fun encode(items: List<SavedDetection>): String {
         val a = JSONArray()
         items.forEach { d ->
-            a.put(
-                JSONObject().put("id", d.id).put("cam", d.cameraId).put("name", d.cameraName).put("label", d.label)
-                    .put("person", d.person).put("at", d.at).put("pic", d.picture)
-            )
+            val o = JSONObject().put("id", d.id).put("cam", d.cameraId).put("name", d.cameraName).put("label", d.label)
+                .put("person", d.person).put("at", d.at).put("pic", d.picture)
+            d.focus?.let { f ->
+                o.put("f", JSONArray().put(f.x1.toDouble()).put(f.y1.toDouble()).put(f.x2.toDouble()).put(f.y2.toDouble()))
+            }
+            a.put(o)
         }
         return JSONObject().put("v", VERSION).put("items", a).toString()
+    }
+
+    /** The part of the picture saved under "f", or null when it is missing or isn't a real part of a picture. */
+    private fun focusOf(x: JSONObject): Focus? {
+        val a = x.optJSONArray("f") ?: return null
+        if (a.length() != 4) return null
+        return Focus.of(
+            a.optDouble(0, -1.0).toFloat(), a.optDouble(1, -1.0).toFloat(),
+            a.optDouble(2, -1.0).toFloat(), a.optDouble(3, -1.0).toFloat(),
+        )
     }
 
     fun decode(text: String?): List<SavedDetection> {
@@ -74,6 +90,7 @@ object DetectionIndex {
                     person = x.optBoolean("person"),
                     at = at,
                     picture = x.optBoolean("pic"),
+                    focus = focusOf(x),
                 )
             }
             out
