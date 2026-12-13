@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,6 +40,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
+import app.camdeck.motion.LocalMotion
+import app.camdeck.motion.LocalMotionPrefs
+import app.camdeck.motion.MotionEngine
 import app.camdeck.protect.Detection
 import app.camdeck.protect.ProtectEvents
 import app.camdeck.protect.ProtectPrefs
@@ -86,27 +90,41 @@ private fun timeText(ms: Long, use24h: Boolean): String =
     SimpleDateFormat(if (use24h) "HH:mm" else "h:mm a", Locale.US).format(Date(ms))
 
 /**
- * Recent UniFi detections as a column of thumbnails along one side of the camera (like the Protect app's timeline),
- * newest on top, each with its time. Tap one to see it larger; tap again to close it, or it closes by itself after
- * the "close the big picture after" setting (30 s by default). Hidden on small tiles, when the feature is off, and
- * when there's nothing recent.
+ * Recent detections as a column of thumbnails along one side of the camera (like the Protect app's timeline), newest on
+ * top, each with its time: the ones from UniFi Protect, and the ones this tablet found itself when movement detection
+ * is switched on for the camera. Tap one to see it larger; tap again to close it, or it closes by itself after the
+ * "close the big picture after" setting (30 s by default). Hidden on small tiles and when there's nothing recent.
+ *
+ * The detector for this camera (see [MotionEngine]) is started here while its switch in Settings is on and the tile is
+ * on screen, and stopped when either stops being true. With the switch off nothing starts.
  *
  * The filtered list is remembered until the detections or the settings change, so the camera tile redrawing (its
  * LIVE label, a status change) doesn't filter the list and format every time again.
  */
 @Composable
 fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    remember { LocalMotionPrefs.init(context) }
     val cfg by ProtectPrefs.config.collectAsState()
     val all by ProtectEvents.detections.collectAsState()
+    val local by LocalMotion.detections.collectAsState()
+    val motion by LocalMotionPrefs.config.collectAsState()
+    val motionOn = motion[cameraId]?.enabled == true
+    DisposableEffect(cameraId, motionOn) {
+        val stop = if (motionOn) MotionEngine.attach(context.applicationContext, cameraId) else null
+        onDispose { stop?.invoke() }
+    }
     var open by remember { mutableStateOf<String?>(null) }
     val link = cfg.linkFor(cameraId)
-    val items = remember(all, cfg, cameraId) {
-        if (!cfg.ready || link.isEmpty()) emptyList() else all.filter {
+    val items = remember(all, local, cfg, cameraId, motionOn) {
+        val fromProtect = if (!cfg.ready || link.isEmpty()) emptyList() else all.filter {
             (link == "*" || it.cameraId == link) && (!cfg.peopleOnly || it.person)
-        }.take(cfg.maxShown.coerceIn(1, 8))
+        }
+        val fromTablet = if (motionOn) local.filter { it.cameraId == LocalMotion.detectionCameraId(cameraId) } else emptyList()
+        (fromProtect + fromTablet).sortedByDescending { it.at }.take(cfg.maxShown.coerceIn(1, 8))
     }
     if (items.isEmpty()) return
-    val manyCameras = remember(items, link) { link == "*" && items.map { it.cameraId }.distinct().size > 1 }
+    val manyCameras = remember(items) { items.map { it.cameraId }.distinct().size > 1 }
     BoxWithConstraints(modifier.fillMaxSize()) {
         if (maxWidth >= 300.dp) {
             val w = (maxWidth * 0.17f).coerceIn(86.dp, 160.dp)
