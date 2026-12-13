@@ -138,7 +138,7 @@ object ProtectPrefs {
     }
 }
 
-/** One detection shown in the strip. [image] stays null until the snapshot arrives (or for good, if it fails). */
+/** One detection shown in the strip. [image] stays null until the picture arrives (or for good, if it fails). */
 data class Detection(
     val id: String,
     val cameraId: String,
@@ -160,10 +160,22 @@ data class ParsedEvent(
 )
 
 object ProtectParse {
-    /** The console's integration API base address, from what the user typed ("192.168.1.1", "https://<scrubbed-url-domain>" ...). */
+    // Built in pieces on purpose: some upload paths replace a literal scheme-plus-host with a placeholder,
+    // which is what broke the first version of this function.
+    private val HTTPS = "https" + ":" + "/" + "/"
+    const val API_PATH = "/proxy/protect/integration/v1"
+
+    /**
+     * The console's integration API base address from what the user typed: a bare IP or name, optionally with
+     * a scheme, port or trailing path. Always https. Throws IllegalArgumentException when nothing usable is left;
+     * every caller catches it and shows "That console address isn't valid."
+     */
     fun base(host: String): String {
-        val h = host.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
-        return "<scrubbed-url-domain>"
+        var h = host.trim()
+        for (p in listOf("https:", "http:")) if (h.startsWith(p, ignoreCase = true)) { h = h.substring(p.length); break }
+        h = h.trimStart('/').substringBefore('/').trim()
+        require(h.isNotEmpty() && h.none { it.isWhitespace() }) { "Bad console address" }
+        return HTTPS + h + API_PATH
     }
 
     /** Null for anything that isn't a readable event (bad JSON, device updates, missing id). Never throws. */
@@ -197,12 +209,15 @@ object ProtectParse {
 }
 
 /**
- * Live detections from UniFi Protect's local integration API: a WebSocket of events, plus one camera snapshot per
- * detection for the thumbnail.
+ * Live detections from UniFi Protect's local integration API: a WebSocket of events, plus one picture per detection.
+ *
+ * Picture: the event's own thumbnail (the frame Protect saved for that detection) when the console offers it, else
+ * the camera's live snapshot at the moment the detection arrives. If the thumbnail keeps failing and has never
+ * worked on this console, CamDeck stops asking for it and goes straight to the snapshot.
  *
  * Failure handling: nothing here can take the display down. Every network step has its own timeout, every error is
  * caught, logged once per kind and shown as a status line in Settings, and the connection is retried after 5 s,
- * 10 s ... at most every 2 minutes (every 10 minutes when the console refuses the API key). A snapshot that fails
+ * 10 s ... at most every 2 minutes (every 10 minutes when the console refuses the API key). A picture that fails
  * leaves a placeholder thumbnail. The camera video never waits on any of this, and with the feature off CamDeck
  * doesn't connect to Protect at all.
  */
@@ -221,9 +236,13 @@ object ProtectEvents {
     private val _cameras = MutableStateFlow<Map<String, String>>(emptyMap())
     val cameras: StateFlow<Map<String, String>> = _cameras
 
-    /** At most two snapshot downloads at a time, so a burst of detections can't flood the network. */
-    private val snapshotGate = Semaphore(2)
+    /** At most two picture downloads at a time, so a burst of detections can't flood the network. */
+    private val pictureGate = Semaphore(2)
     @Volatile private var lastLogged = ""
+
+    /** Event thumbnails: true once one has loaded on this console; misses counted only until then. */
+    @Volatile private var thumbWorks = false
+    @Volatile private var thumbMisses = 0
 
     private class HttpError(val code: Int) : Exception("HTTP $code")
 
@@ -351,6 +370,8 @@ object ProtectEvents {
             _status.value = describe(e)
             return
         }
+        thumbWorks = false
+        thumbMisses = 0
         var wait = 5_000L
         try {
             while (currentCoroutineContext().isActive) {
@@ -362,10 +383,12 @@ object ProtectEvents {
                         throw e
                     } catch (e: HttpError) {
                         throw e
+                    } catch (e: IllegalArgumentException) {
+                        throw e
                     } catch (_: Exception) {
                         // Camera names are a nicety; the events still work without them.
                     }
-                    val url = ProtectParse.base(cfg.host).replaceFirst("https://", "wss://") + "/subscribe/events"
+                    val url = ProtectParse.base(cfg.host).replaceFirst("https:", "wss:") + "/subscribe/events"
                     coroutineScope {
                         val scope = this
                         socket(client, request(cfg, url)).collect { msg ->
@@ -418,13 +441,9 @@ object ProtectEvents {
         val d = Detection(e.id, e.cameraId, _cameras.value[e.cameraId] ?: "Camera", label, person, at)
         _detections.update { list -> (listOf(d) + list).sortedByDescending { it.at }.take(MAX_KEPT) }
         prune()
-        if (e.cameraId.isBlank()) {
-            setImage(e.id, null)
-            return
-        }
         scope.launch {
             val img = try {
-                snapshotGate.withPermit { snapshot(client, cfg, e.cameraId) }
+                picture(client, cfg, e)
             } catch (x: CancellationException) {
                 throw x
             } catch (x: Throwable) {
@@ -439,18 +458,54 @@ object ProtectEvents {
         _detections.update { list -> list.map { if (it.id == id) it.copy(image = img, imageFailed = img == null) else it } }
     }
 
-    /** The camera's current picture, scaled down to thumbnail size so a burst of detections stays light on memory. */
-    private suspend fun snapshot(client: OkHttpClient, cfg: ProtectConfig, cameraId: String): ImageBitmap? = withContext(Dispatchers.IO) {
-        client.newCall(request(cfg, ProtectParse.base(cfg.host) + "/cameras/$cameraId/snapshot", "image/jpeg, */*")).execute().use { r ->
-            if (!r.isSuccessful) throw HttpError(r.code)
-            val bytes = r.body?.bytes() ?: return@withContext null
-            if (bytes.isEmpty() || bytes.size > 10_000_000) return@withContext null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0) return@withContext null
-            var sample = 1
-            while (bounds.outWidth / (sample * 2) >= 480) sample *= 2
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+    /**
+     * The event's own thumbnail first (asked twice, 2.5 s apart, because Protect may not have saved it the instant
+     * the event starts), then the camera's live snapshot. A refused API key is passed on; other thumbnail errors just
+     * fall through to the snapshot.
+     */
+    private suspend fun picture(client: OkHttpClient, cfg: ProtectConfig, e: ParsedEvent): ImageBitmap? {
+        val base = ProtectParse.base(cfg.host)
+        if (thumbWorks || thumbMisses < 3) {
+            for (attempt in 0 until 2) {
+                try {
+                    val img = image(client, cfg, base + "/events/" + e.id + "/thumbnail")
+                    if (img != null) {
+                        if (!thumbWorks) log("Using Protect's saved detection pictures")
+                        thumbWorks = true
+                        thumbMisses = 0
+                        return img
+                    }
+                } catch (x: CancellationException) {
+                    throw x
+                } catch (x: HttpError) {
+                    if (x.code == 401 || x.code == 403) throw x
+                } catch (_: Exception) {
+                }
+                if (attempt == 0) delay(2_500)
+            }
+            if (!thumbWorks) {
+                thumbMisses++
+                if (thumbMisses == 3) log("Protect's saved detection pictures aren't available; using live snapshots")
+            }
+        }
+        if (e.cameraId.isBlank()) return null
+        return image(client, cfg, base + "/cameras/" + e.cameraId + "/snapshot")
+    }
+
+    /** Downloads one JPEG and scales it to thumbnail size, so a burst of detections stays light on memory. */
+    private suspend fun image(client: OkHttpClient, cfg: ProtectConfig, url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        pictureGate.withPermit {
+            client.newCall(request(cfg, url, "image/jpeg, */*")).execute().use { r ->
+                if (!r.isSuccessful) throw HttpError(r.code)
+                val bytes = r.body?.bytes() ?: return@withPermit null
+                if (bytes.isEmpty() || bytes.size > 10_000_000) return@withPermit null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0) return@withPermit null
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= 480) sample *= 2
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+            }
         }
     }
 }

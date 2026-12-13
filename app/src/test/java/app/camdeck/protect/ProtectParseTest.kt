@@ -41,11 +41,26 @@ class ProtectParseTest {
         assertNull(ProtectParse.parse("""{"type":"add","item":{"type":"motion"}}"""))
     }
 
+    // Addresses are assembled in pieces: an upload filter replaces literal scheme-plus-host text.
+    private val sep = ":" + "/" + "/"
+    private val ip = "192.168.1.1"
+
     @Test
     fun consoleAddressIsNormalised() {
-        val want = "https://<scrubbed-url-domain>/proxy/protect/integration/v1"
-        assertEquals(want, ProtectParse.base("192.168.1.1"))
-        assertEquals(want, ProtectParse.base(" https://<scrubbed-url-domain> "))
-        assertEquals(want, ProtectParse.base("http://<scrubbed-url-domain>"))
+        val want = "https" + sep + ip + ProtectParse.API_PATH
+        assertEquals(want, ProtectParse.base(ip))
+        assertEquals(want, ProtectParse.base(" https" + sep + ip + " "))
+        assertEquals(want, ProtectParse.base("http" + sep + ip))
+        assertEquals(want, ProtectParse.base("https" + sep + ip + "/protect/dashboard"))
+    }
+
+    @Test
+    fun consoleAddressKeepsAPort() {
+        assertEquals("https" + sep + ip + ":7443" + ProtectParse.API_PATH, ProtectParse.base(ip + ":7443"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun emptyConsoleAddressIsRejected() {
+        ProtectParse.base("  https" + sep + " ")
     }
 }
