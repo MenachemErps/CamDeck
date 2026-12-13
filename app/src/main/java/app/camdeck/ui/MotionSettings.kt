@@ -54,7 +54,6 @@ import app.camdeck.motion.MotionCamera
 import app.camdeck.motion.MotionLine
 import app.camdeck.motion.MotionZone
 import app.camdeck.protect.ProtectPrefs
-import app.camdeck.protect.StripSide
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -97,16 +96,7 @@ fun MotionDetectionSettings(s: AppSettings) {
     if (!protect.enabled && all.values.any { it.enabled }) {
         SettingsCard {
             Text("Detection strip", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            ChoiceRow("Strip on the", listOf(StripSide.LEFT to "Left", StripSide.RIGHT to "Right"), protect.side) { v ->
-                ProtectPrefs.update { it.copy(side = v) }
-            }
-            SliderRow("Keep each detection for", protect.keepMinutes, 10..240, 10, { if (it % 60 == 0) "${it / 60} h" else "$it min" }) { v ->
-                ProtectPrefs.update { it.copy(keepMinutes = v) }
-            }
-            SliderRow("Most shown at once", protect.maxShown, 2..8, 1) { v -> ProtectPrefs.update { it.copy(maxShown = v) } }
-            SliderRow("Close the big picture after", protect.closeSeconds, 5..300, 5, { if (it % 60 == 0) "${it / 60} min" else "$it s" }) { v ->
-                ProtectPrefs.update { it.copy(closeSeconds = v) }
-            }
+            DetectionStripSettings()
         }
     }
 }

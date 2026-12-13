@@ -1,7 +1,9 @@
 package app.camdeck.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +54,7 @@ import app.camdeck.motion.MotionEngine
 import app.camdeck.protect.Detection
 import app.camdeck.protect.DetectionFocus
 import app.camdeck.protect.DetectionGroupPrefs
+import app.camdeck.protect.DetectionLimits
 import app.camdeck.protect.DetectionStore
 import app.camdeck.protect.Focus
 import app.camdeck.protect.ProtectEvents
@@ -59,11 +63,18 @@ import app.camdeck.protect.StripSide
 import app.camdeck.protect.collapseDetections
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+/** How far below the top of the camera the strip starts. */
+private val STRIP_TOP = 40.dp
 
 /**
  * Keeps the UniFi detection feed running while the display is on screen and the feature is on. Placed once, on the
@@ -128,9 +139,39 @@ private fun timeText(ms: Long, use24h: Boolean): String =
     SimpleDateFormat(if (use24h) "HH:mm" else "h:mm a", Locale.US).format(Date(ms))
 
 /**
+ * Brings the strip back to the top (the newest) by itself when it has been scrolled down and left alone for [afterMs], the same time the
+ * big picture takes to close. Any touch or scroll starts the wait again. While nothing is scrolled away it does nothing at all (no timer
+ * runs); while it is, it looks once a second, which is nothing next to what the screen does. Never throws except to cancel.
+ */
+@Composable
+private fun ScrollBackToTop(scroll: ScrollState, afterMs: Long) {
+    LaunchedEffect(scroll, afterMs) {
+        var movedAt = SystemClock.elapsedRealtime()
+        launch { snapshotFlow { scroll.value }.collect { movedAt = SystemClock.elapsedRealtime() } }
+        snapshotFlow { scroll.value > 0 }.collectLatest { away ->
+            if (!away) return@collectLatest
+            while (true) {
+                delay(1_000)
+                if (!scroll.isScrollInProgress && SystemClock.elapsedRealtime() - movedAt >= afterMs) {
+                    try {
+                        scroll.animateScrollTo(0)
+                    } catch (e: CancellationException) {
+                        // A touch took over the scrolling: carry on. If this wait itself was cancelled (back at the top, or the strip is gone),
+                        // the next delay ends it.
+                        currentCoroutineContext().ensureActive()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Recent detections as a column of thumbnails along one side of the camera (like the Protect app's timeline), newest on
  * top, each with its time: the ones from UniFi Protect, and the ones this tablet found itself when movement detection
- * is switched on for the camera. Tap one to see it larger; tap again to close it, or it closes by itself after the
+ * is switched on for the camera. Up to 30 are shown (Settings, "Most shown at once"), kept for up to 24 hours ("Keep each detection for");
+ * the column scrolls, starts [STRIP_TOP] below the top, and scrolls back to the newest by itself after the same time the big picture takes
+ * to close ([ScrollBackToTop]). Tap one to see it larger; tap again to close it, or it closes by itself after the
  * "close the big picture after" setting (30 s by default). Hidden on small tiles and when there's nothing recent.
  *
  * One picture per visit (Settings \u2192 Cameras \u2192 UniFi detections): when Protect sends several detections of one camera for one visit,
@@ -165,6 +206,9 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
         onDispose { stop?.invoke() }
     }
     var open by remember { mutableStateOf<String?>(null) }
+    val scroll = rememberScrollState()
+    val closeAfterMs = cfg.closeSeconds.coerceIn(5, 300) * 1000L
+    ScrollBackToTop(scroll, closeAfterMs)
     val link = cfg.linkFor(cameraId)
     val items = remember(all, local, cfg, cameraId, motionOn, groupMode, groupSec) {
         val fromProtect = if (!cfg.ready || link.isEmpty()) emptyList() else all.filter {
@@ -173,7 +217,7 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
         // One picture per visit is decided before the list is cut to the "Most shown at once" number, so that number counts visits.
         val visits = collapseDetections(fromProtect, groupMode, groupSec)
         val fromTablet = if (motionOn) local.filter { it.cameraId == LocalMotion.detectionCameraId(cameraId) } else emptyList()
-        (visits + fromTablet).sortedByDescending { it.at }.take(cfg.maxShown.coerceIn(1, 8))
+        (visits + fromTablet).sortedByDescending { it.at }.take(cfg.maxShown.coerceIn(1, DetectionLimits.MAX_SHOWN))
     }
     if (items.isEmpty()) return
     val manyCameras = remember(items) { items.map { it.cameraId }.distinct().size > 1 }
@@ -184,9 +228,9 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
             Column(
                 Modifier
                     .align(if (start) Alignment.TopStart else Alignment.TopEnd)
-                    .padding(top = 56.dp, bottom = 12.dp, start = 10.dp, end = 10.dp)
+                    .padding(top = STRIP_TOP, bottom = 12.dp, start = 10.dp, end = 10.dp)
                     .width(w)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items.forEach { d ->
@@ -196,7 +240,6 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
             val shown = items.firstOrNull { it.id == open }
             if (shown != null) {
                 // Closes by itself so a picture left open never keeps covering the camera.
-                val closeAfterMs = cfg.closeSeconds.coerceIn(5, 300) * 1000L
                 LaunchedEffect(shown.id, closeAfterMs) {
                     delay(closeAfterMs)
                     open = null
