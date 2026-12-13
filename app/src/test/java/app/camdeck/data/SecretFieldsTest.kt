@@ -14,6 +14,12 @@ class SecretFieldsTest {
         "cameras":[{"name":"Door","url":"rtsp-door","username":"admin","password":"hunter22"},{"name":"Yard","url":"rtsp-yard","password":""}]}"""
     )
 
+    // Cameras with ids, as the real settings document has them (CameraConfig.toJson always writes "id").
+    private fun twoCameras() = JSONObject(
+        """{"visionKey":"","googleWeatherKey":"","updateToken":"",
+        "cameras":[{"id":"c1","name":"Door","password":"hunter22"},{"id":"c2","name":"Yard","password":"swordfish"}]}"""
+    )
+
     @Test
     fun everySecretIsLockedAndNothingElseIs() {
         val f = SecretFields(FakeCipher())
@@ -117,6 +123,36 @@ class SecretFieldsTest {
         f.sealSettings(blank)
         assertEquals("", blank.getString("visionKey"))
         assertEquals("", blank.getString("googleWeatherKey"))
+    }
+
+    @Test
+    fun aHeldCameraPasswordIsDroppedWhenItsCameraIsGone() {
+        val saved = SecretFields(FakeCipher()).sealSettings(twoCameras())
+        val f = SecretFields(FakeCipher(failDecrypt = true))
+        val o = JSONObject(saved.toString())
+        assertEquals(2, f.openSettings(o))
+        assertEquals(2, f.heldCount.value)
+        // The Door camera is deleted; the Yard camera stays and keeps its held password.
+        o.getJSONArray("cameras").remove(0)
+        f.sealSettings(o)
+        assertEquals(1, f.heldCount.value)
+        assertEquals(
+            saved.getJSONArray("cameras").getJSONObject(1).getString("password"),
+            o.getJSONArray("cameras").getJSONObject(0).getString("password")
+        )
+    }
+
+    @Test
+    fun pruningOnlyTouchesTheGivenKind() {
+        val f = SecretFields(FakeCipher())
+        f.hold("visionKey", "enc1:a")
+        f.hold("ai:b1", "{}")
+        f.hold("camera:gone:password", "enc1:b")
+        f.pruneHeld(SecretFields.CAMERA_PREFIX, emptySet())
+        assertEquals(2, f.heldCount.value)
+        assertEquals("enc1:a", f.heldText("visionKey"))
+        assertEquals("{}", f.heldText("ai:b1"))
+        assertEquals(null, f.heldText("camera:gone:password"))
     }
 
     @Test

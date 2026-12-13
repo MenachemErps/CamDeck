@@ -19,7 +19,9 @@ import org.json.JSONObject
  * A locked value that can't be unlocked (the key store isn't ready yet at start-up, or its key is gone after a reinstall) is
  * never thrown away: it comes back blank in memory, but its locked text is *held* under a path and written back unchanged
  * whenever the field is saved while still blank. So a hiccup at start-up can't destroy a key; the next start unlocks it. Typing
- * a new key replaces the held one; [discardHeld] (the "Forget them" button) drops them for good.
+ * a new key replaces the held one; [discardHeld] (the "Forget them" button) drops them for good. A held camera password whose
+ * camera no longer exists (deleted, or replaced by a restored backup) is dropped on the next save ([pruneHeld]), so the warning
+ * about unreadable keys doesn't stay on for a key that is gone.
  *
  * Pure given a [SecretCipher], so it is unit tested.
  */
@@ -78,6 +80,12 @@ class SecretFields(private val cipher: SecretCipher?) {
     @Synchronized
     fun heldPaths(prefix: String): List<String> = held.keys.filter { it.startsWith(prefix) }
 
+    /** Drops the held text under [prefix] whose path is not in [keep] (its field no longer exists). */
+    @Synchronized
+    fun pruneHeld(prefix: String, keep: Set<String>) {
+        if (held.keys.removeAll { it.startsWith(prefix) && it !in keep }) _heldCount.value = held.size
+    }
+
     @Synchronized
     fun discardHeld() {
         held.clear()
@@ -132,9 +140,17 @@ class SecretFields(private val cipher: SecretCipher?) {
 
     // ---- the settings document ----
 
-    /** Locks every secret in the settings document [o]. Returns [o]. */
+    /**
+     * Locks every secret in the settings document [o]. Returns [o]. [o] must be the whole document (with all its cameras): a held
+     * camera password that has no camera in it any more is dropped.
+     */
     fun sealSettings(o: JSONObject): JSONObject {
-        eachSettingsField(o) { c, k, p -> sealIn(c, k, p) }
+        val seen = HashSet<String>()
+        eachSettingsField(o) { c, k, p ->
+            seen += p
+            sealIn(c, k, p)
+        }
+        pruneHeld(CAMERA_PREFIX, seen)
         return o
     }
 
@@ -158,7 +174,7 @@ class SecretFields(private val cipher: SecretCipher?) {
         for (i in 0 until cams.length()) {
             val c = cams.optJSONObject(i) ?: continue
             val id = c.optString("id", "").ifBlank { "#$i" }
-            for (k in CAMERA_KEYS) f(c, k, "camera:$id:$k")
+            for (k in CAMERA_KEYS) f(c, k, CAMERA_PREFIX + id + ":" + k)
         }
     }
 
@@ -168,6 +184,9 @@ class SecretFields(private val cipher: SecretCipher?) {
 
         /** Inside every camera. */
         val CAMERA_KEYS = listOf("password")
+
+        /** Held camera passwords are kept under "camera:<camera id>:<field>". */
+        const val CAMERA_PREFIX = "camera:"
     }
 }
 
