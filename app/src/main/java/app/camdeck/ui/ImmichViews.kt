@@ -60,9 +60,12 @@ import app.camdeck.info.HebSpanPrefs
 import app.camdeck.info.HebrewDate
 import app.camdeck.info.HebrewWeek
 import app.camdeck.info.ImmichMemories
+import app.camdeck.info.PhotoFiles
 import app.camdeck.info.PhotoGuard
 import app.camdeck.info.PhotoLabelPrefs
 import app.camdeck.info.PhotoLabels
+import app.camdeck.info.PhotoSource
+import app.camdeck.info.PhotoSourcePrefs
 import app.camdeck.util.NetworkMonitor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -113,10 +116,12 @@ fun ImmichCard(modifier: Modifier) {
     val st by ImmichMemories.state.collectAsState()
     val keyTick by ImmichMemories.keyTick.collectAsState()
     val online by NetworkMonitor.online.collectAsState()
-    remember { HebSpanPrefs.load(); true }
+    remember { HebSpanPrefs.load(); PhotoSourcePrefs.load(); true }
     val span by HebSpanPrefs.span.collectAsState()
-    val configured = remember(keyTick, x.immichUrl) { ImmichMemories.configured() }
-    LaunchedEffect(x.immichUrl, x.immichRange, x.immichMode, keyTick, online) {
+    val srcCfg by PhotoSourcePrefs.config.collectAsState()
+    val immichSource = srcCfg.source == PhotoSource.IMMICH
+    val configured = remember(keyTick, x.immichUrl, srcCfg) { ImmichMemories.configured() }
+    LaunchedEffect(x.immichUrl, x.immichRange, x.immichMode, keyTick, online, srcCfg.source) {
         while (true) {
             ImmichMemories.refresh(context)
             delay(30 * 60_000L)
@@ -142,13 +147,18 @@ fun ImmichCard(modifier: Modifier) {
             openId = photos.getOrNull(index.coerceAtMost(photos.lastIndex))?.id
         }) {
         when {
-            !configured -> CardNote("Photos from Immich", "Finish setting it up in Settings \u2192 Photos.")
+            !configured -> CardNote(
+                if (immichSource) "Photos from Immich" else "Photos",
+                if (immichSource) "Finish setting it up in Settings \u2192 Photos." else PhotoFiles.notConfiguredText(srcCfg)
+            )
             photos.isEmpty() -> CardNote(
                 if (st.loading) "Loading photos\u2026"
+                else if (!immichSource) "No photos found"
                 else if (x.immichMode == 1) "No photos for this Hebrew date"
                 else if (x.immichRange == 1) "No memories this week" else "No memories today",
                 st.status.ifBlank {
-                    if (x.immichMode == 1) {
+                    if (!immichSource) "Nothing was found in that folder."
+                    else if (x.immichMode == 1) {
                         if (span == HebSpan.DAY) "Nothing in Immich was taken on this Hebrew date in earlier years."
                         else "Nothing in Immich was taken on this Hebrew date, or the days around it, in earlier years."
                     } else "Immich has no featured memories for this period."
@@ -212,11 +222,12 @@ fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
  * home screen still shows around it and a tap outside closes it. Top to bottom, nothing on top of the picture:
  *  - one slim header: the date line and where/when it was taken (one line each, shortened if long), the n / total count, a
  *    slideshow button, Hide, an info button when Picture labels is on (Settings \u2192 Photos), and Close. Today / This week sit on
- *    the same line on a wide screen and on a second slim line on a narrow one;
+ *    the same line on a wide screen and on a second slim line on a narrow one (only for Immich's own memories);
  *  - when the info button is on, one slim line of what the tablet recognises in the picture ("Smile 93% \u00B7 Dog 71%");
  *  - the photo, fitted inside its own area (pinch or double-tap to zoom; the zoomed picture stays inside the box);
  *  - the strip of thumbnails. Tap the photo to hide or show the strip and give the photo more room.
  * Hide asks first, then takes the picture off the dashboard for good ([ImmichMemories.hide]); the viewer moves on to the next one.
+ * It is the same for pictures from a folder on a network share or on this tablet.
  */
 @Composable
 private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
@@ -234,8 +245,10 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     var showStrip by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     var confirmHide by remember { mutableStateOf<String?>(null) }
-    remember { PhotoLabelPrefs.load(); true }
+    remember { PhotoLabelPrefs.load(); PhotoSourcePrefs.load(); true }
     val labelsOn by PhotoLabelPrefs.on.collectAsState()
+    val srcCfg by PhotoSourcePrefs.config.collectAsState()
+    val immichSrc = srcCfg.source == PhotoSource.IMMICH
     var showLabels by remember { mutableStateOf(false) }
     val strip = rememberLazyListState()
     LaunchedEffect(pager.currentPage, photos) {
@@ -258,7 +271,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
                 val cur = photos[page]
                 // Today / This week only mean something for Immich's own memories.
                 val rangeChips: @Composable () -> Unit = {
-                    if (x.immichMode == 0) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (x.immichMode == 0 && immichSrc) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = x.immichRange == 0, onClick = { ExtraPrefs.update { it.copy(immichRange = 0) }; scope.launch { ImmichMemories.refresh(context) } },
                             label = { Text("Today") })
                         FilterChip(selected = x.immichRange == 1, onClick = { ExtraPrefs.update { it.copy(immichRange = 1) }; scope.launch { ImmichMemories.refresh(context) } },
@@ -295,7 +308,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
                         }
                         IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close photos") }
                     }
-                    if (!wide && x.immichMode == 0) {
+                    if (!wide && x.immichMode == 0 && immichSrc) {
                         Box(Modifier.padding(start = 12.dp, bottom = 2.dp)) { rangeChips() }
                     }
                     if (labelsOn && showLabels) {
@@ -338,7 +351,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmHide = null },
             title = { Text("Hide this picture?") },
-            text = { Text("It won't show on the dashboard again and is deleted from this tablet. Nothing is changed in Immich. You can show hidden pictures again in Settings \u2192 Photos.") },
+            text = { Text("It won't show on the dashboard again and is deleted from this tablet. Nothing is changed in Immich or in the folder it came from. You can show hidden pictures again in Settings \u2192 Photos.") },
             confirmButton = {
                 TextButton(onClick = {
                     ImmichMemories.hide(context, id)
@@ -424,11 +437,12 @@ fun ImmichSettings() {
     val privAlbum by ImmichMemories.privateAlbum.collectAsState()
     val privProblem by ImmichMemories.privateProblem.collectAsState()
     val checkN by ImmichMemories.checkHidden.collectAsState()
-    remember { PhotoLabelPrefs.load(); true }
+    remember { PhotoLabelPrefs.load(); HebSpanPrefs.load(); PhotoSourcePrefs.load(); true }
     val labelsOn by PhotoLabelPrefs.on.collectAsState()
-    remember { HebSpanPrefs.load(); true }
     val span by HebSpanPrefs.span.collectAsState()
     val spanMin by HebSpanPrefs.min.collectAsState()
+    val srcCfg by PhotoSourcePrefs.config.collectAsState()
+    val immichSource = srcCfg.source == PhotoSource.IMMICH
     LaunchedEffect(Unit) {
         ImmichMemories.loadHiddenCount()
         ImmichMemories.privateAlbumNow()
@@ -450,141 +464,145 @@ fun ImmichSettings() {
     var albumBusy by remember { mutableStateOf(false) }
     val albumScroll = rememberScrollState()
     val colors = MaterialTheme.colorScheme
-    SectionHeader("Photos from Immich", "Show Immich's featured memories, or pictures from the same Hebrew date in earlier years. CamDeck does not browse the rest of your library.")
-    SettingsCard {
-        OutlinedTextField(url, { url = it; AppState.touch() }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            label = { Text("Immich server address") }, placeholder = { Text("192.168.1.5:2283") })
-        OutlinedTextField(key, { key = it; AppState.touch() }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            label = { Text(if (hasKey) "API key (saved; leave empty to keep it)" else "API key") }, visualTransformation = PasswordVisualTransformation())
-        FlowRowSimple(listOf<@Composable () -> Unit>(
-            { TextButton(onClick = {
-                busy = true
-                result = "Checking\u2026"
-                scope.launch { try { result = ImmichMemories.test(url, key) } finally { busy = false } }
-            }, enabled = !busy && url.isNotBlank()) { Text("Test") } },
-            { Button(onClick = {
-                ExtraPrefs.update { old -> old.copy(immichUrl = ImmichMemories.cleanUrl(url)) }
-                // An empty field keeps the saved key (saveKey returns true). A key the tablet couldn't store stays in the field.
-                val keySaved = ImmichMemories.saveKey(key)
-                if (keySaved) key = ""
-                result = when {
-                    !keySaved -> "The address was saved, but this tablet couldn't store the API key securely. Tap Save again; if it keeps failing, restart the tablet."
-                    x.homeGrid -> "Saved. To show Photos, add it from Edit home screen."
-                    else -> "Saved. Choose a position for the photo card below."
-                }
-                if (keySaved) scope.launch { ImmichMemories.refresh(context, force = true) }
-            }, enabled = !busy && url.isNotBlank() && (hasKey || key.isNotBlank())) { Text("Save") } },
-            { if (hasKey) TextButton(onClick = {
-                ImmichMemories.forget()
-                ImmichMemories.clearPictures(context)
-                result = "Key removed and saved photos deleted."
-            }, enabled = !busy) { Text("Remove key") } }
-        ))
-        if (result.isNotBlank()) Text(result, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        Hint("In Immich, open Account settings \u2192 API keys \u2192 New API key. Select memory.read and asset.view. For Hebrew-date photos also select asset.read, and for a private album (below) album.read. The key stays encrypted on this tablet and is not included in backups or exports.")
-    }
-    SectionHeader("Which photos")
-    SettingsCard {
-        ChoiceRow("Show", listOf(0 to "Immich's memories (same English date)", 1 to "Same Hebrew date in earlier years"), x.immichMode) { v ->
-            ExtraPrefs.update { it.copy(immichMode = v) }
-            scope.launch { ImmichMemories.refresh(context, force = true) }
+    // Where the pictures come from: Immich, a network folder or a folder on this tablet. The Immich cards below are only for Immich.
+    PhotoSourceSettings()
+    if (immichSource) {
+        SectionHeader("Photos from Immich", "Show Immich's featured memories, or pictures from the same Hebrew date in earlier years. CamDeck does not browse the rest of your library.")
+        SettingsCard {
+            OutlinedTextField(url, { url = it; AppState.touch() }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                label = { Text("Immich server address") }, placeholder = { Text("192.168.1.5:2283") })
+            OutlinedTextField(key, { key = it; AppState.touch() }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                label = { Text(if (hasKey) "API key (saved; leave empty to keep it)" else "API key") }, visualTransformation = PasswordVisualTransformation())
+            FlowRowSimple(listOf<@Composable () -> Unit>(
+                { TextButton(onClick = {
+                    busy = true
+                    result = "Checking\u2026"
+                    scope.launch { try { result = ImmichMemories.test(url, key) } finally { busy = false } }
+                }, enabled = !busy && url.isNotBlank()) { Text("Test") } },
+                { Button(onClick = {
+                    ExtraPrefs.update { old -> old.copy(immichUrl = ImmichMemories.cleanUrl(url)) }
+                    // An empty field keeps the saved key (saveKey returns true). A key the tablet couldn't store stays in the field.
+                    val keySaved = ImmichMemories.saveKey(key)
+                    if (keySaved) key = ""
+                    result = when {
+                        !keySaved -> "The address was saved, but this tablet couldn't store the API key securely. Tap Save again; if it keeps failing, restart the tablet."
+                        x.homeGrid -> "Saved. To show Photos, add it from Edit home screen."
+                        else -> "Saved. Choose a position for the photo card below."
+                    }
+                    if (keySaved) scope.launch { ImmichMemories.refresh(context, force = true) }
+                }, enabled = !busy && url.isNotBlank() && (hasKey || key.isNotBlank())) { Text("Save") } },
+                { if (hasKey) TextButton(onClick = {
+                    ImmichMemories.forget()
+                    ImmichMemories.clearPictures(context)
+                    result = "Key removed and saved photos deleted."
+                }, enabled = !busy) { Text("Remove key") } }
+            ))
+            if (result.isNotBlank()) Text(result, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Hint("In Immich, open Account settings \u2192 API keys \u2192 New API key. Select memory.read and asset.view. For Hebrew-date photos also select asset.read, and for a private album (below) album.read. The key stays encrypted on this tablet and is not included in backups or exports.")
         }
-        if (x.immichMode == 1) {
-            SliderRow("Look back", x.immichHebYears, 3..40, 1, { "$it years" }) { v ->
-                ExtraPrefs.update { it.copy(immichHebYears = v) }
+        SectionHeader("Which photos")
+        SettingsCard {
+            ChoiceRow("Show", listOf(0 to "Immich's memories (same English date)", 1 to "Same Hebrew date in earlier years"), x.immichMode) { v ->
+                ExtraPrefs.update { it.copy(immichMode = v) }
+                scope.launch { ImmichMemories.refresh(context, force = true) }
             }
-            SliderRow("Most pictures from one year", x.immichHebPerYear, 1..20, 1, { "$it" }) { v ->
-                ExtraPrefs.update { it.copy(immichHebPerYear = v) }
-            }
-            ChoiceRow(
-                "Pictures from",
-                listOf(
-                    HebSpan.DAY to "That day only",
-                    HebSpan.FALLBACK to "That day, or the week around it if there are few",
-                    HebSpan.WEEK to "The week around that day",
-                ),
-                span
-            ) { v -> HebSpanPrefs.setSpan(v) }
-            if (span == HebSpan.FALLBACK) {
-                SliderRow("Use the week when the day has fewer than", spanMin, HebrewWeek.MIN_RANGE, 1, { "$it pictures" }) { v ->
-                    HebSpanPrefs.setMin(v)
+            if (x.immichMode == 1) {
+                SliderRow("Look back", x.immichHebYears, 3..40, 1, { "$it years" }) { v ->
+                    ExtraPrefs.update { it.copy(immichHebYears = v) }
                 }
-            }
-            if (st.hebrew && st.hebWeek) {
-                Hint("Right now: the week around this date is shown. Each picture says which Hebrew date it was taken on.")
-            }
-            Hint("CamDeck works out the English date of today's Hebrew date in each earlier year, then asks Immich for the pictures taken that day. A Hebrew day runs from the evening before, following Clock \u2192 Moves to the next day, but the pictures on the dashboard change at midnight so they don't swap while you're looking at them in the evening. It asks once a day, one small question per year, with a short pause between them, and skips years before your oldest picture. If one year has more pictures than the limit above, they are spread evenly across the day. A date that doesn't exist in some year (30 Cheshvan, 30 Kislev) is skipped for that year. " +
-                "Pictures from: when the day itself gives few pictures (fewer than the number above), the week around the date (three days either side) is used instead, or always if you choose that. The week is asked as one question per year, so it adds at most one more question per year, and only on a day that came up short. The list updates once, a moment after you stop changing these.")
-        } else {
-            ChoiceRow("Memories from", listOf(0 to "Today", 1 to "The last 7 days"), x.immichRange) { range ->
-                ExtraPrefs.update { it.copy(immichRange = range) }
+                SliderRow("Most pictures from one year", x.immichHebPerYear, 1..20, 1, { "$it" }) { v ->
+                    ExtraPrefs.update { it.copy(immichHebPerYear = v) }
+                }
+                ChoiceRow(
+                    "Pictures from",
+                    listOf(
+                        HebSpan.DAY to "That day only",
+                        HebSpan.FALLBACK to "That day, or the week around it if there are few",
+                        HebSpan.WEEK to "The week around that day",
+                    ),
+                    span
+                ) { v -> HebSpanPrefs.setSpan(v) }
+                if (span == HebSpan.FALLBACK) {
+                    SliderRow("Use the week when the day has fewer than", spanMin, HebrewWeek.MIN_RANGE, 1, { "$it pictures" }) { v ->
+                        HebSpanPrefs.setMin(v)
+                    }
+                }
+                if (st.hebrew && st.hebWeek) {
+                    Hint("Right now: the week around this date is shown. Each picture says which Hebrew date it was taken on.")
+                }
+                Hint("CamDeck works out the English date of today's Hebrew date in each earlier year, then asks Immich for the pictures taken that day. A Hebrew day runs from the evening before, following Clock \u2192 Moves to the next day, but the pictures on the dashboard change at midnight so they don't swap while you're looking at them in the evening. It asks once a day, one small question per year, with a short pause between them, and skips years before your oldest picture. If one year has more pictures than the limit above, they are spread evenly across the day. A date that doesn't exist in some year (30 Cheshvan, 30 Kislev) is skipped for that year. " +
+                    "Pictures from: when the day itself gives few pictures (fewer than the number above), the week around the date (three days either side) is used instead, or always if you choose that. The week is asked as one question per year, so it adds at most one more question per year, and only on a day that came up short. The list updates once, a moment after you stop changing these.")
+            } else {
+                ChoiceRow("Memories from", listOf(0 to "Today", 1 to "The last 7 days"), x.immichRange) { range ->
+                    ExtraPrefs.update { it.copy(immichRange = range) }
+                }
             }
         }
-    }
-    SectionHeader("Private album", "Pictures that are for the family only, kept off the dashboard.")
-    SettingsCard {
-        Text(
-            privAlbum?.let { "Never shown: everything in \u201C${it.name}\u201D (${it.count} ${if (it.count == 1) "picture" else "pictures"})." }
-                ?: "No album chosen.",
-            color = Palette.Text, style = MaterialTheme.typography.bodyLarge
-        )
-        if (privAlbum != null && privProblem.isNotBlank()) {
-            Text(privProblem, color = colors.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
-        }
-        FlowRowSimple(listOf<@Composable () -> Unit>(
-            { OutlinedButton(onClick = {
-                albumBusy = true
-                albumMsg = "Loading albums\u2026"
-                scope.launch {
-                    try {
-                        val (list, err) = ImmichMemories.listAlbums()
-                        albums = list
-                        albumMsg = err ?: if (list.isEmpty()) "No albums on the server yet. Create one in Immich first." else "Tap the album to keep off the dashboard."
-                    } finally { albumBusy = false }
-                }
-            }, enabled = !albumBusy && hasKey) { Text(if (privAlbum == null) "Choose album" else "Change album") } },
-            { if (privAlbum != null) TextButton(onClick = {
-                albumBusy = true
-                scope.launch {
-                    try {
-                        albumMsg = ImmichMemories.setPrivateAlbum(context, null)
-                        albums = null
-                        ImmichMemories.refresh(context, force = true)
-                    } finally { albumBusy = false }
-                }
-            }, enabled = !albumBusy) { Text("Stop using it") } },
-        ))
-        albums?.takeIf { it.isNotEmpty() }?.let { list ->
-            Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(albumScroll)) {
-                list.forEach { a ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(12.dp))
-                        .background(if (a.id == privAlbum?.id) colors.secondaryContainer else colors.surfaceContainerHighest)
-                        .clickable(enabled = !albumBusy) {
-                            albumBusy = true
-                            albumMsg = "Reading \u201C${a.name}\u201D\u2026"
-                            scope.launch {
-                                try {
-                                    albumMsg = ImmichMemories.setPrivateAlbum(context, a)
-                                    albums = null
-                                } finally { albumBusy = false }
-                            }
-                        }.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(a.name, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text("${a.count}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        SectionHeader("Private album", "Pictures that are for the family only, kept off the dashboard.")
+        SettingsCard {
+            Text(
+                privAlbum?.let { "Never shown: everything in \u201C${it.name}\u201D (${it.count} ${if (it.count == 1) "picture" else "pictures"})." }
+                    ?: "No album chosen.",
+                color = Palette.Text, style = MaterialTheme.typography.bodyLarge
+            )
+            if (privAlbum != null && privProblem.isNotBlank()) {
+                Text(privProblem, color = colors.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+            }
+            FlowRowSimple(listOf<@Composable () -> Unit>(
+                { OutlinedButton(onClick = {
+                    albumBusy = true
+                    albumMsg = "Loading albums\u2026"
+                    scope.launch {
+                        try {
+                            val (list, err) = ImmichMemories.listAlbums()
+                            albums = list
+                            albumMsg = err ?: if (list.isEmpty()) "No albums on the server yet. Create one in Immich first." else "Tap the album to keep off the dashboard."
+                        } finally { albumBusy = false }
+                    }
+                }, enabled = !albumBusy && hasKey) { Text(if (privAlbum == null) "Choose album" else "Change album") } },
+                { if (privAlbum != null) TextButton(onClick = {
+                    albumBusy = true
+                    scope.launch {
+                        try {
+                            albumMsg = ImmichMemories.setPrivateAlbum(context, null)
+                            albums = null
+                            ImmichMemories.refresh(context, force = true)
+                        } finally { albumBusy = false }
+                    }
+                }, enabled = !albumBusy) { Text("Stop using it") } },
+            ))
+            albums?.takeIf { it.isNotEmpty() }?.let { list ->
+                Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(albumScroll)) {
+                    list.forEach { a ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (a.id == privAlbum?.id) colors.secondaryContainer else colors.surfaceContainerHighest)
+                            .clickable(enabled = !albumBusy) {
+                                albumBusy = true
+                                albumMsg = "Reading \u201C${a.name}\u201D\u2026"
+                                scope.launch {
+                                    try {
+                                        albumMsg = ImmichMemories.setPrivateAlbum(context, a)
+                                        albums = null
+                                    } finally { albumBusy = false }
+                                }
+                            }.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(a.name, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("${a.count}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
+            if (albumMsg.isNotBlank()) Text(albumMsg, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Hint(
+                "Put the pictures that are only for the family (swimming, bath time and the like) into one album in Immich, for " +
+                    "example \u201CNot on dashboard\u201D, and choose it here. CamDeck reads only that album's list of pictures, each time it " +
+                    "updates the photos, and never shows any of them. Pictures you add to the album later go at the next update (or tap " +
+                    "Refresh now). If the album can't be read the first time, no photos are shown until it can be. If it is deleted later, " +
+                    "the pictures that were in it stay off and this card says so. The API key needs album.read for this."
+            )
         }
-        if (albumMsg.isNotBlank()) Text(albumMsg, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        Hint(
-            "Put the pictures that are only for the family (swimming, bath time and the like) into one album in Immich, for " +
-                "example \u201CNot on dashboard\u201D, and choose it here. CamDeck reads only that album's list of pictures, each time it " +
-                "updates the photos, and never shows any of them. Pictures you add to the album later go at the next update (or tap " +
-                "Refresh now). If the album can't be read the first time, no photos are shown until it can be. If it is deleted later, " +
-                "the pictures that were in it stay off and this card says so. The API key needs album.read for this."
-        )
     }
     SectionHeader("Photo check", "Looks at each picture on this tablet before it is shown and keeps swimming, bathing and similar pictures off.")
     SettingsCard {
@@ -647,7 +665,7 @@ fun ImmichSettings() {
                 scope.launch { ImmichMemories.refresh(context, force = true) }
             }, enabled = hiddenN > 0 && !st.loading) { Text("Show all again") }
         }
-        Hint("Open a photo and tap Hide to keep it off the dashboard for good, for example private family pictures. It is deleted from this tablet and never downloaded again; nothing is changed in Immich. Pictures you lock or hide in Immich itself are never shown by CamDeck either.")
+        Hint("Open a photo and tap Hide to keep it off the dashboard for good, for example private family pictures. It is deleted from this tablet and never shown again; nothing is changed in Immich or in the folder it came from. Pictures you lock or hide in Immich itself are never shown by CamDeck either.")
     }
     SectionHeader("Slideshow")
     SettingsCard {
