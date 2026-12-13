@@ -43,16 +43,17 @@ class RuleSyncPresetLockTest {
     fun aRealPlanLosesOnlyTheChangesThatFallInTheWindow() {
         // Evening ON at minute 30 with a level, OFF at minute 100 (inside the window), next ON at minute 400.
         val events = listOf(
-            RuleEvent("r1", "d1", t0.plusMinutes(30), true, 40),
-            RuleEvent("r1", "d1", t0.plusMinutes(100), false, null),
-            RuleEvent("r1", "d1", t0.plusMinutes(400), true, 70),
+            RuleEvent(t0.plusMinutes(30), "d1", true, 40, "r1"),
+            RuleEvent(t0.plusMinutes(100), "d1", false, null, "r1"),
+            RuleEvent(t0.plusMinutes(400), "d1", true, 70, "r1"),
         )
         val plan = RuleSync.presetPlan(events, t0)
         val kept = RuleSync.outsideLock(plan, window)
         // The preset made one minute after the OFF (minute 101) is inside the window, so it is not made.
         assertTrue(plan.any { it.at == t0.plusMinutes(101) })
         assertTrue(kept.none { it.at == t0.plusMinutes(101) })
-        // The ones outside it stay.
+        // The ones outside it stay: the one made right now, and the level set when the first ON has fired.
         assertTrue(kept.any { it.at == t0 })
+        assertTrue(kept.any { it.at == t0.plusMinutes(30).plusSeconds(20) })
     }
 }
