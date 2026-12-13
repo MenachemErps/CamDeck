@@ -77,9 +77,10 @@ object InviteOcr {
             throw if (e is InviteScanner.ScanException) e else InviteScanner.ScanException("The photo couldn't be read: ${e.message ?: e.javaClass.simpleName}")
         }
         try {
+            val t0 = System.currentTimeMillis()
             val text = recognize(context, stored)
-            log("ML Kit read ${text.length} characters")
-            if (text.isBlank()) throw InviteScanner.ScanException("No English text was found on the card. This test reader can't read Hebrew; turn Aa off to use the AI scanner.")
+            log("ML Kit read ${text.length} characters in ${System.currentTimeMillis() - t0} ms")
+            if (text.isBlank()) throw InviteScanner.ScanException("No English text was found on the card. This test reader can't read Hebrew; tap Aa to switch back to the AI scanner.")
             val json = parse(text, LocalDate.now())
             val r = InviteScanner.resolve(json, s, defaultDay, id, stored)
             log("Test scan done: \u201C${r.draft.title}\u201D on ${r.draft.date}, ${r.review.size} item(s) to check")
@@ -87,7 +88,12 @@ object InviteOcr {
         } catch (e: CancellationException) {
             stored.delete()
             throw e
-        } catch (e: Throwable) {
+        } catch (e: OutOfMemoryError) {
+            // Only running out of memory is turned into a message; any other Error is left to crash as it should.
+            stored.delete()
+            log("Test scan failed: out of memory")
+            throw InviteScanner.ScanException("The tablet ran out of memory reading this photo. Try a smaller photo.")
+        } catch (e: Exception) {
             stored.delete()
             log("Test scan failed: ${e.javaClass.simpleName}: ${e.message}")
             throw if (e is InviteScanner.ScanException) e else InviteScanner.ScanException("The on-tablet reader failed: ${e.message ?: e.javaClass.simpleName}")

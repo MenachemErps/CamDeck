@@ -65,6 +65,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -79,8 +81,10 @@ import app.camdeck.AppState
 import app.camdeck.data.AiKeys
 import app.camdeck.data.AiUsage
 import app.camdeck.data.AppSettings
+import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Prefs
 import app.camdeck.data.VisionProvider
+import app.camdeck.info.InviteOcr
 import app.camdeck.info.InviteScanner
 import app.camdeck.kiosk.KioskHelper
 import app.camdeck.util.EventLog
@@ -270,13 +274,36 @@ private fun InAppCamera(modifier: Modifier, onCaptured: (File) -> Unit, onFail: 
     }
 }
 
+/**
+ * The small "Aa" button (shown only when Settings \u2192 Invitation scanner \u2192 English test reader is on). Lit = the next photo
+ * is read on the tablet by ML Kit (English only, no API key, no scan limit); dark = the usual AI scanner.
+ */
+@Composable
+private fun AaToggle(on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier
+            .clip(shape)
+            .background(if (on) Palette.Accent else Color(0x99000000))
+            .border(1.dp, if (on) Palette.Accent else Color(0x66FFFFFF), shape)
+            .clickable { AppState.touch(); onToggle() }
+            .semantics { contentDescription = if (on) "English test reader on. Tap for the AI scanner." else "Use the English test reader" }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text("Aa", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        if (on) Text("English \u00B7 on tablet", color = Color.White, fontSize = 12.sp)
+    }
+}
+
 // ------------------------------------------------------------------ scan flow
 
 private sealed class ScanStage {
     data object Pick : ScanStage()
     data object Camera : ScanStage()
-    data class Working(val message: String) : ScanStage()
-    data class Failed(val message: String) : ScanStage()
+    data class Working(val message: String, val onTablet: Boolean = false) : ScanStage()
+    data class Failed(val message: String, val onTablet: Boolean = false) : ScanStage()
     data class Review(val result: InviteScanner.ScanResult) : ScanStage()
 }
 
@@ -309,7 +336,12 @@ fun InviteScanDialog(day: LocalDate?, startWithCamera: Boolean = false, onDismis
     val hasKey = AiKeys.hasAny(settings)
     // Checked when the dialog opens; the scan checks again before anything is sent.
     val limitMsg = remember { AiUsage.blockedReason() }
-    var stage by remember { mutableStateOf<ScanStage>(if (startWithCamera && hasKey && limitMsg == null) ScanStage.Camera else ScanStage.Pick) }
+    val aiReady = hasKey && limitMsg == null
+    // TEST: the Aa button. Only offered when switched on in Settings; starts lit only when the AI can't be used right now.
+    val testOffered = ExtraPrefs.current.inviteMlKitTest
+    var onTablet by remember { mutableStateOf(testOffered && !aiReady) }
+    val canScan = aiReady || (testOffered && onTablet)
+    var stage by remember { mutableStateOf<ScanStage>(if (startWithCamera && canScan) ScanStage.Camera else ScanStage.Pick) }
 
     fun hasCameraPermission() =
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -355,14 +387,21 @@ fun InviteScanDialog(day: LocalDate?, startWithCamera: Boolean = false, onDismis
     }
 
     fun process(uri: Uri, temp: File?) {
-        stage = ScanStage.Working("Reading the invitation\u2026")
+        // Read the choice once, so flipping Aa while it works can't mix the two readers.
+        val local = testOffered && onTablet
+        stage = ScanStage.Working(if (local) "Reading the English text on the tablet\u2026" else "Reading the invitation\u2026", local)
         scope.launch {
             stage = try {
-                ScanStage.Review(InviteScanner.scan(context, uri, Prefs.current, day))
+                ScanStage.Review(
+                    if (local) InviteOcr.scan(context, uri, Prefs.current, day)
+                    else InviteScanner.scan(context, uri, Prefs.current, day)
+                )
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                ScanStage.Failed(e.message ?: "The scan failed.")
+                ScanStage.Failed(e.message ?: "The scan failed.", local)
             } finally {
-                if (temp != null) withContext(Dispatchers.IO) { temp.delete() }
+                if (temp != null) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { temp.delete() }
             }
         }
     }
@@ -406,12 +445,21 @@ fun InviteScanDialog(day: LocalDate?, startWithCamera: Boolean = false, onDismis
             Text("Scan an invitation", color = Palette.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
             when (st) {
                 is ScanStage.Camera -> {
-                    Text("Hold the card flat and fill the frame. Avoid glare.", color = Palette.TextDim, fontSize = 14.sp)
-                    InAppCamera(
-                        Modifier.fillMaxWidth().heightIn(min = 300.dp, max = 440.dp),
-                        onCaptured = { f -> process(Uri.fromFile(f), f) },
-                        onFail = { msg -> stage = ScanStage.Failed(msg) }
+                    Text(
+                        if (testOffered && onTablet) "English test reader: English cards only, read on the tablet. Tap Aa for the AI scanner."
+                        else "Hold the card flat and fill the frame. Avoid glare.",
+                        color = if (testOffered && onTablet) Palette.Accent else Palette.TextDim, fontSize = 14.sp
                     )
+                    Box(Modifier.fillMaxWidth().heightIn(min = 300.dp, max = 440.dp)) {
+                        InAppCamera(
+                            Modifier.fillMaxSize(),
+                            onCaptured = { f -> process(Uri.fromFile(f), f) },
+                            onFail = { msg -> stage = ScanStage.Failed(msg) }
+                        )
+                        if (testOffered) {
+                            AaToggle(onTablet, { onTablet = !onTablet }, Modifier.align(Alignment.TopEnd).padding(10.dp))
+                        }
+                    }
                     Row {
                         TextButton(onClick = {
                             leaveApp()
@@ -431,36 +479,46 @@ fun InviteScanDialog(day: LocalDate?, startWithCamera: Boolean = false, onDismis
                         CircularProgressIndicator(color = Palette.Accent, modifier = Modifier.size(32.dp))
                         Column {
                             Text(st.message, color = Palette.Text, fontSize = 16.sp)
-                            Text("Usually 5\u201320 seconds; some models take longer.", color = Palette.TextDim, fontSize = 13.sp)
+                            Text(
+                                if (st.onTablet) "Usually a few seconds. Nothing is sent anywhere." else "Usually 5\u201320 seconds; some models take longer.",
+                                color = Palette.TextDim, fontSize = 13.sp
+                            )
                         }
                     }
-                    ScanLogBox()
+                    // The step list belongs to the AI scanner; the test reader writes to Settings \u2192 Diagnostics only.
+                    if (!st.onTablet) ScanLogBox()
                 }
                 is ScanStage.Failed -> {
                     Text(st.message, color = Palette.Bad, fontSize = 15.sp)
-                    ScanLogBox()
+                    if (st.onTablet) Text("Details are in Settings \u2192 Diagnostics.", color = Palette.TextDim, fontSize = 12.sp)
+                    else ScanLogBox()
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(onClick = { stage = ScanStage.Pick }) { Text("Try again") }
                         TextButton(onClick = onDismiss) { Text("Close") }
                     }
                 }
                 else -> {
-                    if (!hasKey) {
-                        Text(
-                            "Add an API key first: Settings \u2192 AI & API keys.",
+                    when {
+                        testOffered && onTablet -> Text(
+                            "English test reader (Aa): English cards only, read on the tablet with no API key. You'll check everything before it's saved.",
+                            color = Palette.Accent, fontSize = 14.sp
+                        )
+                        !hasKey -> Text(
+                            "Add an API key first: Settings \u2192 AI & API keys." + if (testOffered) " Or tap Aa to try the English test reader." else "",
                             color = Palette.Warn, fontSize = 15.sp
                         )
-                    } else if (limitMsg != null) {
-                        Text(limitMsg, color = Palette.Warn, fontSize = 15.sp)
-                    } else {
-                        Text(
+                        limitMsg != null -> Text(
+                            limitMsg + if (testOffered) " Tap Aa to try the English test reader." else "",
+                            color = Palette.Warn, fontSize = 15.sp
+                        )
+                        else -> Text(
                             "Hebrew, English or both. You'll check everything before it's saved.",
                             color = Palette.TextDim, fontSize = 14.sp
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(enabled = hasKey && limitMsg == null, onClick = { openCamera() }) { Text("\uD83D\uDCF7  Take photo") }
-                        OutlinedButton(enabled = hasKey && limitMsg == null, onClick = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(enabled = canScan, onClick = { openCamera() }) { Text("\uD83D\uDCF7  Take photo") }
+                        OutlinedButton(enabled = canScan, onClick = {
                             leaveApp()
                             try {
                                 pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -469,6 +527,7 @@ fun InviteScanDialog(day: LocalDate?, startWithCamera: Boolean = false, onDismis
                                 stage = ScanStage.Failed("No photo picker found on this tablet.")
                             }
                         }) { Text("\uD83D\uDDBC\uFE0F  Choose photo") }
+                        if (testOffered) AaToggle(onTablet, { onTablet = !onTablet })
                     }
                     Row {
                         Spacer(Modifier.weight(1f))
@@ -619,6 +678,7 @@ fun InviteScannerSettings(s: AppSettings) {
 @Composable
 fun InviteScannerOptions(s: AppSettings) {
     var scanning by remember { mutableStateOf(false) }
+    val x = ExtraPrefs.current
     SectionHeader(
         "Invitation scanner",
         "Photograph a wedding, bar mitzvah or any invitation; CamDeck fills in the event and you check it before saving. The AI service, backup keys and scan limits are in Settings \u2192 AI & API keys."
@@ -632,12 +692,20 @@ fun InviteScannerOptions(s: AppSettings) {
         SwitchRow("Camera icon on the month calendar", "One tap opens the camera to scan an invitation.", s.calScanIcon) { v ->
             Prefs.update { it.copy(calScanIcon = v) }
         }
+        SwitchRow(
+            "Test: English reader on the tablet (Aa)",
+            "Adds a small Aa button to the scan camera. Tap it to read an English card on the tablet with Google ML Kit instead of the AI: " +
+                "no API key, no scan limit, nothing sent. It can't read Hebrew and picks the fields out with simple rules, so check everything. " +
+                "Off: the reader never starts.",
+            x.inviteMlKitTest
+        ) { v -> ExtraPrefs.update { it.copy(inviteMlKitTest = v) } }
         Hint(
             "Privacy: the photo goes only to the AI service that reads it (the main one, or a backup if the main one fails), once per scan. " +
+                "With Aa lit, the photo isn't sent anywhere. " +
                 "The photo and the event stay in CamDeck's private storage on this tablet (plus the tablet-calendar backup of the event text). " +
                 "Every scan step is written to Settings \u2192 Diagnostics."
         )
-        Button(onClick = { scanning = true }, enabled = AiKeys.hasAny(s), modifier = Modifier.padding(top = 4.dp)) {
+        Button(onClick = { scanning = true }, enabled = AiKeys.hasAny(s) || x.inviteMlKitTest, modifier = Modifier.padding(top = 4.dp)) {
             Text("\uD83D\uDCF7  Scan an invitation")
         }
     }
