@@ -38,7 +38,8 @@ private const val INFO_MAX = 4
  * alone, then a thin divider, then a date column: the English date, the Hebrew date under it, and under that the important
  * calendar items (parsha, holiday, Rosh Chodesh, Chanukah day...) as small squared boxes on their own row, wrapping from
  * the column's left edge ([DateColumn]). Owner, later Dec 13: the items go together on the bottom row, not beside the
- * Hebrew date. The fact / vort buttons stay at the block's end.
+ * Hebrew date. When there is only one item (usually just the parsha) it is plain text like the date, not a box (owner, Dec 13).
+ * The fact / vort buttons stay at the block's end.
  *
  * Narrow clock: time, date and Hebrew date stacked; the items and buttons in a row under it, items from the left edge.
  */
@@ -102,7 +103,10 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                                 style = Bidi.style(hebrewLine), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (infoTexts.isNotEmpty()) {
                                                 val chipSize = ((if (inlineEvent) 11f else 12f) * ClockText.PARSHA.scale(x.textSizes)).sp
-                                                DateColumn(infoTexts, timeColors.ink, chipSize)
+                                                // A lone item is drawn like the English date (same size at the default setting), so it
+                                                // still follows the "Parsha and holidays" text size.
+                                                val lineSize = (13f * ClockText.PARSHA.scale(x.textSizes)).sp
+                                                DateColumn(infoTexts, timeColors.ink, chipSize, lineSize)
                                             }
                                         }
                                     }
@@ -149,12 +153,18 @@ private fun ClockTime(clock: GridClockContent, timeSize: TextUnit, ampmSize: Tex
 }
 
 /**
- * The calendar items as squared boxes on their own row under the Hebrew date, side by side from the left edge. Items that
- * don't fit wrap onto the next line, so everything stays lined up under the dates.
+ * The calendar items under the Hebrew date. With two or more they are squared boxes on their own row, side by side from the
+ * left edge; items that don't fit wrap onto the next line, so everything stays lined up under the dates. With only one (usually
+ * just the parsha) there is nothing to tell apart, so it is plain text at [lineSize], like the English date above it, with no box.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DateColumn(items: List<String>, ink: Color, chipSize: TextUnit) {
+private fun DateColumn(items: List<String>, ink: Color, chipSize: TextUnit, lineSize: TextUnit) {
+    if (items.size == 1) {
+        val text = items[0]
+        Text(text, fontSize = lineSize, lineHeight = lineSize * 1.15f, style = Bidi.style(text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
+    }
     FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         items.forEach { InfoSquare(it, ink, chipSize, Modifier.align(Alignment.CenterVertically)) }
     }
