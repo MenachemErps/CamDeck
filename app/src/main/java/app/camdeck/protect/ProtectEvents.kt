@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import app.camdeck.data.SecretStatus
 import app.camdeck.data.Secrets
 import app.camdeck.util.EventLog
 import app.camdeck.util.Opened
@@ -75,6 +74,9 @@ data class ProtectConfig(
 
 object ProtectPrefs {
     private const val FILE = "protect_events"
+
+    /** Where a locked API key that couldn't be unlocked is held (see [app.camdeck.data.SecretFields]). */
+    private const val HELD_KEY = "protect:apiKey"
     private val _config = MutableStateFlow(ProtectConfig())
     val config: StateFlow<ProtectConfig> = _config
     @Volatile private var loaded = false
@@ -129,14 +131,18 @@ object ProtectPrefs {
             val o = JSONObject(raw)
             o.keys().forEach { k -> links[k] = o.optString(k, "*") }
         }
-        // The key is saved locked. One that can't be unlocked (a reinstall, another tablet) comes back blank; the original is kept.
+        // The key is saved locked. One that can't be unlocked (the key store isn't ready, a reinstall, another tablet) comes
+        // back blank, but its locked text is held and written back as it was, so it isn't lost.
         val savedKey = sp.getString("apiKey", "").orEmpty()
         val apiKey = when (val k = Secrets.fields.openValue(savedKey)) {
-            is Opened.Value -> k.text
+            is Opened.Value -> {
+                Secrets.fields.release(HELD_KEY)
+                k.text
+            }
             Opened.Unreadable -> {
-                SecretStatus.add(1)
+                Secrets.fields.hold(HELD_KEY, savedKey)
                 if (!sp.contains("apiKey_locked")) sp.edit().putString("apiKey_locked", savedKey).apply()
-                EventLog.log("UniFi", "The saved API key couldn't be unlocked on this tablet (usually after a reinstall). Enter it again or restore a key backup in Settings \u2192 Backup.")
+                EventLog.log("UniFi", "The saved API key couldn't be unlocked right now. It is kept as it is; a restart tries again. After a reinstall, restore your key backup in Settings \u2192 Backup.")
                 ""
             }
         }
@@ -157,10 +163,18 @@ object ProtectPrefs {
     private fun write(context: Context, c: ProtectConfig) {
         val links = JSONObject()
         c.links.forEach { (k, v) -> links.put(k, v) }
+        val key = c.apiKey.trim()
+        // A blank key that couldn't be unlocked is written back as it was; a new key replaces it.
+        val storedKey = if (key.isEmpty()) {
+            Secrets.fields.heldText(HELD_KEY).orEmpty()
+        } else {
+            Secrets.fields.release(HELD_KEY)
+            Secrets.fields.sealValue(key)
+        }
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putBoolean("enabled", c.enabled)
             .putString("host", c.host.trim())
-            .putString("apiKey", Secrets.fields.sealValue(c.apiKey.trim()))
+            .putString("apiKey", storedKey)
             .putBoolean("peopleOnly", c.peopleOnly)
             .putString("side", c.side.name)
             .putInt("keepMinutes", c.keepMinutes)
