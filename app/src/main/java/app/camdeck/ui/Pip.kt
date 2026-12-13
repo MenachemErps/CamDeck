@@ -41,6 +41,7 @@ import app.camdeck.data.AppSettings
 import app.camdeck.data.CameraConfig
 import app.camdeck.player.CameraSession
 import app.camdeck.player.StreamState
+import app.camdeck.protect.ProtectPrefs
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,7 +71,12 @@ private const val PIP_COVER_AFTER_MS = 8_000L
  * When the picture really is missing for that long, the event log (Settings \u2192 Diagnostics) says so once, and again
  * when it returns, next to the session's own reconnect lines.
  *
- * The setting lives in its own small preference file, so it doesn't touch the main settings or their export.
+ * Shrinks by itself (Dec 13): an enlarged picture goes back to small after the same "Close the big picture after" time
+ * the detection pictures use ([app.camdeck.protect.ProtectConfig.closeSeconds], 30 s by default, 5 s to 5 min), so it
+ * never stays over the main camera. Tapping it again shrinks it sooner. The timer starts when it is enlarged.
+ *
+ * The setting lives in its own small preference file, so it doesn't touch the main settings or their export. The timer
+ * is the one setting it borrows, from the UniFi preferences file; it is also shown in this camera's settings.
  */
 data class PipConfig(
     val cameraId: String = "",
@@ -114,17 +120,28 @@ object PipPrefs {
 
 /**
  * Draws the small camera over the main camera [mainId], in the chosen corner. Nothing when it's off, when the chosen
- * camera is gone, or when it is the main camera itself. Tap it to enlarge, tap again to shrink.
+ * camera is gone, or when it is the main camera itself. Tap it to enlarge; it shrinks again when tapped or by itself after
+ * the "close the big picture after" time.
  */
 @Composable
 fun PipOverlay(mainId: String, settings: AppSettings, modifier: Modifier) {
     val context = LocalContext.current
-    remember { PipPrefs.init(context) }
+    remember { PipPrefs.init(context); ProtectPrefs.init(context) }
     val cfg by PipPrefs.config.collectAsState()
+    val timer by ProtectPrefs.config.collectAsState()
     val cam = settings.cameras.firstOrNull { it.id == cfg.cameraId && it.url.isNotBlank() } ?: return
     if (cam.id == mainId) return
     val url = if (cfg.useSubStream) cam.subUrl.ifBlank { cam.url } else cam.url
     var big by remember(cam.id) { mutableStateOf(false) }
+    // Goes back to small by itself, so an enlarged picture never stays over the main camera. Starts when it is enlarged;
+    // a tap that shrinks it first ends this early; a changed time restarts it.
+    val shrinkAfterMs = timer.closeSeconds.coerceIn(5, 300) * 1000L
+    LaunchedEffect(big, shrinkAfterMs) {
+        if (big) {
+            delay(shrinkAfterMs)
+            big = false
+        }
+    }
     BoxWithConstraints(modifier) {
         val width = maxWidth * ((if (big) 55 else cfg.sizePct) / 100f)
         val align = when (cfg.corner) {
@@ -230,8 +247,9 @@ private fun PipVideo(camera: CameraConfig, url: String, settings: AppSettings, s
 @Composable
 fun PipSettings(s: AppSettings) {
     val context = LocalContext.current
-    remember { PipPrefs.init(context) }
+    remember { PipPrefs.init(context); ProtectPrefs.init(context) }
     val cfg by PipPrefs.config.collectAsState()
+    val timer by ProtectPrefs.config.collectAsState()
     SectionHeader("Small second camera", "A small live picture of another camera in a corner of the main camera.")
     SettingsCard {
         val options = listOf("" to "Off") + s.cameras.filter { it.url.isNotBlank() }.map { it.id to it.name }
@@ -242,10 +260,13 @@ fun PipSettings(s: AppSettings) {
                 PipPrefs.update { it.copy(corner = v) }
             }
             SliderRow("Size", cfg.sizePct, 15..45, 5, { "$it%" }) { v -> PipPrefs.update { it.copy(sizePct = v) } }
+            SliderRow("Shrink the enlarged picture after", timer.closeSeconds, 5..300, 5, { if (it % 60 == 0) "${it / 60} min" else "$it s" }) { v ->
+                ProtectPrefs.update { it.copy(closeSeconds = v) }
+            }
             SwitchRow("Use the low-res stream", "Uses the camera's grid stream when it has one, to save Wi-Fi.", cfg.useSubStream) { v ->
                 PipPrefs.update { it.copy(useSubStream = v) }
             }
-            Hint("Shown when one camera fills the camera area, not over the grid of several. To see it only as the small picture, turn off Show on display for that camera. Tap the small picture to enlarge it (its name shows then), tap again to shrink. It has its own player and no sound, so if it can't connect the main camera isn't affected. If the picture is missing for 8 seconds it is covered, and Settings \u2192 Diagnostics says so.")
+            Hint("Shown when one camera fills the camera area, not over the grid of several. To see it only as the small picture, turn off Show on display for that camera. Tap the small picture to enlarge it (its name shows then); it shrinks again when you tap it, or by itself after the time above. That time is the same one as Close the big picture after for the detection pictures. It has its own player and no sound, so if it can't connect the main camera isn't affected. If the picture is missing for 8 seconds it is covered, and Settings \u2192 Diagnostics says so.")
         }
     }
 }
