@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -574,11 +575,19 @@ private fun CameraLabel(name: String, status: StreamStatus, health: VideoHealth,
         status.state == StreamState.OFFLINE -> Palette.Bad to "OFFLINE"
         else -> Palette.Warn to "CONNECTING"
     }
-    val pulse = rememberInfiniteTransition()
-    val dotAlpha by pulse.animateFloat(
-        initialValue = 1f, targetValue = if (live) 0.35f else 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse)
-    )
+    // The LIVE dot blinks once a second. Before, an endless fade animation redrew this label at the display's frame
+    // rate (about 60 times a second) for as long as the app ran, live or not, which on an always-on display is days
+    // of needless work on the thread that draws the screen. Now it changes twice a second at most, and only while
+    // live; the dot's alpha is read while drawing (graphicsLayer), so the label isn't rebuilt.
+    var dim by remember { mutableStateOf(false) }
+    LaunchedEffect(live) {
+        dim = false
+        if (!live) return@LaunchedEffect
+        while (true) {
+            delay(1_000)
+            dim = !dim
+        }
+    }
     Row(
         modifier
             .background(if (live) Color(0x99000000) else Color(0xCC000000), RoundedCornerShape(50))
@@ -586,7 +595,7 @@ private fun CameraLabel(name: String, status: StreamStatus, health: VideoHealth,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(Modifier.size(9.dp).alpha(dotAlpha).background(dot, CircleShape))
+        Box(Modifier.size(9.dp).graphicsLayer { alpha = if (dim) 0.35f else 1f }.background(dot, CircleShape))
         Text(name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         Text(text, color = if (live) Color(0xCCFFFFFF) else Color(0xFFFF8A80), fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
@@ -606,20 +615,23 @@ private fun StartingOverlay(name: String, modifier: Modifier) {
 /**
  * The picture stopped updating. Made impossible to miss: a pulsing red frame, a red tint over the
  * old picture and a banner with how long it has been frozen and when the last real picture arrived.
+ * The frame's pulse is read only while drawing (graphicsLayer on its own box), so the banner isn't
+ * rebuilt on every animation frame; it changes once a second with the frozen time.
  */
 @Composable
 private fun FrozenOverlay(health: VideoHealth, use24h: Boolean, shape: RoundedCornerShape, modifier: Modifier) {
     val pulse = rememberInfiniteTransition()
-    val a by pulse.animateFloat(
+    val a = pulse.animateFloat(
         initialValue = 0.45f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse)
     )
-    Box(
-        modifier
-            .background(Color(0x66B00020))
-            .border(8.dp, Color(0xFFFF1744).copy(alpha = a), shape),
-        contentAlignment = Alignment.Center
-    ) {
+    Box(modifier.background(Color(0x66B00020)), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer { alpha = a.value }
+                .border(8.dp, Color(0xFFFF1744), shape)
+        )
         Column(
             Modifier
                 .background(Color(0xE6B00020), RoundedCornerShape(16.dp))

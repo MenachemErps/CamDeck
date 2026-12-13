@@ -220,6 +220,10 @@ object ProtectParse {
  * 10 s ... at most every 2 minutes (every 10 minutes when the console refuses the API key). A picture that fails
  * leaves a placeholder thumbnail. The camera video never waits on any of this, and with the feature off CamDeck
  * doesn't connect to Protect at all.
+ *
+ * Threading: [run] is started from the dashboard (the main thread), but all of its work, including reading every
+ * WebSocket message as JSON, runs on [Dispatchers.Default]. Protect sends an update for every event while it lasts,
+ * so before, a busy driveway parsed JSON on the same thread that draws the screen.
  */
 object ProtectEvents {
     private const val TAG = "UniFi"
@@ -255,7 +259,7 @@ object ProtectEvents {
     fun prune() {
         val keep = ProtectPrefs.config.value.keepMinutes.coerceIn(10, 240) * 60_000L
         val cutoff = System.currentTimeMillis() - keep
-        _detections.update { list -> list.filter { it.at >= cutoff } }
+        _detections.update { list -> if (list.all { it.at >= cutoff }) list else list.filter { it.at >= cutoff } }
     }
 
     private fun log(msg: String) {
@@ -356,14 +360,17 @@ object ProtectEvents {
 
     /**
      * Stays connected until cancelled (the feature switched off, the settings changed or the app left the screen).
-     * Returns normally only when cancelled; never throws anything else.
+     * Returns normally only when cancelled; never throws anything else. The work runs on [Dispatchers.Default].
      */
     suspend fun run(context: Context, cfg: ProtectConfig) {
         if (!cfg.ready) {
             clear()
             return
         }
-        context.applicationContext
+        withContext(Dispatchers.Default) { runLoop(cfg) }
+    }
+
+    private suspend fun runLoop(cfg: ProtectConfig) {
         val client = try {
             client(cfg)
         } catch (e: Exception) {
