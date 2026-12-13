@@ -59,8 +59,16 @@ fun ProtectEventsSettings(s: AppSettings) {
                 Spacer(Modifier.width(10.dp))
                 Button(onClick = { ProtectPrefs.update { it.copy(host = hostDraft) } }, enabled = hostDraft != cfg.host) { Text("Save") }
             }
-            Text(if (cfg.apiKey.isBlank()) "API key: not set" else "API key: saved", color = Palette.Text, fontSize = 15.sp,
-                modifier = Modifier.padding(top = 8.dp))
+            // A key that is saved but couldn't be unlocked yet (the key store isn't always ready right after a boot) is not the same as no key.
+            val keyHeld = cfg.apiKey.isBlank() && ProtectPrefs.keyHeld()
+            Text(
+                when {
+                    keyHeld -> "API key: saved, but this tablet couldn't unlock it yet. CamDeck keeps trying; if this stays, enter the key again."
+                    cfg.apiKey.isBlank() -> "API key: not set"
+                    else -> "API key: saved"
+                },
+                color = Palette.Text, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp)
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(keyDraft, { keyDraft = it.trim(); AppState.touch() }, label = { Text("Protect API key") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f))
@@ -80,7 +88,12 @@ fun ProtectEventsSettings(s: AppSettings) {
                 Spacer(Modifier.width(12.dp))
                 testResult?.let { Text(it, color = Palette.TextDim, fontSize = 13.sp) }
             }
-            if (cfg.ready) Hint("Live status: $status")
+            if (cfg.ready) {
+                Hint("Live status: $status")
+                Hint("The status counts what the console sends and why events were skipped, so if something doesn't show, look here first. It only updates while the home screen is showing; Diagnostics lists each kind of event once.")
+            } else {
+                Hint("Not connected yet: the console address and the API key are both needed.")
+            }
             ThinDivider()
             SwitchRow("People only", "Off: also vehicles, animals, packages, doorbell rings and plain motion.", cfg.peopleOnly) { v ->
                 ProtectPrefs.update { it.copy(peopleOnly = v) }

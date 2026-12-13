@@ -37,7 +37,8 @@ import java.util.concurrent.ConcurrentHashMap
  * and never more than [DetectionIndex.ABS_MAX] in all. Older ones and their pictures are deleted at the next pass. A detection's
  * name (Person, Animal, ...) is saved with it, and so is the part of the picture its small thumbnail zooms onto ([DetectionFocus]).
  * With one picture per visit chosen (Settings \u2192 Cameras \u2192 UniFi detections, [DetectionGrouping]) only the one that is shown is kept, and
- * the count is of visits, the same as the strip's.
+ * the count is of visits, the same as the strip's. A chosen detection that has no picture of its own is saved with its neighbour's, the
+ * same as the strip shows it ([collapseDetections]).
  *
  * Built so that it cannot hurt anything else:
  *  - it runs in its own scope on [Dispatchers.IO] with a handler that only logs, never on the main thread;
@@ -175,16 +176,16 @@ object DetectionStore {
             }
             val cfg = ProtectPrefs.config.value
             val start = DetectionIndex.windowStart(System.currentTimeMillis(), cfg.keepMinutes)
-            // Only those whose picture has arrived or finally failed; one still loading is saved at a later pass.
-            val ready = all.filter { (it.image != null || it.imageFailed) && it.at >= start && DetectionIndex.fileName(it.id).isNotEmpty() }
+            val inWindow = all.filter { it.at >= start && DetectionIndex.fileName(it.id).isNotEmpty() }
                 .sortedByDescending { it.at }.distinctBy { it.id }
             // One picture per visit (UniFi detections only): the same rule the strip uses, applied before the count, so what is kept
-            // is what is shown and the number is of visits.
+            // is what is shown and the number is of visits. A chosen detection without a picture takes its neighbour's, as in the strip.
             DetectionGroupPrefs.load()
-            val unifi = ready.filter { !it.cameraId.startsWith(LocalMotion.ID_PREFIX) }
-            val tablet = ready.filter { it.cameraId.startsWith(LocalMotion.ID_PREFIX) }
-            val candidates = (DetectionGrouping.collapse(unifi, DetectionGroupPrefs.mode.value, DetectionGroupPrefs.windowSec.value, { it.cameraId }, { it.at }) + tablet)
-                .sortedByDescending { it.at }
+            val unifi = inWindow.filter { !it.cameraId.startsWith(LocalMotion.ID_PREFIX) }
+            val tablet = inWindow.filter { it.cameraId.startsWith(LocalMotion.ID_PREFIX) }
+            val grouped = collapseDetections(unifi, DetectionGroupPrefs.mode.value, DetectionGroupPrefs.windowSec.value)
+            // Only those whose picture has arrived or finally failed; one still loading is saved at a later pass.
+            val candidates = (grouped + tablet).filter { it.image != null || it.imageFailed }.sortedByDescending { it.at }
             val kept = DetectionIndex.newestPerCamera(
                 candidates, DetectionIndex.perCamera(cfg.maxShown), DetectionIndex.ABS_MAX, { it.cameraId }, { it.at }
             )

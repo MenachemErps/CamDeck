@@ -51,12 +51,12 @@ import app.camdeck.motion.MotionEngine
 import app.camdeck.protect.Detection
 import app.camdeck.protect.DetectionFocus
 import app.camdeck.protect.DetectionGroupPrefs
-import app.camdeck.protect.DetectionGrouping
 import app.camdeck.protect.DetectionStore
 import app.camdeck.protect.Focus
 import app.camdeck.protect.ProtectEvents
 import app.camdeck.protect.ProtectPrefs
 import app.camdeck.protect.StripSide
+import app.camdeck.protect.collapseDetections
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -71,6 +71,9 @@ import kotlin.math.roundToInt
  *
  * It also starts the saving of recent detections ([DetectionStore], docs/detections.md) while UniFi detections or movement
  * detection is on, so the strip is still there after the app restarts or updates, and removes what it saved when both are off.
+ *
+ * If the saved API key couldn't be unlocked at start-up (the tablet's key store is sometimes not ready right after a boot), it is tried
+ * again every 15 seconds for about five minutes, so the detections come on by themselves instead of staying off until the app restarts.
  */
 @Composable
 fun ProtectEventsRunner() {
@@ -88,6 +91,16 @@ fun ProtectEventsRunner() {
         } catch (e: Throwable) {
             EventLog.log("Detections", "Couldn't start saving detections: ${e.javaClass.simpleName}")
         }
+    }
+    LaunchedEffect(cfg.enabled, cfg.apiKey.isBlank()) {
+        if (!cfg.enabled || cfg.apiKey.isNotBlank() || !ProtectPrefs.keyHeld()) return@LaunchedEffect
+        var tries = 0
+        while (tries < 20) {
+            delay(15_000)
+            if (ProtectPrefs.retryKey()) return@LaunchedEffect
+            tries++
+        }
+        EventLog.log("UniFi", "The saved API key still couldn't be unlocked after five minutes; a restart tries again")
     }
     LaunchedEffect(cfg.connectionKey, started) {
         if (!cfg.ready) {
@@ -121,8 +134,9 @@ private fun timeText(ms: Long, use24h: Boolean): String =
  * "close the big picture after" setting (30 s by default). Hidden on small tiles and when there's nothing recent.
  *
  * One picture per visit (Settings \u2192 Cameras \u2192 UniFi detections): when Protect sends several detections of one camera for one visit,
- * the strip can show all of them (the default), only the first or only the latest ([DetectionGrouping]). That is applied to the UniFi
- * detections before the list is cut to "Most shown at once", so with one picture per visit that number counts visits, not pictures.
+ * the strip can show all of them (the default), only the first or only the latest (app.camdeck.protect.DetectionGrouping). That is applied to
+ * the UniFi detections before the list is cut to "Most shown at once", so with one picture per visit that number counts visits, not
+ * pictures. A chosen detection that has no picture takes the picture of its neighbour in the same visit ([collapseDetections]).
  * Detections the tablet found itself are never combined.
  *
  * With "Zoom the small picture onto the movement" on (Settings \u2192 Cameras \u2192 What moved), a thumbnail of a detection the tablet found
@@ -157,7 +171,7 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
             (link == "*" || it.cameraId == link) && (!cfg.peopleOnly || it.person)
         }
         // One picture per visit is decided before the list is cut to the "Most shown at once" number, so that number counts visits.
-        val visits = DetectionGrouping.collapse(fromProtect, groupMode, groupSec, { it.cameraId }, { it.at })
+        val visits = collapseDetections(fromProtect, groupMode, groupSec)
         val fromTablet = if (motionOn) local.filter { it.cameraId == LocalMotion.detectionCameraId(cameraId) } else emptyList()
         (visits + fromTablet).sortedByDescending { it.at }.take(cfg.maxShown.coerceIn(1, 8))
     }
