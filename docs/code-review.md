@@ -1,13 +1,13 @@
 # Code review, Dec 13
 
-The owner asked for a review of the whole app for bugs and stability. This page says what was actually read and what was not, so the next review can pick up where this one stopped. It is a reading review: nothing here was run on a tablet, and the compiler and unit tests (CI) are the only machine checks. There have been two passes (after #204, and after #208).
+The owner asked for a review of the whole app for bugs and stability. This page says what was actually read and what was not, so the next review can pick up where this one stopped. It is a reading review: nothing here was run on a tablet, and the compiler and unit tests (CI) are the only machine checks. There have been three passes (after #204, after #208, and after #210).
 
 ## First pass (#205)
 
 ### Read in full
 
 - **Always-on core:** `CamDeckApp`, `MainActivity`, `kiosk/` (`CrashGuard`, `Watchdog`, `Receivers`, `KeepAliveService`), `player/CameraSession`, `util/` (`NetBudget`, `EventLog`, `NetworkMonitor`).
-- **Data:** `data/Models` (all of `AppSettings` and its JSON), `data/AutoBackup`, `data/Secrets` (and, from the same day, `Prefs`, `AiKeys`, `KeyVault*`).
+- **Data:** `data/Models` (all of `AppSettings` and its JSON), `data/AutoBackup`, `data/Secrets`. (`Prefs`, `AiKeys` and `KeyVault*` were listed here too, but the notes of that pass don't show that they were opened; the third pass read them.)
 - **Network and updates:** `update/UpdateManager`, `music/NetShares`, `music/SmbDataSource` (see the correction in the second pass).
 - **Shabbos and dates:** `lights/LightPlanner` (Yom Tov days, candle lighting, the write lock, the update freeze), `info/InviteDates` (Hebrew date parsing, civil conversion, time parsing, sunset).
 - **CD ripper:** `rip/RipRunner` (on hold, read for safety only).
@@ -47,9 +47,9 @@ The owner asked for everything added that day to be looked over again for bugs a
 2. **"Person" for a dog** (`DetectionKinds`). A body-part word such as *Leg* or *Hand* counted as a person word with the same weight as *Face*, so a dog labeled "Dog, Leg" came out as Person. Body-part and clothing words are now *weak*: they count only when no animal word is present. Strong words (Person, Face, Smile …) still win over an animal.
 3. **Night pictures could be dropped** (`DetectionKinds`). A picture whose only labels were *Darkness*, *Night*, *Black*, *Monochrome* … was classed "only plants, shadows or objects", so the third switch would have ignored an infrared picture of a person. Labels that say nothing about what is there now count as "nothing recognised", and the detection is kept.
 4. **Held camera passwords could all be dropped by mistake** (`SecretFields.sealSettings`). The pruning added in #205 treated a document with no `cameras` list as having no cameras. It now prunes only when the list is present. (The real settings document always has it, so this is a guard, not something that was happening.)
-5. **The zone editor didn't update by itself and explained the wait badly** (`MotionSettings`, `MotionEngine`). *Add a zone* and *Add a line* stay greyed out until the detector has saved a picture, which it does at its first successful check, but the editor only looked once when opened, said "leave it a minute", and showed nothing when the detector wasn't running. It now looks for the picture every 3 seconds until there is one, says why it is waiting and shows the detector's status line. The picture is also written to a temporary file and renamed, so the editor never reads half of it.
-6. **The only saved share wasn't chosen for you** (`PhotoSourceSettings`). With exactly one network share saved and none chosen, nothing happened until one was picked. That one is now chosen. If the chosen share is deleted later, Settings says so.
-7. **Docs showed `\u2192` instead of an arrow** in `docs/photo-sources.md` and `docs/pins.md` (a doubled escape in earlier pushes). Fixed. Code comments in a few Kotlin files have the same literal text; they are comments only, so they were left. `docs/pins.md` now also says the PINs are typed twice.
+5. **The zone editor didn't update by itself and explained the wait badly** (`MotionSettings`, `MotionEngine`). It now looks for the picture every 3 seconds until there is one, says why it is waiting and shows the detector's status line. The picture is also written to a temporary file and renamed, so the editor never reads half of it. (#210 then added *Get a picture now*, because Settings replaces the home screen, so no camera plays while Settings is open and the detector has nothing to give.)
+6. **The only saved share wasn't chosen for you** (`PhotoSourceSettings`). With exactly one network share saved and none chosen, that one is now chosen. If the chosen share is deleted later, Settings says so.
+7. **Docs showed `\u2192` instead of an arrow** in `docs/photo-sources.md` and `docs/pins.md` (a doubled escape in earlier pushes). Fixed.
 
 ### Looked at and left alone
 
@@ -57,8 +57,35 @@ The owner asked for everything added that day to be looked over again for bugs a
 - `DetectionLabeler`: closing the model while a timed-out look is still finishing is harmless; the lock is always released.
 - `PhotoFiles.makeCopies`: if a decode fails halfway, the half-made bitmap is left for the garbage collector instead of recycled; it is small and rare.
 - Mirrored EXIF orientations (rare) are not turned; the picture shows as stored.
-- README says to "leave the camera on the display for a minute" before drawing zones; the real wait is a few seconds. It is conservative, so it was left.
+
+## Third pass (after #210)
+
+The owner asked to continue the full review. This pass went to the code that does things on a schedule or with secrets, because that is where a mistake costs the most.
+
+### Read in full this pass
+
+`data/Prefs`, `data/AiKeys`, `data/KeyVault` (so the key-locking code from #196 and #197 has now been read as it is in `main`, not just as written), `info/DailyZmanim`, `lights/RuleSync`, `lights/LegacyKasa`, `lights/LegacyTools`, `docs/lights.md`; and, from the search results, the signatures `LightPlanner(lat, lon, candleMinutes)`, `LightPlanner.locked(LocalDateTime)`, `LightSync.planner()`, `LightSync.setPower`, `RuleEvent(at, deviceId, on, brightness, ruleId)` and the callers of `LegacyTools.setPower` / `clearDevice` / `forget`.
+
+### Found and fixed
+
+1. **Brightness presets wrote to the switches during Shabbos / Yom Tov** (`RuleSync`). The README, AGENTS.md and the planner say CamDeck writes nothing to the switches from an hour before candle lighting until Shabbos ends. The presets did: one is made a minute after every OFF, so a rule such as "off 2 hours after shkiah" put a write inside the window, and the retries while a light was on kept going. A preset is now planned only outside the window (`RuleSync.outsideLock`), and every attempt, retry included, checks the window again right before it writes (it logs "brightness not set … because Shabbos / Yom Tov has started"). The cost: an ON inside the window comes up at the level last set before it. One comment on `ensurePresets` described the old behaviour as deliberate ("the brightness changes still need to run"); it is rewritten. This is a policy choice, made in favour of the documented rule; if the owner wants presets to keep running during Shabbos, it is one condition to remove. Tests: `RuleSyncPresetLockTest`.
+2. **The Test dialog's On, Off and Remove buttons ignored the lock** (`LegacyTools`). A press on Friday afternoon wrote to the switch or switched the light. `setPower`, `clearDevice` and `forget` now refuse inside the window with a plain sentence (`LegacyTools.lockRefusal`; the refusal is the exception's message, which the screen already shows). `forget` checks before it takes the switch off the list, so a refused press never leaves a switch off the list with its rules still on it. `check` and `dump` only read and stay allowed. Tests: `LegacyToolsLockTest`.
+3. **A key restore could report more keys than it kept** (`KeyVault`). The backup AI list holds at most `AiKeys.MAX` (6) keys and `AiKeys.update` drops the rest, but the restore counted everything in the file and released the held copies of keys that were then dropped. It now works out which incoming keys fit first and counts and releases only those.
+
+### Checked and fine (no change)
+
+- `Prefs`: the old cache entries move only after their copies are committed; an unreadable settings document is kept as `settings_corrupt`, never overwritten, and pauses automatic backups; the settings file is only rewritten when something changed.
+- `AiKeys`: a locked key that can't be opened is held as a whole entry and written back with the others; rest periods and the scan limits (reserved before sending, refunded when no service answered).
+- `DailyZmanim`: one mutex for every download; cancellation is not logged as a source failure; a location or source change empties the preload; the cache keeps yesterday through a month ahead.
+- `LegacyKasa`: a change whose answer is lost is reported as ambiguous and read back, never repeated; frame length is capped; the preset-while-off check turns the light back off if a firmware turns it on.
+- `RuleSync`: only network failures start a search for a moved switch; before every write the switch must still be on the list; a sync and "Remove CamDeck's rules" take turns.
+
+### Not fixed, and why
+
+- **The older Kasa-account path.** `LightSync.setPower` (used by `ui/ShabbosLightingScreen.kt`, only with rules mode off) has no lock check on its Test buttons. `LightSync.kt` (about 44 KB) was not read in this pass, so it was left alone rather than edited blind.
+- **`DailyZmanim` state writes.** `_state.value = _state.value.copy(...)` is a read-then-write; a download for another day finishing at the same moment as a refresh could in theory undo the other's change. The downloads take turns (mutex) but the state updates after them don't. It is rare, self-correcting at the next refresh, and fixing it means re-sending a 22 KB file full of Hebrew text.
+- **Mirrored EXIF orientations**, and the other items under "Looked at and left alone" above.
 
 ### Still not read
 
-Everything in the first pass's "not read" list, and the rest of `NetShares.kt`. Nothing here was run on a tablet or against a console, a share or an Immich server.
+The music player and library (`music/MusicPlayer`, `ui/Music*`, Zemer), the rest of weather (`info/WeatherRepository`), the invitation scanner and OCR, calendar and events, `info/TorahBits`, `lights/LightSync`, `LegacyPlan`, `SmartRules`, `TpLinkClient`, `KeyVaultCrypto`, the CD ripper's drive code, the video player wrappers, `motion/FrameGrabber`, and most of the Compose screens. The rest of `NetShares.kt` too. Nothing here was run on a tablet or against a console, a share, a switch or an Immich server.
