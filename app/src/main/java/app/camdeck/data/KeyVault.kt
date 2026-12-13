@@ -58,17 +58,25 @@ private object AiBackupKeySource : KeySource {
         return KeyPart(JSONObject().put("list", a), list.size)
     }
 
+    /**
+     * The list holds at most [AiKeys.MAX] keys, and [AiKeys.update] drops what doesn't fit, so this works out first which of the
+     * incoming keys will be kept and returns that number, not the number in the file. Only the kept ones replace a locked copy that
+     * couldn't be opened, so a key that doesn't fit never loses its held copy for nothing.
+     */
     override fun import(part: JSONObject): Int {
         val a = part.optJSONArray("list") ?: return 0
         val incoming = (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { AiBackup.fromJson(it) } }
         if (incoming.isEmpty()) return 0
-        // A locked copy of the same key that couldn't be opened is replaced by the restored one.
-        incoming.forEach { Secrets.fields.release("ai:" + it.id) }
-        AiKeys.update { cur ->
-            val byId = incoming.associateBy { it.id }
+        val byId = incoming.associateBy { it.id }
+        val merge: (List<AiBackup>) -> List<AiBackup> = { cur ->
             cur.map { byId[it.id] ?: it } + incoming.filter { n -> cur.none { it.id == n.id } }
         }
-        return incoming.size
+        val fits = merge(AiKeys.current()).take(AiKeys.MAX).map { it.id }.toSet()
+        val kept = incoming.filter { it.id in fits }
+        // A locked copy of the same key that couldn't be opened is replaced by the restored one.
+        kept.forEach { Secrets.fields.release("ai:" + it.id) }
+        AiKeys.update(merge)
+        return kept.size
     }
 }
 

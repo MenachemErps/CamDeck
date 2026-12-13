@@ -2,12 +2,32 @@ package app.camdeck.lights
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Hands-on tools for one legacy (port 9999) switch, used by the lighting screen in rules mode. */
+/**
+ * Hands-on tools for one legacy (port 9999) switch, used by the lighting screen in rules mode.
+ *
+ * Reading is always allowed ([check], [dump]). Anything that writes to a switch or switches a light ([setPower], [clearDevice],
+ * [forget]) is refused inside the Shabbos / Yom Tov window ([LightPlanner.locked]): CamDeck writes nothing to the switches and
+ * switches no light then, whoever presses the button. The refusal is the exception's message, which the screen shows.
+ */
 object LegacyTools {
     private val CLOCK = DateTimeFormatter.ofPattern("EEE h:mm a", Locale.US)
+
+    /** What to tell the user when a change is refused because [locked] (pure, unit-tested); null when it is allowed. */
+    internal fun lockRefusal(locked: Boolean): String? =
+        if (locked) {
+            "Not now: Shabbos / Yom Tov is in progress (or about to start), and CamDeck doesn't write to the switches or switch the lights then. Try again after it ends."
+        } else {
+            null
+        }
+
+    /** Throws the refusal when the Shabbos / Yom Tov window is on. */
+    private fun requireNotLocked() {
+        lockRefusal(LightSync.planner().locked(LocalDateTime.now()))?.let { throw TpLinkException(it) }
+    }
 
     /** "Connected to Landing (HS220 hardware 3.0, firmware 1.0.11). It's off. ..." */
     suspend fun check(dev: LightDevice): String = withContext(Dispatchers.IO) {
@@ -24,9 +44,10 @@ object LegacyTools {
 
     /**
      * Turns the light on at [brightness] or off. The level is set first: on an off light that doesn't turn it on (measured), so the
-     * light comes straight up at the new level instead of flashing at the old one.
+     * light comes straight up at the new level instead of flashing at the old one. Refused inside the Shabbos / Yom Tov window.
      */
     suspend fun setPower(dev: LightDevice, on: Boolean, brightness: Int): String = withContext(Dispatchers.IO) {
+        requireNotLocked()
         val c = LegacyKasaClient(dev.ip)
         val b = brightness.coerceIn(1, 100)
         if (on) {
@@ -66,9 +87,10 @@ object LegacyTools {
 
     /**
      * Deletes every CamDeck rule (name starts with camdeck:) from the switch and checks they are gone. Waits for a sync that is writing
-     * to finish first ([RuleSync.exclusive]), so the sync can't put rules back in between.
+     * to finish first ([RuleSync.exclusive]), so the sync can't put rules back in between. Refused inside the Shabbos / Yom Tov window.
      */
     suspend fun clearDevice(dev: LightDevice): String = withContext(Dispatchers.IO) {
+        requireNotLocked()
         RuleSync.exclusive {
             val c = LegacyKasaClient(dev.ip)
             var removed = 0
@@ -94,9 +116,11 @@ object LegacyTools {
     /**
      * Takes [dev] off CamDeck's list first, so a sync that is running stops writing to it ([RuleSync] checks the list before every
      * write), and takes it out of every rule; then removes CamDeck's rules from the switch. Throws when they couldn't all be removed;
-     * the switch is off the list either way.
+     * the switch is off the list either way. Inside the Shabbos / Yom Tov window it is refused before anything is changed, so a
+     * switch is never left off the list with its rules still on it.
      */
     suspend fun forget(dev: LightDevice): String {
+        withContext(Dispatchers.IO) { requireNotLocked() }
         LightStore.update { c -> c.copy(devices = c.devices.filter { it.id != dev.id }) }
         LightStore.updateRules { l -> l.map { r -> r.copy(actions = r.actions.filter { it.deviceId != dev.id }) } }
         return clearDevice(dev)
