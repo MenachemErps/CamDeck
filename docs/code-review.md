@@ -1,6 +1,8 @@
 # Code review, Dec 13
 
-The owner asked for a review of the whole app for bugs and stability. This page says what was actually read and what was not, so the next review can pick up where this one stopped. It is a reading review: nothing here was run on a tablet, and the compiler and unit tests (CI) are the only machine checks. There have been three passes (after #204, after #208, and after #210).
+The owner asked for a review of the whole app for bugs and stability. This page says what was actually read and what was not, so the next review can pick up where this one stopped. It is a reading review: nothing here was run on a tablet, and the compiler and unit tests (CI) are the only machine checks. There have been four passes (after #204, after #208, after #210, and after #211).
+
+The owner said on Dec 13 that for now the lights are still run from the Tapo / Kasa app (its shortcut and its own settings), not from CamDeck's lighting rules. So the fourth pass left the lighting code alone and went to what is in daily use.
 
 ## First pass (#205)
 
@@ -82,10 +84,39 @@ The owner asked to continue the full review. This pass went to the code that doe
 
 ### Not fixed, and why
 
-- **The older Kasa-account path.** `LightSync.setPower` (used by `ui/ShabbosLightingScreen.kt`, only with rules mode off) has no lock check on its Test buttons. `LightSync.kt` (about 44 KB) was not read in this pass, so it was left alone rather than edited blind.
+- **The older Kasa-account path.** `LightSync.setPower` (used by `ui/ShabbosLightingScreen.kt`, only with rules mode off) has no lock check on its Test buttons. `LightSync.kt` (about 44 KB) was not read in this pass, so it was left alone rather than edited blind. The owner is still using the Tapo / Kasa app for the lights, so this has no effect for now.
 - **`DailyZmanim` state writes.** `_state.value = _state.value.copy(...)` is a read-then-write; a download for another day finishing at the same moment as a refresh could in theory undo the other's change. The downloads take turns (mutex) but the state updates after them don't. It is rare, self-correcting at the next refresh, and fixing it means re-sending a 22 KB file full of Hebrew text.
 - **Mirrored EXIF orientations**, and the other items under "Looked at and left alone" above.
 
+## Fourth pass (after #211)
+
+The owner said to carry on, "whatever you think is better", and that the lights are still run from the Tapo / Kasa app for now. This pass read the things that are in daily use.
+
+### Read in full
+
+`info/WeatherRepository`, `music/ShabbosGuard` (the lock that stops music, and that the Shabbos home layout uses), `zemer/ZemerRemote`, `music/MusicPlayer`, `info/EventStore`. The places that ask the lock (`ShabbosGuard.blockedNow`: `MusicPlayer`, `ZemerRemote`, `ZemerBrowse`, `AutoBackup`) were found by code search.
+
+### Found and fixed (all in `EventStore`, the code that writes into the tablet's calendar)
+
+1. **It could delete real events in a calendar the owner chose** (`EventStore.mirror`). After linking a CamDeck event to a calendar entry it removes "extra identical copies" (same title, same start, same place and notes), meant for duplicates older versions made in CamDeck's own calendar. With a calendar chosen in Settings (Google, Samsung …) the same rule would delete a second event that looks identical but is a real one: two children's appointments with the same title and time, for example. It now only deletes in the local calendar CamDeck made itself (`ownsCalendar`: account "CamDeck", type local); any doubt (a failed query) counts as not owned. In a calendar it doesn't own it still links to an identical event that is already there, but leaves any others alone and says so once in Diagnostics.
+2. **An event starting late in the evening counted as over at once** (`EventStore.isOver`, now `EventTiming`). With no end time, an event lasts one hour; one hour after 11:30 PM wraps to 12:30 AM, which is before the start, so the clock reminders treated it as over the moment it began (and the same for any start from 11:00 PM). An end that isn't after the start now counts as one hour like the calendar copy does, and one that would pass midnight lasts to the end of the day. The rule is a small pure object (`EventTiming`) with tests (`EventTimingTest`).
+3. **A removed calendar copy filled the log** (`EventStore.mirror`, `syncAll`). A copy removed in the calendar app is deliberately never recreated, so the sync stays "incomplete" and is tried again every 15 minutes, each time writing two log lines (about 190 a day), which pushes everything useful out of Diagnostics. Each is now written once (per event, and once a day). The behaviour itself is unchanged.
+
+### Checked and fine (no change)
+
+- `ShabbosGuard`: the cache is keyed on the date, the location, the candle-lighting minutes, both margins and the identity of the Hebcal data, and is replaced as a whole; "last Friday" is right on every day of the week; a failed full calculation falls back to this week's and next week's Shabbos from sunset, then to Friday noon to Saturday 11:59 PM; an unreadable setting counts as locked. Yom Tov without internet is not known (as documented).
+- `MusicPlayer`: every control refuses during the lock, including the Bluetooth speaker and headphone buttons (a guarded media session), and a second check runs the moment playback starts (audio focus coming back); an active player is stopped (not just paused) within half a second; the queue and the position survive; a file that can't be played is skipped up to 5 in a row and never while locked; the resume files are written on a background thread, the queue only when it changes; the watcher loop slows to every 5 seconds when nothing plays.
+- `ZemerRemote`: the lock is checked on every control and every 5 seconds and also stops what was started inside the Zemer app; the PIN gate, the skip limit (25), the chain's hop limit, the trim of the queue to the picked album, and the probing that reads album names without ever making a sound; everything runs on the main thread as Media3 needs, with the player callback and the 5-second check wrapped; the poll can't run twice.
+- `WeatherRepository`: a cancelled refresh isn't treated as a failure; a failing source falls back to Open-Meteo and says so; the saved copy works for every source and a failed save doesn't throw the forecast away; rain icons need a real chance and amount; day or night is judged by the calculated sun.
+
+### Not fixed, and why
+
+- **`ZemerRemote`: the "Moving on to the next album" notice is lost.** When the rest of an album can't play and Play all moves on, `enforce` sets that notice and `play()` (called by `advanceChain`) then clears every notice, so it never shows. Cosmetic. Fixing it means re-sending the 40 KB file, which is more risk than the notice is worth.
+- **`WeatherRepository`: a day whose temperature is missing from Open-Meteo's answer would show "NaN".** `optDouble` gives NaN for a null. Rare; it would need a 32 KB re-send.
+- **`EventStore.delete` leaves the calendar copy when calendar sync is off.** The event is removed from CamDeck but its copy stays in the calendar (and isn't found again later). It looks deliberate (nothing is written to the calendar while sync is off), so it was left.
+- **A calendar copy that was removed can never be recreated.** Once an event's link points at a missing copy, even editing the event can't make a new one, and there is no "unlink" in the code that was read. That is the stated design ("never silently recreate"), but it means an event whose copy was lost for another reason (a calendar account reset) stays unsynced for good. Worth a decision from the owner: an "unlink and copy again" button.
+- `harvest()` in `ZemerRemote` reads up to 800 queue items on every queue or metadata change on the main thread; fine for normal albums, not measured on a big queue.
+
 ### Still not read
 
-The music player and library (`music/MusicPlayer`, `ui/Music*`, Zemer), the rest of weather (`info/WeatherRepository`), the invitation scanner and OCR, calendar and events, `info/TorahBits`, `lights/LightSync`, `LegacyPlan`, `SmartRules`, `TpLinkClient`, `KeyVaultCrypto`, the CD ripper's drive code, the video player wrappers, `motion/FrameGrabber`, and most of the Compose screens. The rest of `NetShares.kt` too. Nothing here was run on a tablet or against a console, a share, a switch or an Immich server.
+The invitation scanner and OCR (`info/InviteScanner`, `InviteOcr`), `info/CalendarRepository`, `info/TorahBits`, `zemer/ZemerLibrary` (28 KB), `ZemerAlbums`, `ZemerPlan`, `ZemerRules`, `ZemerPrefs`, `music/MusicCache`, `NetTags`, `BluetoothAudio`, `lights/LightSync`, `LegacyPlan`, `SmartRules`, `TpLinkClient`, `KeyVaultCrypto`, the CD ripper's drive code, the video player wrappers, `motion/FrameGrabber`, the rest of `NetShares.kt`, and most of the Compose screens. Nothing here was run on a tablet or against a console, a share, a switch or an Immich server.
