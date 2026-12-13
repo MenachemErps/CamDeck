@@ -1,0 +1,95 @@
+package app.camdeck.motion
+
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import androidx.annotation.RequiresApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+/** A picture taken from the screen, or [error] saying in plain words why there isn't one. */
+class GrabResult(val bitmap: Bitmap?, val error: String = "")
+
+/**
+ * Takes a small copy of the picture a player is already showing. The video isn't decoded a second time and no second
+ * stream is opened: the cost is one copy of the video surface scaled down to [grab]'s width. Main thread only.
+ *
+ * Never throws: any problem comes back as a [GrabResult] with an error, so the caller can back off.
+ */
+object FrameGrabber {
+    private val main = Handler(Looper.getMainLooper())
+
+    /** The video surface inside a player view (libVLC's layout and ExoPlayer's view both contain one). */
+    fun findVideo(root: View): View? {
+        if (root is SurfaceView || root is TextureView) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findVideo(root.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    suspend fun grab(root: View, outWidth: Int): GrabResult {
+        return try {
+            if (!root.isAttachedToWindow || !root.isShown) return GrabResult(null, "the camera isn't on screen")
+            val v = findVideo(root) ?: return GrabResult(null, "no video surface found")
+            if (v.width < 16 || v.height < 16) return GrabResult(null, "no picture yet")
+            val ow = outWidth.coerceIn(32, 1280)
+            val oh = (ow.toLong() * v.height / v.width).toInt().coerceIn(18, 1280)
+            val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
+            when (v) {
+                is TextureView -> {
+                    if (!v.isAvailable) return GrabResult(null, "the video surface isn't ready")
+                    v.getBitmap(out)
+                    GrabResult(out)
+                }
+                is SurfaceView -> {
+                    if (Build.VERSION.SDK_INT < 24) return GrabResult(null, "needs Android 7 or newer")
+                    if (!v.holder.surface.isValid) return GrabResult(null, "the video surface isn't ready")
+                    // On a timeout the bitmap is left to the garbage collector: the copy may still be writing to it.
+                    val code = withTimeoutOrNull(1_500L) { copy(v, out) } ?: return GrabResult(null, "the picture didn't arrive in time")
+                    if (code == 0) GrabResult(out) else GrabResult(null, copyError(code))
+                }
+                else -> GrabResult(null, "no video surface found")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            GrabResult(null, t.javaClass.simpleName)
+        }
+    }
+
+    @RequiresApi(24)
+    private suspend fun copy(v: SurfaceView, out: Bitmap): Int = suspendCancellableCoroutine { cont ->
+        try {
+            PixelCopy.request(v, out, { code -> if (cont.isActive) cont.resume(code) }, main)
+        } catch (t: Throwable) {
+            if (cont.isActive) cont.resume(-1)
+        }
+    }
+
+    private fun copyError(code: Int): String = when (code) {
+        3 -> "no picture yet"
+        4 -> "the screen is busy"
+        5 -> "the picture can't be read on this tablet"
+        else -> "the picture couldn't be read (code $code)"
+    }
+
+    /** Brightness of every pixel of [b], row by row. */
+    fun luma(b: Bitmap): IntArray {
+        val w = b.width
+        val h = b.height
+        val px = IntArray(w * h)
+        b.getPixels(px, 0, w, 0, 0, w, h)
+        return Luma.of(px)
+    }
+}

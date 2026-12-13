@@ -1,0 +1,186 @@
+package app.camdeck.motion
+
+import android.content.Context
+import app.camdeck.protect.Detection
+import app.camdeck.util.EventLog
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import kotlin.math.roundToInt
+
+const val MOTION_MAX_ZONES = 4
+
+/** A watched box, as fractions of the picture (0 = left / top, 1 = right / bottom). */
+data class MotionZone(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
+
+/** The trip line, as fractions of the picture. [direction]: 0 both ways, 1 one way, -1 the other way. */
+data class MotionLine(val ax: Float, val ay: Float, val bx: Float, val by: Float, val direction: Int = 0)
+
+/** One camera's motion settings. Off by default. With no zones and no line, the whole picture is watched. */
+data class MotionCamera(
+    val enabled: Boolean = false,
+    /** 1 (big clear movement only) to 5 (small, faint movement too). */
+    val sensitivity: Int = 3,
+    /** How often the picture is checked. */
+    val everyMs: Int = 500,
+    /** Quiet time after a motion detection. */
+    val cooldownSec: Int = 20,
+    val zones: List<MotionZone> = emptyList(),
+    val line: MotionLine? = null,
+) {
+    fun toParams(w: Int, h: Int): MotionParams = MotionParams.forSensitivity(
+        sensitivity, w, h,
+        zones.map {
+            intArrayOf((it.x1 * w).roundToInt(), (it.y1 * h).roundToInt(), (it.x2 * w).roundToInt(), (it.y2 * h).roundToInt())
+        },
+        line?.let { LineSpec(it.ax * w, it.ay * h, it.bx * w, it.by * h, it.direction) },
+        // Only a line drawn: report crossings, not general movement.
+        watchZones = zones.isNotEmpty() || line == null,
+    )
+}
+
+/** Saving and loading the settings as text. Reads anything, never throws. */
+object MotionJson {
+    fun encode(map: Map<String, MotionCamera>): String {
+        val o = JSONObject()
+        map.forEach { (id, c) ->
+            val zones = JSONArray()
+            c.zones.forEach { z ->
+                zones.put(
+                    JSONObject().put("x1", z.x1.toDouble()).put("y1", z.y1.toDouble())
+                        .put("x2", z.x2.toDouble()).put("y2", z.y2.toDouble())
+                )
+            }
+            val cam = JSONObject()
+                .put("enabled", c.enabled)
+                .put("sensitivity", c.sensitivity)
+                .put("everyMs", c.everyMs)
+                .put("cooldownSec", c.cooldownSec)
+                .put("zones", zones)
+            c.line?.let { l ->
+                cam.put(
+                    "line",
+                    JSONObject().put("ax", l.ax.toDouble()).put("ay", l.ay.toDouble())
+                        .put("bx", l.bx.toDouble()).put("by", l.by.toDouble()).put("direction", l.direction)
+                )
+            }
+            o.put(id, cam)
+        }
+        return o.toString()
+    }
+
+    fun decode(text: String?): Map<String, MotionCamera> {
+        if (text.isNullOrBlank()) return emptyMap()
+        return try {
+            val o = JSONObject(text)
+            val out = LinkedHashMap<String, MotionCamera>()
+            o.keys().forEach { id -> o.optJSONObject(id)?.let { out[id] = camera(it) } }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun frac(o: JSONObject, key: String): Float = o.optDouble(key, 0.0).toFloat().coerceIn(0f, 1f)
+
+    private fun camera(o: JSONObject): MotionCamera {
+        val zones = ArrayList<MotionZone>()
+        o.optJSONArray("zones")?.let { a ->
+            for (i in 0 until a.length()) {
+                a.optJSONObject(i)?.let { z -> zones += MotionZone(frac(z, "x1"), frac(z, "y1"), frac(z, "x2"), frac(z, "y2")) }
+            }
+        }
+        val line = o.optJSONObject("line")?.let { l ->
+            MotionLine(frac(l, "ax"), frac(l, "ay"), frac(l, "bx"), frac(l, "by"), l.optInt("direction", 0).coerceIn(-1, 1))
+        }
+        return MotionCamera(
+            enabled = o.optBoolean("enabled", false),
+            sensitivity = o.optInt("sensitivity", 3).coerceIn(1, 5),
+            everyMs = o.optInt("everyMs", 500).coerceIn(250, 2000),
+            cooldownSec = o.optInt("cooldownSec", 20).coerceIn(5, 300),
+            zones = zones.take(MOTION_MAX_ZONES),
+            line = line,
+        )
+    }
+}
+
+/**
+ * Settings for motion detection on this tablet, in their own preferences file so they can never disturb the main
+ * settings. Keyed by the CamDeck camera's id. Everything is off until switched on for a camera.
+ */
+object LocalMotionPrefs {
+    private const val FILE = "motion_detect"
+    private const val KEY = "cameras"
+    private val _config = MutableStateFlow<Map<String, MotionCamera>>(emptyMap())
+    val config: StateFlow<Map<String, MotionCamera>> = _config
+    @Volatile private var loaded = false
+    @Volatile private var appContext: Context? = null
+
+    fun init(context: Context) {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            val app = context.applicationContext
+            appContext = app
+            _config.value = try {
+                MotionJson.decode(app.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY, null))
+            } catch (e: Exception) {
+                EventLog.log("Motion", "Couldn't read the motion settings (" + e.javaClass.simpleName + "); using defaults")
+                emptyMap()
+            }
+            loaded = true
+        }
+    }
+
+    @Synchronized
+    fun update(cameraId: String, change: (MotionCamera) -> MotionCamera) {
+        val next = _config.value + (cameraId to change(_config.value[cameraId] ?: MotionCamera()))
+        _config.value = next
+        val app = appContext ?: return
+        try {
+            app.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY, MotionJson.encode(next)).apply()
+        } catch (e: Exception) {
+            EventLog.log("Motion", "Couldn't save the motion settings (" + e.javaClass.simpleName + ")")
+        }
+    }
+}
+
+/** What motion detection has found and says: the detections for the strip, a status line per camera, a preview picture. */
+object LocalMotion {
+    /** Detections from this tablet carry this in front of the CamDeck camera's id, so they never mix with Protect's. */
+    const val ID_PREFIX = "local:"
+    private const val MAX_KEPT = 12
+
+    fun detectionCameraId(cameraId: String): String = ID_PREFIX + cameraId
+
+    private val _detections = MutableStateFlow<List<Detection>>(emptyList())
+    val detections: StateFlow<List<Detection>> = _detections
+
+    private val _status = MutableStateFlow<Map<String, String>>(emptyMap())
+    val status: StateFlow<Map<String, String>> = _status
+
+    fun add(d: Detection, keepMinutes: Int) {
+        val cutoff = System.currentTimeMillis() - keepMinutes.coerceIn(10, 240) * 60_000L
+        _detections.update { list -> (listOf(d) + list).filter { it.at >= cutoff }.sortedByDescending { it.at }.take(MAX_KEPT) }
+    }
+
+    fun prune(keepMinutes: Int) {
+        val cutoff = System.currentTimeMillis() - keepMinutes.coerceIn(10, 240) * 60_000L
+        _detections.update { list -> if (list.all { it.at >= cutoff }) list else list.filter { it.at >= cutoff } }
+    }
+
+    /** An empty [text] removes the camera's status line. */
+    fun setStatus(cameraId: String, text: String) {
+        _status.update { m ->
+            if (text.isEmpty()) (if (m.containsKey(cameraId)) m - cameraId else m)
+            else if (m[cameraId] == text) m else m + (cameraId to text)
+        }
+    }
+
+    /** The latest picture the detector saw, saved as a small file so the zone editor can draw on it later. */
+    fun previewFile(context: Context, cameraId: String): File =
+        File(context.cacheDir, "motion_preview_" + cameraId.filter { it.isLetterOrDigit() || it == '-' } + ".jpg")
+}

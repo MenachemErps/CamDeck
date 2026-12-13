@@ -1,0 +1,215 @@
+package app.camdeck.motion
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.SystemClock
+import androidx.compose.ui.graphics.asImageBitmap
+import app.camdeck.AppState
+import app.camdeck.player.CameraSession
+import app.camdeck.player.LiveSessions
+import app.camdeck.protect.Detection
+import app.camdeck.protect.ProtectPrefs
+import app.camdeck.util.EventLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * Movement detection for cameras that aren't UniFi Protect, run on this tablet.
+ *
+ * Off unless a camera's switch is on in Settings: until then nothing here runs at all. For each switched-on camera that
+ * is on screen, every [MotionCamera.everyMs] it copies a small picture from the player's video surface ([FrameGrabber]),
+ * hands it to [MotionAnalyzer] and, when it sees movement in a zone or something crossing the line, adds a detection to
+ * the strip ([LocalMotion]). The video itself is never touched.
+ *
+ * Staying safe:
+ *  - everything runs in its own coroutine scope with a handler that only logs, so nothing here can crash the app;
+ *  - every check is wrapped: an error is logged and counted, and five in a row stop detection for that camera (the
+ *    status line in Settings says so; switching it off and on again starts it afresh);
+ *  - a picture that can't be read (some tablets don't allow it) slows the checks to one every 30 s instead of retrying hard;
+ *  - the checks slow down by themselves when one takes long (the wait is at least four times what the last one cost);
+ *  - it waits while the app is in the background, the camera isn't live or the camera isn't on screen.
+ */
+object MotionEngine {
+    private const val TAG = "Motion"
+    private const val GRID_W = 160
+    private const val PICTURE_W = 480
+    private const val LINE_COOLDOWN_MS = 4_000L
+    private const val PREVIEW_EVERY_MS = 60_000L
+    private const val PRUNE_EVERY_MS = 60_000L
+    private const val MAX_ERRORS_IN_A_ROW = 5
+    private const val SLOW_AFTER_FAILS = 10
+    private const val SLOW_WAIT_MS = 30_000L
+    private const val MAX_WAIT_MS = 4_000L
+
+    private val escaped = CoroutineExceptionHandler { _, e -> EventLog.log(TAG, "Unexpected error: " + e.javaClass.simpleName) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + escaped)
+
+    // Main thread only (called from composition effects).
+    private val jobs = HashMap<String, Job>()
+    private val users = HashMap<String, Int>()
+
+    /**
+     * Starts watching [cameraId] (once, however many tiles ask) and returns the function that stops asking. The last one
+     * to stop ends the watching. Never throws.
+     */
+    fun attach(app: Context, cameraId: String): () -> Unit {
+        try {
+            users[cameraId] = (users[cameraId] ?: 0) + 1
+            if (jobs[cameraId]?.isActive != true) jobs[cameraId] = scope.launch { runCamera(app, cameraId) }
+        } catch (e: Throwable) {
+            EventLog.log(TAG, "Couldn't start: " + e.javaClass.simpleName)
+        }
+        var done = false
+        return {
+            if (!done) {
+                done = true
+                val left = (users[cameraId] ?: 1) - 1
+                if (left <= 0) {
+                    users.remove(cameraId)
+                    jobs.remove(cameraId)?.cancel()
+                    LocalMotion.setStatus(cameraId, "")
+                } else {
+                    users[cameraId] = left
+                }
+            }
+        }
+    }
+
+    private fun clock(ms: Long): String = SimpleDateFormat("h:mm a", Locale.US).format(Date(ms))
+
+    private suspend fun runCamera(app: Context, cameraId: String) {
+        var analyzer: MotionAnalyzer? = null
+        var errors = 0
+        var grabFails = 0
+        var lastZoneAt = 0L
+        var lastLineAt = 0L
+        var lastPreviewAt = 0L
+        var lastPruneAt = 0L
+        var lastEvent = ""
+        var wait = 500L
+        while (currentCoroutineContext().isActive) {
+            val cfg = LocalMotionPrefs.config.value[cameraId] ?: MotionCamera()
+            if (!cfg.enabled) {
+                LocalMotion.setStatus(cameraId, "")
+                return
+            }
+            delay(wait)
+            wait = cfg.everyMs.toLong()
+            try {
+                if (!AppState.activityStarted.value) {
+                    LocalMotion.setStatus(cameraId, "Paused while the app is in the background")
+                    wait = 2_000L
+                    continue
+                }
+                val session = LiveSessions.pick(cameraId)
+                if (session == null) {
+                    LocalMotion.setStatus(cameraId, "Waiting for a live picture from the camera")
+                    analyzer?.reset()
+                    wait = 2_000L
+                    continue
+                }
+                val t0 = SystemClock.elapsedRealtime()
+                val grab = FrameGrabber.grab(session.player.view, GRID_W)
+                val bmp = grab.bitmap
+                if (bmp == null) {
+                    grabFails++
+                    LocalMotion.setStatus(cameraId, "Can't read the picture: " + grab.error)
+                    if (grabFails == SLOW_AFTER_FAILS) {
+                        EventLog.log(TAG, session.camera.name + ": can't read the picture (" + grab.error + "); checking less often")
+                    }
+                    wait = if (grabFails >= SLOW_AFTER_FAILS) SLOW_WAIT_MS else 1_000L
+                    continue
+                }
+                grabFails = 0
+                val w = bmp.width
+                val h = bmp.height
+                val luma = FrameGrabber.luma(bmp)
+                bmp.recycle()
+                val a = analyzer?.takeIf { it.w == w && it.h == h } ?: MotionAnalyzer(w, h).also { analyzer = it }
+                val params = cfg.toParams(w, h)
+                val clockMs = SystemClock.elapsedRealtime()
+                val r = withContext(Dispatchers.Default) { a.step(luma, params, clockMs) }
+
+                val wall = System.currentTimeMillis()
+                var label: String? = null
+                if (r.crossing != 0 && wall - lastLineAt >= LINE_COOLDOWN_MS) {
+                    lastLineAt = wall
+                    label = "Line crossed"
+                } else if (r.zoneActive && wall - lastZoneAt >= cfg.cooldownSec * 1000L) {
+                    lastZoneAt = wall
+                    label = "Motion"
+                }
+                if (label != null) {
+                    report(session, cameraId, label, wall)
+                    lastEvent = label + " " + clock(wall)
+                }
+                if (wall - lastPreviewAt >= PREVIEW_EVERY_MS) {
+                    lastPreviewAt = wall
+                    savePreview(app, session, cameraId)
+                }
+                if (wall - lastPruneAt >= PRUNE_EVERY_MS) {
+                    lastPruneAt = wall
+                    LocalMotion.prune(ProtectPrefs.config.value.keepMinutes)
+                }
+                LocalMotion.setStatus(cameraId, if (lastEvent.isEmpty()) "Watching" else "Watching. Last: " + lastEvent)
+                errors = 0
+                val cost = SystemClock.elapsedRealtime() - t0
+                wait = maxOf(cfg.everyMs.toLong(), minOf(MAX_WAIT_MS, cost * 4))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                errors++
+                EventLog.log(TAG, "A check failed: " + t.javaClass.simpleName + " (" + errors + " in a row)")
+                if (errors >= MAX_ERRORS_IN_A_ROW) {
+                    LocalMotion.setStatus(cameraId, "Stopped after repeated errors. Switch it off and on again in Settings.")
+                    EventLog.log(TAG, "Movement detection stopped for this camera after repeated errors")
+                    return
+                }
+                wait = 2_000L
+            }
+        }
+    }
+
+    /** Adds the detection to the strip with a bigger picture of the moment. */
+    private suspend fun report(session: CameraSession, cameraId: String, label: String, at: Long) {
+        val pic: Bitmap? = FrameGrabber.grab(session.player.view, PICTURE_W).bitmap
+        val d = Detection(
+            id = "local-" + UUID.randomUUID(),
+            cameraId = LocalMotion.detectionCameraId(cameraId),
+            cameraName = session.camera.name,
+            label = label,
+            person = false,
+            at = at,
+            image = pic?.asImageBitmap(),
+            imageFailed = pic == null,
+        )
+        LocalMotion.add(d, ProtectPrefs.config.value.keepMinutes)
+        EventLog.log(TAG, session.camera.name + ": " + label)
+    }
+
+    /** A small picture for the zone editor in Settings, kept as a file so it is there after a restart. */
+    private suspend fun savePreview(app: Context, session: CameraSession, cameraId: String) {
+        val pic = FrameGrabber.grab(session.player.view, PICTURE_W).bitmap ?: return
+        withContext(Dispatchers.IO) {
+            try {
+                LocalMotion.previewFile(app, cameraId).outputStream().use { pic.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+            } catch (_: Exception) {
+            } finally {
+                pic.recycle()
+            }
+        }
+    }
+}
