@@ -18,8 +18,8 @@ import kotlin.math.tan
  * "Almanac for Computers" (1990), good to about a minute at mid latitudes.
  *
  * Used as the last fallback when no zmanim source has today's times (internet down, cache from
- * another day), so the Hebrew date still rolls over at shkiah / tzeis, and to give the National
- * Weather Service forecast a sunrise and sunset.
+ * another day), so the Hebrew date still rolls over at shkiah / tzeis, to give the National
+ * Weather Service forecast a sunrise and sunset, and to tell day from night for its icons.
  *
  * Checked against published tables for New York City (Dec 7 2026): sunset 16:28:27 (tables: 4:28 PM),
  * sunrise 07:05:51 (7:06 AM), sun 8.5 degrees down 17:13:30 (OU "Tzeis 8.5": 5:13 PM).
@@ -70,6 +70,17 @@ object SunCalc {
     fun sunset(date: LocalDate, lat: Double, lon: Double): LocalDateTime? = time(date, lat, lon, SUNRISE_SUNSET, rising = false)
 
     fun tzeis(date: LocalDate, lat: Double, lon: Double): LocalDateTime? = time(date, lat, lon, TZEIS_8_5, rising = false)
+
+    /**
+     * True between sunrise and sunset at [at] (tablet's time zone), false outside it. Null when that day has no
+     * sunrise or sunset (polar day or night), so the caller keeps whatever its source said.
+     */
+    fun isDaylight(at: LocalDateTime, lat: Double, lon: Double): Boolean? {
+        val date = at.toLocalDate()
+        val rise = sunrise(date, lat, lon) ?: return null
+        val set = sunset(date, lat, lon) ?: return null
+        return !at.isBefore(rise) && at.isBefore(set)
+    }
 
     private fun rad(d: Double) = Math.toRadians(d)
     private fun deg(r: Double) = Math.toDegrees(r)
