@@ -1,6 +1,7 @@
 package app.camdeck.protect
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -8,6 +9,7 @@ import app.camdeck.data.Secrets
 import app.camdeck.util.DebugArea
 import app.camdeck.util.DebugLog
 import app.camdeck.util.EventLog
+import app.camdeck.util.NetworkMonitor
 import app.camdeck.util.Opened
 import app.camdeck.util.SecretCodec
 import kotlinx.coroutines.CancellationException
@@ -27,12 +29,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -198,8 +202,8 @@ object ProtectPrefs {
             apiKey = apiKey,
             peopleOnly = sp.getBoolean("peopleOnly", true),
             side = if (sp.getString("side", "LEFT") == "RIGHT") StripSide.RIGHT else StripSide.LEFT,
-            keepMinutes = sp.getInt("keepMinutes", 60).coerceIn(10, 240),
-            maxShown = sp.getInt("maxShown", 5).coerceIn(2, 8),
+            keepMinutes = DetectionLimits.clampKeep(sp.getInt("keepMinutes", 60)),
+            maxShown = DetectionLimits.clampShown(sp.getInt("maxShown", 5)),
             trustSelfSigned = sp.getBoolean("trustSelfSigned", true),
             links = links,
             closeSeconds = sp.getInt("closeSeconds", 30).coerceIn(5, 300),
@@ -223,8 +227,8 @@ object ProtectPrefs {
             .putString("apiKey", storedKey)
             .putBoolean("peopleOnly", c.peopleOnly)
             .putString("side", c.side.name)
-            .putInt("keepMinutes", c.keepMinutes)
-            .putInt("maxShown", c.maxShown)
+            .putInt("keepMinutes", DetectionLimits.clampKeep(c.keepMinutes))
+            .putInt("maxShown", DetectionLimits.clampShown(c.maxShown))
             .putBoolean("trustSelfSigned", c.trustSelfSigned)
             .putString("links", links.toString())
             .putInt("closeSeconds", c.closeSeconds.coerceIn(5, 300))
@@ -358,6 +362,12 @@ object ProtectParse {
 /**
  * Live detections from UniFi Protect's local integration API: a WebSocket of events, plus a picture for each detection.
  *
+ * Connecting: nothing is registered or paired with the console. The API key is sent with every request (X-API-Key), so each connection
+ * simply authenticates itself. The connection is opened by the dashboard ([app.camdeck.ui.ProtectEventsRunner]) whenever the feature is on,
+ * the address and key are set and the home screen is showing: at every start, after an update, after a reboot, and again by itself
+ * whenever it drops (see the retry rules below). "Test connection" in Settings is not needed for events; it only loads the camera names
+ * for the linking list, which every connection also does.
+ *
  * Which events become detections ([EventJudge], docs/detections.md): the rules don't depend on one exact spelling of the event type, and
  * the live status line in Settings counts what the console really sends, what was shown and why the rest was skipped ([EventTally]).
  * Each new combination of type and kind is also written once to Diagnostics.
@@ -371,16 +381,22 @@ object ProtectParse {
  * If the console never gives an event picture (three events in a row where every try fails, and none ever worked), CamDeck stops asking
  * for them until the connection restarts.
  *
- * What is kept: the newest detections of every camera ([retain]), so one camera that reports a lot of plain motion can't push the others'
- * detections out of the list.
+ * What is kept ([retain], [DetectionLimits]): per camera twice what the strip shows (12 to 60), at most 120 in all, so one camera that
+ * reports a lot of plain motion can't push the others' out; and at most 48 MB of pictures in memory, the oldest dropped first
+ * ([DetectionBudget]). Pictures are decoded at 565 (two bytes a pixel) at 480 to 960 pixels wide, which is plenty for a thumbnail, so
+ * a day of detections from several cameras fits. How long they stay is the "keep for" setting, up to 24 hours.
  *
  * Failure handling: nothing here can take the display down. Every network step has its own timeout, every error is
  * caught, logged once per kind and shown as a status line in Settings, and the connection is retried after 5 s,
- * 10 s ... at most every 2 minutes (after 30 s, then up to every 10 minutes, when the console refuses the API key). One message that
+ * 10 s ... at most every 2 minutes (after 30 s, then up to every 10 minutes, when the console refuses the API key). While the tablet has
+ * no network the wait ends as soon as the network is back (after 2 s), not after the full wait. One message that
  * can't be handled is logged and the connection goes on. A picture that fails leaves a placeholder thumbnail. The camera video
  * never waits on any of this, and with the feature off CamDeck doesn't connect to Protect at all. Picture work runs in its own scope
  * (with a handler that only logs), so a slow or waiting picture never holds up a reconnect, and a picture answer is never read
  * beyond [MAX_PICTURE_BYTES].
+ *
+ * Not collected: events that happen while the home screen isn't showing (Settings open, another app in front, the tablet off), because the
+ * feed only runs while the dashboard is on screen and the integration API sends new events only.
  *
  * Threading: [run] is started from the dashboard (the main thread), but all of its work, including reading every
  * WebSocket message as JSON, runs on [Dispatchers.Default]. Protect sends an update for every event while it lasts,
@@ -393,9 +409,6 @@ object ProtectEvents {
     private const val TAG = "UniFi"
     private const val OPEN = "\u0000open"
 
-    /** How many detections are kept in all. Per camera, see [retain]. */
-    private const val MAX_KEPT = 40
-
     /** A picture answer bigger than this is refused, and never read in full. */
     private const val MAX_PICTURE_BYTES = 10_000_000
 
@@ -404,6 +417,9 @@ object ProtectEvents {
 
     /** After this many events whose own picture never came (and none ever has), it isn't asked for again until reconnect. */
     private const val THUMB_MAX_MISSES = 3
+
+    /** When the network comes back, the next connection try waits this long first, so a network that is still settling isn't hit at once. */
+    private const val NETWORK_SETTLE_MS = 2_000L
 
     /** When the event's own picture is asked for once it should exist: at once, then after these waits. */
     private val THUMB_TRIES = longArrayOf(0L, 2_500L, 6_000L)
@@ -429,6 +445,9 @@ object ProtectEvents {
     @Volatile private var tally = EventTally()
     @Volatile private var skewLogged = false
 
+    /** True once the memory limit has dropped pictures during this run, so it is said once. */
+    private val memoryLimitLogged = AtomicBoolean(false)
+
     /** Event pictures: true once one has loaded on this console; events whose own picture never came are counted until then. */
     @Volatile private var thumbWorks = false
     private val thumbMisses = AtomicInteger(0)
@@ -452,14 +471,20 @@ object ProtectEvents {
     }
 
     /**
-     * The newest detections of every camera, then the newest of those in all. Per camera, so a camera that sends a lot of events (plain
-     * motion on a busy road) can't push a quiet camera's detections out of the list: before, one list of 12 was shared by all cameras. The
-     * number per camera follows "Most shown at once" (a visit often has two or three events: a motion event and a smart detection), at
-     * least 12 and at most 24.
+     * What stays in memory: the newest detections of every camera (per camera twice what the strip shows, at most 120 in all), then, if
+     * their pictures are more than the memory budget, only the newest of them ([DetectionBudget]). Per camera, so a camera that sends a lot of
+     * events (plain motion on a busy road) can't push a quiet camera's detections out of the list. Free of side effects apart from one line
+     * in the log the first time the budget drops something (the caller may run it again).
      */
     private fun retain(list: List<Detection>): List<Detection> {
-        val perCamera = (ProtectPrefs.config.value.maxShown * 3).coerceIn(12, 24)
-        return DetectionIndex.newestPerCamera(list, perCamera, MAX_KEPT, { it.cameraId }, { it.at })
+        val perCamera = DetectionLimits.rawPerCamera(ProtectPrefs.config.value.maxShown)
+        val counted = DetectionIndex.newestPerCamera(list, perCamera, DetectionLimits.MAX_KEPT_ALL, { it.cameraId }, { it.at })
+        val fit = DetectionBudget.trim(counted, DetectionLimits.MEMORY_BUDGET_BYTES, { pictureBytes(it.image) }, { it.at })
+        if (fit.size < counted.size && memoryLimitLogged.compareAndSet(false, true)) {
+            log("The pictures of the detections need more than " + DetectionLimits.MEMORY_BUDGET_BYTES / (1024 * 1024) + " MB, so the oldest are dropped first")
+            DebugLog.d(DebugArea.STRIP) { "Memory limit: " + counted.size + " detections would be kept, " + fit.size + " fit in the budget" }
+        }
+        return fit
     }
 
     /** Puts detections saved before a restart back in the strip (merged with any that arrived meanwhile). */
@@ -468,9 +493,9 @@ object ProtectEvents {
         _detections.update { cur -> retain((cur + list).distinctBy { it.id }) }
     }
 
-    /** Drops detections older than the "keep for" setting. */
+    /** Drops detections older than the "keep for" setting (10 minutes to 24 hours). */
     fun prune() {
-        val keep = ProtectPrefs.config.value.keepMinutes.coerceIn(10, 240) * 60_000L
+        val keep = DetectionLimits.keepMs(ProtectPrefs.config.value.keepMinutes)
         val cutoff = System.currentTimeMillis() - keep
         _detections.update { list -> if (list.all { it.at >= cutoff }) list else list.filter { it.at >= cutoff } }
     }
@@ -647,6 +672,24 @@ object ProtectEvents {
         withContext(Dispatchers.Default) { runLoop(cfg) }
     }
 
+    /**
+     * Waits [pause] before the next connection try. While the tablet has no network, waiting longer helps nothing, so the wait ends as soon
+     * as the network is back (plus [NETWORK_SETTLE_MS] to let it settle), but never later than [pause]. Returns true when it ended because
+     * the network came back.
+     */
+    private suspend fun waitForRetry(pause: Long): Boolean {
+        if (NetworkMonitor.online.value) {
+            delay(pause)
+            return false
+        }
+        val back = withTimeoutOrNull(pause) {
+            NetworkMonitor.online.first { it }
+            true
+        } ?: false
+        if (back) delay(NETWORK_SETTLE_MS)
+        return back
+    }
+
     private suspend fun runLoop(cfg: ProtectConfig) {
         val client = try {
             client(cfg)
@@ -659,6 +702,7 @@ object ProtectEvents {
         states.clear()
         tally = EventTally()
         skewLogged = false
+        memoryLimitLogged.set(false)
         // Picture work has a scope of its own: a picture that is waiting never holds up a reconnect, and an error in one is only
         // logged. It ends with this loop.
         val pictures = CoroutineScope(
@@ -719,11 +763,16 @@ object ProtectEvents {
                 }
                 prune()
                 // A refused key is tried again after 30 s and then less and less often (up to every 10 minutes): a wrong key won't get better
-                // by asking quickly, but a console that was only restarting does. Anything else: 5 s, 10 s ... up to 2 minutes.
+                // by asking quickly, but a console that was only restarting does. Anything else: 5 s, 10 s ... up to 2 minutes. With no network
+                // the wait ends when the network is back.
                 val pause = if (refused) maxOf(wait, 30_000L) else wait
-                DebugLog.d(DebugArea.STRIP) { "Next connection try in " + pause / 1000 + " s" + (if (refused) " (the console refused the key)" else "") }
-                delay(pause)
-                wait = if (refused) (pause * 2).coerceAtMost(10 * 60_000L) else (wait * 2).coerceAtMost(120_000L)
+                DebugLog.d(DebugArea.STRIP) {
+                    "Next connection try in " + pause / 1000 + " s" + (if (refused) " (the console refused the key)" else "") +
+                        (if (!NetworkMonitor.online.value) ", or when the network is back" else "")
+                }
+                val back = waitForRetry(pause)
+                if (back) DebugLog.d(DebugArea.STRIP) { "The network is back; trying again" }
+                wait = if (back) 5_000L else if (refused) (pause * 2).coerceAtMost(10 * 60_000L) else (wait * 2).coerceAtMost(120_000L)
             }
         } finally {
             pictures.cancel()
@@ -839,16 +888,19 @@ object ProtectEvents {
         }
     }
 
-    /** The first picture of a detection: only if it has none yet, so it never replaces the event's own picture that came first. */
+    /**
+     * The first picture of a detection: only if it has none yet, so it never replaces the event's own picture that came first. The list is
+     * trimmed again afterwards, because a picture that has just arrived is what can take the pictures over the memory budget.
+     */
     private fun setFirstImage(id: String, img: ImageBitmap?) {
         _detections.update { list ->
-            list.map { if (it.id == id && it.image == null) it.copy(image = img, imageFailed = img == null) else it }
+            retain(list.map { if (it.id == id && it.image == null) it.copy(image = img, imageFailed = img == null) else it })
         }
     }
 
-    /** The event's own picture replaces the snapshot. */
+    /** The event's own picture replaces the snapshot (and the list is trimmed to the memory budget, as above). */
     private fun upgradeImage(id: String, img: ImageBitmap) {
-        _detections.update { list -> list.map { if (it.id == id) it.copy(image = img, imageFailed = false) else it } }
+        _detections.update { list -> retain(list.map { if (it.id == id) it.copy(image = img, imageFailed = false) else it }) }
     }
 
     /** A live snapshot of the camera, or null when the detection has no camera. One try. */
@@ -984,7 +1036,10 @@ object ProtectEvents {
         }
     }
 
-    /** The picture scaled to about 480 to 960 px wide. A picture the tablet hasn't the memory for is skipped instead of closing the app. */
+    /**
+     * The picture scaled to about 480 to 960 px wide and held at 565 (two bytes a pixel instead of four), so a thumbnail costs about
+     * 0.3 to 1 MB. A picture the tablet hasn't the memory for is skipped instead of closing the app.
+     */
     private fun decode(bytes: ByteArray): ImageBitmap? = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -994,7 +1049,11 @@ object ProtectEvents {
         } else {
             var sample = 1
             while (bounds.outWidth / (sample * 2) >= 480) sample *= 2
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
         }
     } catch (_: OutOfMemoryError) {
         log("Not enough memory for a detection picture; skipped")

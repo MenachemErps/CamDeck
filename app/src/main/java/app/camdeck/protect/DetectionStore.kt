@@ -33,11 +33,12 @@ import java.util.concurrent.ConcurrentHashMap
  * Keeps the recent detections (UniFi and the tablet's own) across restarts and updates: the list as a small index and each
  * picture as a small JPEG, in the app's cache folder (so they are never part of Android's cloud backup; Android may clear
  * that folder if the tablet runs very low on storage, and then the strip simply starts empty). At start the saved ones that
- * are still within the "keep for" time are put back in the strip; after that the files mirror the strip.
+ * are still within the "keep for" time (up to 24 hours) are put back in the strip; after that the files mirror the strip.
  *
- * Only as many as the strip can show are kept: per camera the newest "Most shown at once" plus 2 ([DetectionIndex.perCamera]),
- * and never more than [DetectionIndex.ABS_MAX] in all. Older ones and their pictures are deleted at the next pass. A detection's
- * name (Person, Animal, ...) is saved with it, and so is the part of the picture its small thumbnail zooms onto ([DetectionFocus]).
+ * Only as many as the strip can show are kept: per camera the newest "Most shown at once" (2 to 30) plus 2 ([DetectionIndex.perCamera]),
+ * and never more than [DetectionIndex.ABS_MAX] (120) in all. Older ones and their pictures are deleted at the next pass. At roughly 40 to
+ * 120 KB a picture that is at most about 5 to 15 MB (an estimate, not measured on the tablet). A detection's name (Person, Animal, ...) is
+ * saved with it, and so is the part of the picture its small thumbnail zooms onto ([DetectionFocus]).
  * With one picture per visit chosen (Settings \u2192 Cameras \u2192 UniFi detections, [DetectionGrouping]) only the one that is shown is kept, and
  * the count is of visits, the same as the strip's. A chosen detection that has no picture of its own is saved with its neighbour's, the
  * same as the strip shows it ([collapseDetections]).
@@ -51,10 +52,11 @@ import java.util.concurrent.ConcurrentHashMap
  *  - every step is caught (including running out of memory or disk): a picture that can't be saved is simply left out;
  *  - after [MAX_BAD_PASSES] passes in a row where nothing could be written, it stops and says so in Diagnostics (switching the
  *    detection feature off and on starts it again), so a full disk can't make it retry forever;
- *  - a damaged index or picture is skipped; a missing or unreadable folder means an empty strip, as before.
+ *  - a damaged index or picture is skipped; a missing or unreadable folder means an empty strip, as before;
+ *  - at start it reads the newest first and stops when the pictures reach the memory budget ([DetectionLimits.MEMORY_BUDGET_BYTES]), so a
+ *    full day of saved detections can't fill the tablet's memory the moment the app starts; pictures are read at 565 (two bytes a pixel).
  *
- * Saved pictures are the ones already on screen (at most about 640 px wide), compressed to JPEG quality 80: roughly
- * 30 to 100 KB each, so the whole folder stays within a few MB at the most (an estimate, not measured on the tablet).
+ * Saved pictures are the ones already on screen (at most about 960 px wide), compressed to JPEG quality 80.
  *
  * With "UniFi detection strip" switched on in Settings > Diagnostics > More logging ([DebugLog]), each save pass and the restore at start
  * are written with their numbers. Off, that costs nothing.
@@ -133,20 +135,35 @@ object DetectionStore {
             val index = File(d, DetectionIndex.INDEX_NAME)
             if (!index.isFile || index.length() > DetectionIndex.MAX_INDEX_BYTES) return
             val cfg = ProtectPrefs.config.value
+            // Newest first.
             val items = DetectionIndex.keep(
                 DetectionIndex.decode(index.readText()), System.currentTimeMillis(), cfg.keepMinutes, DetectionIndex.perCamera(cfg.maxShown)
             )
             DebugLog.d(DebugArea.STRIP) { "Restore: " + items.size + " saved detection(s) are within the keep time" }
             val fromProtect = ArrayList<Detection>()
             val fromTablet = ArrayList<Detection>()
-            for (s in items) {
+            var used = 0L
+            var stoppedAt = -1
+            for ((i, s) in items.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val det = load(d, s)
+                val bytes = pictureBytes(det.image)
+                // The newest first: once the pictures reach the memory budget the rest, which are older, are left out.
+                if (i > 0 && used + bytes > DetectionLimits.MEMORY_BUDGET_BYTES) {
+                    savedRef.remove(s.id)
+                    stoppedAt = i
+                    break
+                }
+                used += bytes
                 if (s.cameraId.startsWith(LocalMotion.ID_PREFIX)) fromTablet += det else fromProtect += det
             }
             ProtectEvents.restore(fromProtect)
             LocalMotion.restore(fromTablet)
-            if (items.isNotEmpty()) EventLog.log(TAG, "Restored " + items.size + " saved detection(s)")
+            val restored = fromProtect.size + fromTablet.size
+            if (restored > 0) EventLog.log(TAG, "Restored " + restored + " saved detection(s)")
+            if (stoppedAt >= 0) {
+                EventLog.log(TAG, "Restoring stopped at the memory limit: " + restored + " of " + items.size + " saved detections (the newest) were put back")
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -154,13 +171,18 @@ object DetectionStore {
         }
     }
 
-    /** One saved detection as the strip uses it. A picture that is missing or can't be read becomes the placeholder. */
+    /** One saved detection as the strip uses it, its picture read at 565. A picture that is missing or can't be read becomes the placeholder. */
     private fun load(d: File, s: SavedDetection): Detection {
         var img: ImageBitmap? = null
         if (s.picture) {
             val f = File(d, DetectionIndex.fileName(s.id) + ".jpg")
             img = try {
-                if (f.isFile && f.length() in 1..MAX_FILE_BYTES) BitmapFactory.decodeFile(f.path)?.asImageBitmap() else null
+                if (f.isFile && f.length() in 1..MAX_FILE_BYTES) {
+                    val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+                    BitmapFactory.decodeFile(f.path, opts)?.asImageBitmap()
+                } else {
+                    null
+                }
             } catch (_: Throwable) {
                 null
             }
