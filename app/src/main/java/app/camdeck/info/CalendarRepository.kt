@@ -40,6 +40,8 @@ data class CalInfo(val id: Long, val name: String, val account: String, val colo
  * CamDeck. The tablet copies of CamDeck events are skipped so nothing shows twice: by the copy's
  * calendar ID, and also by title + start time, which still works when the saved ID is missing or
  * out of date (a restored backup, a reinstall, an older duplicate copy).
+ *
+ * The date rules (which dates an event covers, whether an all-day event is still coming up) are in [CalendarRules].
  */
 object CalendarRepository {
     private val _events = MutableStateFlow<List<CalEvent>>(emptyList())
@@ -123,7 +125,8 @@ object CalendarRepository {
                             description = c.getString(9) ?: "",
                         )
                         if (copyKey(ev.title, ev.allDay, ev.begin) in keys) continue
-                        if (ev.allDay || ev.end > now) out += ev
+                        // The look-back of 12 hours finds timed events that are still going; an all-day event stays until its last day has passed.
+                        if (CalendarRules.stillUpcoming(ev.begin, ev.end, ev.allDay, now, today)) out += ev
                     }
                 }
             } catch (e: Exception) {
@@ -133,30 +136,35 @@ object CalendarRepository {
         }
     }
 
-    /** Days in a month that have at least one tablet-calendar event (green dots on the month grid). */
+    /**
+     * Days in a month that have at least one tablet-calendar event (green dots on the month grid). An event that lasts several days
+     * marks each of them, the same as the month list does, and one that began before the month marks the days of the month it covers.
+     */
     suspend fun eventDays(context: Context, ym: YearMonth, ids: Set<Long>): Set<LocalDate> = withContext(Dispatchers.IO) {
         if (!hasPermission(context)) return@withContext emptySet<LocalDate>()
         val zone = ZoneId.systemDefault()
-        val start = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val end = ym.atEndOfMonth().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val first = ym.atDay(1)
+        val last = ym.atEndOfMonth()
+        val start = first.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = last.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
         ContentUris.appendId(builder, start)
         ContentUris.appendId(builder, end)
         val out = mutableSetOf<LocalDate>()
         val s = Prefs.current
         val mirrored = EventStore.mirroredIds(s)
-        val keys = customKeys(s, ym.atDay(1), ym.atEndOfMonth())
+        val keys = customKeys(s, first, last)
         try {
             context.contentResolver.query(
-                builder.build(), arrayOf("begin", "allDay", "calendar_id", "event_id", "title"), null, null, null
+                builder.build(), arrayOf("begin", "allDay", "calendar_id", "event_id", "title", "end"), null, null, null
             )?.use { c ->
                 while (c.moveToNext()) {
                     if (ids.isNotEmpty() && c.getLong(2) !in ids) continue
                     if (c.getLong(3) in mirrored) continue
                     val allDay = c.getInt(1) == 1
-                    if (copyKey(c.getString(4).orEmpty(), allDay, c.getLong(0)) in keys) continue
-                    val instant = Instant.ofEpochMilli(c.getLong(0))
-                    out += if (allDay) instant.atZone(ZoneOffset.UTC).toLocalDate() else instant.atZone(zone).toLocalDate()
+                    val begin = c.getLong(0)
+                    if (copyKey(c.getString(4).orEmpty(), allDay, begin) in keys) continue
+                    out += CalendarRules.daysIn(begin, c.getLong(5), allDay, zone, first, last)
                 }
             }
         } catch (e: Exception) {
