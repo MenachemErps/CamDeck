@@ -730,6 +730,8 @@ private fun DiagnosticsSection(activity: MainActivity) {
     SettingsCard {
         Text(if (lines.isEmpty()) "Log is empty." else lines.takeLast(300).asReversed().joinToString("\n"), color = Palette.TextDim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 16.sp)
     }
+    // Detailed logging per area, off unless switched on (ui/DebugLogSettings.kt).
+    DebugLogSettings(activity)
 }
 
 @Composable
