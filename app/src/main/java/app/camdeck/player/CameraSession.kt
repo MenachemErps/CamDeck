@@ -86,6 +86,9 @@ data class VideoHealth(
  * try and is retried. Before, one exception in the watchdog or the freshness check ended that loop for good (the
  * camera then never reconnected after a freeze), and one thrown while starting the player crashed the whole app.
  *
+ * [overlay]: the picture is drawn on top of another camera (the small second camera), so the player uses a video
+ * surface that stays above the main one (see [VlcStreamPlayer] and [ExoStreamPlayer]).
+ *
  * Threading: every field here is only touched on the main thread. Player callbacks are re-posted to
  * the main thread, and the players move their own blocking work off it.
  */
@@ -96,6 +99,7 @@ class CameraSession(
     private val stallTimeoutMs: Long,
     private val periodicRestartMs: Long,
     private val freezeWarnMs: Long = 3_000L,
+    overlay: Boolean = false,
 ) : StreamPlayer.Listener {
 
     private val url: String = NetUtil.effectiveUrl(rawUrl, camera.autoRtsp)
@@ -106,8 +110,8 @@ class CameraSession(
     private val budgetKey = "${camera.id}#${System.identityHashCode(this)}"
 
     val player: StreamPlayer = when (camera.engine) {
-        PlayerEngine.VLC -> VlcStreamPlayer(context, camera)
-        PlayerEngine.EXO -> ExoStreamPlayer(context, camera)
+        PlayerEngine.VLC -> VlcStreamPlayer(context, camera, overlay)
+        PlayerEngine.EXO -> ExoStreamPlayer(context, camera, overlay)
     }
 
     private val _status = MutableStateFlow(StreamStatus())
