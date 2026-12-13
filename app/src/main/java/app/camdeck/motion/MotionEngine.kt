@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,7 +40,9 @@ import java.util.UUID
  * Optional, each with its own switch (Settings \u2192 Cameras \u2192 What moved, [MotionAiConfig], all off by default): the detection can be
  * named (Person, Animal, Vehicle: [DetectionLabeler]), its small picture can zoom onto the movement ([CropMath]), and a movement that
  * is only plants, shadows or objects can be ignored. Every one of them fails open: if naming can't be done the detection is added as
- * plain "Motion", exactly as without the switches.
+ * plain "Motion", exactly as without the switches. An ignored movement does not start the quiet time (only a detection that was added
+ * does), so a person arriving right after a shadow is still reported; it only waits [IGNORED_RETRY_MS] so the same moving branch isn't
+ * looked at on every check.
  *
  * Staying safe:
  *  - everything runs in its own coroutine scope with a handler that only logs, so nothing here can crash the app;
@@ -61,12 +64,18 @@ object MotionEngine {
     private const val SLOW_WAIT_MS = 30_000L
     private const val MAX_WAIT_MS = 4_000L
 
+    /** After an ignored movement the next one may be looked at this long after it, not after the whole quiet time. */
+    private const val IGNORED_RETRY_MS = 3_000L
+
     private val escaped = CoroutineExceptionHandler { _, e -> EventLog.log(TAG, "Unexpected error: " + e.javaClass.simpleName) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + escaped)
 
     // Main thread only (called from composition effects).
     private val jobs = HashMap<String, Job>()
     private val users = HashMap<String, Int>()
+
+    /** How many movements have been ignored since the app started, so the log says it once and then now and then. Main thread only. */
+    private var ignoredCount = 0
 
     /**
      * Starts watching [cameraId] (once, however many tiles ask) and returns the function that stops asking. The last one
@@ -162,15 +171,19 @@ object MotionEngine {
                 val wall = System.currentTimeMillis()
                 var label: String? = null
                 if (r.crossing != 0 && wall - lastLineAt >= LINE_COOLDOWN_MS) {
-                    lastLineAt = wall
                     label = "Line crossed"
                 } else if (r.zoneActive && wall - lastZoneAt >= cfg.cooldownSec * 1000L) {
-                    lastZoneAt = wall
                     label = "Motion"
                 }
                 if (label != null) {
-                    report(app, session, cameraId, label, wall, r.box)
-                    lastEvent = label + " " + clock(wall)
+                    val added = report(app, session, cameraId, label, wall, r.box)
+                    val line = label == "Line crossed"
+                    val quiet = if (line) LINE_COOLDOWN_MS else cfg.cooldownSec * 1000L
+                    // A detection that was added starts its quiet time. One that was ignored (only plants, shadows or objects) does
+                    // not: the next movement, after a short pause, may be a person and must not be held back by a shadow.
+                    val stamp = if (added) wall else wall - quiet + IGNORED_RETRY_MS
+                    if (line) lastLineAt = stamp else lastZoneAt = stamp
+                    if (added) lastEvent = label + " " + clock(wall)
                 }
                 if (wall - lastPreviewAt >= PREVIEW_EVERY_MS) {
                     lastPreviewAt = wall
@@ -200,12 +213,12 @@ object MotionEngine {
     }
 
     /**
-     * Adds the detection to the strip with a bigger picture of the moment. With "What moved" on, it is also named, and its thumbnail
-     * can zoom onto the movement ([box] is the analyzer's box around it). Naming never stops a detection: a look that can't be done
-     * leaves it as plain "Motion". Only with "ignore movement that is only plants, shadows or objects" does the detection wait for the
-     * look (at most a few seconds), and only a clear "only plants, shadows or objects" drops it.
+     * Adds the detection to the strip with a bigger picture of the moment and returns true. With "What moved" on, it is also named, and
+     * its thumbnail can zoom onto the movement ([box] is the analyzer's box around it). Naming never stops a detection: a look that
+     * can't be done leaves it as plain "Motion". Only with "ignore movement that is only plants, shadows or objects" does the detection
+     * wait for the look (at most a few seconds), and only a clear "only plants, shadows or objects" drops it, returning false.
      */
-    private suspend fun report(app: Context, session: CameraSession, cameraId: String, label: String, at: Long, box: FloatArray?) {
+    private suspend fun report(app: Context, session: CameraSession, cameraId: String, label: String, at: Long, box: FloatArray?): Boolean {
         val ai = MotionAiPrefs.config.value
         val pic: Bitmap? = FrameGrabber.grab(session.player.view, PICTURE_W).bitmap
         val focus: Focus? = if (pic != null) CropMath.focus(box, pic.width, pic.height) else null
@@ -215,8 +228,11 @@ object MotionEngine {
         if (ai.keepOnlyAlive && pic != null) {
             val kind = DetectionLabeler.kindOf(app, pic, focus)
             if (kind == DetectionKinds.Kind.OTHER) {
-                EventLog.log(TAG, session.camera.name + ": movement ignored (only plants, shadows or objects in it)")
-                return
+                ignoredCount++
+                if (ignoredCount == 1 || ignoredCount % 25 == 0) {
+                    EventLog.log(TAG, session.camera.name + ": movement ignored (only plants, shadows or objects in it); " + ignoredCount + " so far")
+                }
+                return false
             }
             title = DetectionKinds.title(label, kind)
             person = kind == DetectionKinds.Kind.PERSON
@@ -235,6 +251,7 @@ object MotionEngine {
         LocalMotion.add(d, ProtectPrefs.config.value.keepMinutes)
         EventLog.log(TAG, session.camera.name + ": " + title)
         if (ai.tag && !ai.keepOnlyAlive && pic != null) nameLater(app, id, label, pic, focus)
+        return true
     }
 
     /** Names an already shown detection a moment later, so the strip never waits for it. A look that can't be done changes nothing. */
@@ -252,13 +269,20 @@ object MotionEngine {
         }
     }
 
-    /** A small picture for the zone editor in Settings, kept as a file so it is there after a restart. */
+    /**
+     * A small picture for the zone editor in Settings, kept as a file so it is there after a restart. It is written to a file of its
+     * own and then renamed, so the editor, which looks for it every few seconds, never reads half of it.
+     */
     private suspend fun savePreview(app: Context, session: CameraSession, cameraId: String) {
         val pic = FrameGrabber.grab(session.player.view, PICTURE_W).bitmap ?: return
         withContext(Dispatchers.IO) {
+            val target = LocalMotion.previewFile(app, cameraId)
+            val tmp = File(target.parentFile, target.name + ".tmp")
             try {
-                LocalMotion.previewFile(app, cameraId).outputStream().use { pic.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+                tmp.outputStream().use { pic.compress(Bitmap.CompressFormat.JPEG, 70, it) }
+                if (!tmp.renameTo(target)) tmp.delete()
             } catch (_: Exception) {
+                try { tmp.delete() } catch (_: Exception) {}
             } finally {
                 pic.recycle()
             }

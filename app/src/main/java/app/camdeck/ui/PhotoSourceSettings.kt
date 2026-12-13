@@ -47,7 +47,8 @@ import kotlinx.coroutines.withContext
  * Not to be confused with "Pictures from" further down, which is how wide the Immich Hebrew-date search is.
  *
  * Changing the source starts the list afresh. Changing a folder, the count or the subfolders switch only saves the choice, and the
- * list is updated once, a moment after the last change here, never once per step of the slider.
+ * list is updated once, a moment after the last change here, never once per step of the slider. When exactly one network share is
+ * saved and none is chosen yet, that one is chosen for you.
  */
 @Composable
 fun PhotoSourceSettings() {
@@ -63,6 +64,13 @@ fun PhotoSourceSettings() {
     LaunchedEffect(cfg.tag()) {
         delay(1_500)
         ImmichMemories.refresh(context)
+    }
+
+    // The only saved share is the obvious choice, so one step less to set up.
+    LaunchedEffect(cfg.source, cfg.netShareId, shares) {
+        if (cfg.source == PhotoSource.NETWORK && cfg.netShareId.isBlank() && shares.size == 1) {
+            PhotoSourcePrefs.update { it.copy(netShareId = shares[0].id) }
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -107,6 +115,9 @@ fun PhotoSourceSettings() {
                 ChoiceRow("Share", shares.map { it.id to it.label }, cfg.netShareId) { v ->
                     PhotoSourcePrefs.update { it.copy(netShareId = v) }
                     result = ""
+                }
+                if (cfg.netShareId.isNotBlank() && shares.none { it.id == cfg.netShareId }) {
+                    Hint("The share you chose isn't saved any more. Choose another one above, or add it again under Settings \u2192 Music.")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                     OutlinedTextField(
