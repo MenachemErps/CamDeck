@@ -3,6 +3,7 @@ package app.camdeck.player
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.view.SurfaceView
 import android.view.View
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
@@ -20,9 +21,15 @@ import app.camdeck.data.CameraConfig
 import app.camdeck.data.ScaleMode
 import app.camdeck.util.NetUtil
 
-/** Media3 ExoPlayer engine. Player operations must run on its creating (main) thread. */
+/**
+ * Media3 ExoPlayer engine. Player operations must run on its creating (main) thread.
+ *
+ * [overlay]: this player is drawn on top of another camera (the small second camera). Both pictures are SurfaceViews,
+ * and two SurfaceViews in one window have no defined order, so the small one could end up hidden behind the big one.
+ * An overlay's surface is put in the media-overlay layer, which always sits above ordinary video surfaces.
+ */
 @OptIn(UnstableApi::class)
-class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamPlayer {
+class ExoStreamPlayer(context: Context, private val cfg: CameraConfig, overlay: Boolean = false) : StreamPlayer {
     private val playerView = PlayerView(context)
     private val player: ExoPlayer
     private var firstFrames = 0L
@@ -55,6 +62,8 @@ class ExoStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         }
         playerView.setShutterBackgroundColor(Color.BLACK)
         playerView.setKeepContentOnPlayerReset(true)
+        // Must be set before the view reaches the window (it is still detached here).
+        if (overlay) try { (playerView.videoSurfaceView as? SurfaceView)?.setZOrderMediaOverlay(true) } catch (_: Exception) {}
         playerView.player = player
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {

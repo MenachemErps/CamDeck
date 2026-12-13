@@ -88,8 +88,13 @@ internal object VlcEngine {
  *
  * Main-thread cost: the session asks for frames, bytes and the progress marker twice a second per
  * camera. They share one native statistics read, refreshed at most every 300 ms.
+ *
+ * [overlay]: this player is drawn on top of another camera (the small second camera). The main cameras use a
+ * SurfaceView (cheapest), but two SurfaceViews in one window have no defined order, so the small one could be hidden
+ * behind the big one, and a SurfaceView also ignores the rounded corners. An overlay draws into a TextureView instead,
+ * which is part of the normal view drawing: always above the main camera and clipped like any other view.
  */
-class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamPlayer {
+class VlcStreamPlayer(context: Context, private val cfg: CameraConfig, private val overlay: Boolean = false) : StreamPlayer {
     private val libVlc: LibVLC = VlcEngine.get(context)
     private val mediaPlayer: MediaPlayer
     private val layout = VLCVideoLayout(context)
@@ -208,7 +213,8 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         statBytes = -1L
         try {
             if (!viewsAttached) {
-                mediaPlayer.attachViews(layout, null, false, false)
+                // Last argument: TextureView for an overlay (see the class notes), SurfaceView otherwise.
+                mediaPlayer.attachViews(layout, null, false, overlay)
                 viewsAttached = true
             }
             mediaPlayer.setVideoScale(

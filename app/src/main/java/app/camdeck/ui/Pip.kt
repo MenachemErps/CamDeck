@@ -52,6 +52,10 @@ import kotlinx.coroutines.flow.StateFlow
  * camera's low-res grid stream. If it can't be created or can't connect, it shows a small dark box (or nothing) and the
  * main camera is untouched. It is only drawn when one camera fills the camera area, not over the grid of several.
  *
+ * Drawing order: the main camera is a SurfaceView, and a second SurfaceView on top of it has no guaranteed order (it
+ * could sit behind the big picture and never show). The small camera's session is created as an overlay, so its
+ * player draws on a surface that always stays above the main camera.
+ *
  * The setting lives in its own small preference file, so it doesn't touch the main settings or their export.
  */
 data class PipConfig(
@@ -133,6 +137,7 @@ private fun PipVideo(camera: CameraConfig, url: String, settings: AppSettings, o
                 stallTimeoutMs = settings.stallTimeoutSec.coerceIn(5, 300) * 1000L,
                 periodicRestartMs = 0L,
                 freezeWarnMs = settings.freezeWarnSec.coerceIn(2, 30) * 1000L,
+                overlay = true,
             )
         } catch (e: Exception) {
             EventLog.log("PiP", "Small camera ${camera.name} couldn't start: ${e.javaClass.simpleName}")
