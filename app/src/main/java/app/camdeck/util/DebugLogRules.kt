@@ -76,10 +76,12 @@ data class DebugConfig(val until: Map<String, Long> = emptyMap(), val hours: Int
                 val o = JSONObject(text)
                 val u = LinkedHashMap<String, Long>()
                 val m = o.optJSONObject("until")
-                m?.keys()?.forEach { k ->
-                    if (DebugArea.of(k) != null) {
-                        val v = m.optLong(k, 0L)
-                        if (v > nowMs) u[k] = minOf(v, nowMs + MAX_HOURS * HOUR_MS)
+                if (m != null) {
+                    m.keys().forEach { k ->
+                        if (DebugArea.of(k) != null) {
+                            val v = m.optLong(k, 0L)
+                            if (v > nowMs) u[k] = minOf(v, nowMs + MAX_HOURS * HOUR_MS)
+                        }
                     }
                 }
                 DebugConfig(u, normalHours(o.optInt("hours", DEFAULT_HOURS)))

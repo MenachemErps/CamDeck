@@ -57,7 +57,7 @@ fun DebugLogSettings(activity: MainActivity) {
         DebugArea.entries.forEachIndexed { i, area ->
             if (i > 0) ThinDivider()
             val on = cfg.isOn(area, now)
-            val sub = area.hint + if (on) " On until " + clock(cfg.untilOf(area)) + "." else ""
+            val sub = area.hint + if (on) " On until " + untilText(cfg.untilOf(area)) + "." else ""
             SwitchRow(area.title, sub, on) { v ->
                 DebugLog.setOn(area, v)
                 AppState.touch()
@@ -101,4 +101,4 @@ fun DebugLogSettings(activity: MainActivity) {
     }
 }
 
-private fun clock(ms: Long): String = SimpleDateFormat("h:mm a", Locale.US).format(Date(ms))
+private fun untilText(ms: Long): String = SimpleDateFormat("h:mm a", Locale.US).format(Date(ms))
