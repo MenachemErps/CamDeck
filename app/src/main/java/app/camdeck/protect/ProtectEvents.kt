@@ -24,8 +24,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -56,6 +58,8 @@ data class ProtectConfig(
     val trustSelfSigned: Boolean = true,
     /** CamDeck camera id -> Protect camera id. "*" = all Protect cameras, "" = none. Missing = all. */
     val links: Map<String, String> = emptyMap(),
+    /** The big picture opened from the strip closes by itself after this many seconds. */
+    val closeSeconds: Int = 30,
 ) {
     val ready: Boolean get() = enabled && host.isNotBlank() && apiKey.isNotBlank()
 
@@ -118,6 +122,7 @@ object ProtectPrefs {
             maxShown = sp.getInt("maxShown", 5).coerceIn(2, 8),
             trustSelfSigned = sp.getBoolean("trustSelfSigned", true),
             links = links,
+            closeSeconds = sp.getInt("closeSeconds", 30).coerceIn(5, 300),
         )
     }
 
@@ -134,6 +139,7 @@ object ProtectPrefs {
             .putInt("maxShown", c.maxShown)
             .putBoolean("trustSelfSigned", c.trustSelfSigned)
             .putString("links", links.toString())
+            .putInt("closeSeconds", c.closeSeconds.coerceIn(5, 300))
             .apply()
     }
 }
@@ -159,6 +165,24 @@ data class ParsedEvent(
     val start: Long,
 )
 
+/**
+ * A camera's stream addresses as the console gives them. Empty means "not available". Pure, so it is unit tested.
+ */
+data class StreamUrls(val high: String = "", val medium: String = "", val low: String = "") {
+    /** The sharpest stream there is: for the big view. */
+    val main: String get() = high.ifBlank { medium.ifBlank { low } }
+
+    /** The lighter stream for the grid, only when it really is a different stream from [main]. */
+    val grid: String get() = low.ifBlank { medium }.let { if (it == main) "" else it }
+
+    /** This one with the values that [other] has filled in. */
+    fun overlay(other: StreamUrls): StreamUrls =
+        StreamUrls(other.high.ifBlank { high }, other.medium.ifBlank { medium }, other.low.ifBlank { low })
+}
+
+/** What asking the console for a camera's streams came to: the addresses, or [error] in plain words. */
+class StreamLookup(val urls: StreamUrls, val error: String?)
+
 object ProtectParse {
     // Built in pieces on purpose: some upload paths replace a literal scheme-plus-host with a placeholder,
     // which is what broke the first version of this function.
@@ -176,6 +200,20 @@ object ProtectParse {
         h = h.trimStart('/').substringBefore('/').trim()
         require(h.isNotEmpty() && h.none { it.isWhitespace() }) { "Bad console address" }
         return HTTPS + h + API_PATH
+    }
+
+    /**
+     * The stream addresses in the console's answer to the RTSPS-stream calls ({"high": ..., "medium": ..., "low": ...},
+     * a quality that isn't made yet being null). Anything that isn't an rtsp address is ignored. Never throws.
+     */
+    fun streams(text: String): StreamUrls {
+        val o = try { JSONObject(text) } catch (_: Exception) { return StreamUrls() }
+        fun pick(key: String): String {
+            if (o.isNull(key)) return ""
+            val v = o.optString(key).trim()
+            return if (v.startsWith("rtsp", ignoreCase = true)) v else ""
+        }
+        return StreamUrls(pick("high"), pick("medium"), pick("low"))
     }
 
     /** Null for anything that isn't a readable event (bad JSON, device updates, missing id). Never throws. */
@@ -291,6 +329,13 @@ object ProtectEvents {
     private fun request(cfg: ProtectConfig, url: String, accept: String = "application/json"): Request =
         Request.Builder().url(url).header("X-API-Key", cfg.apiKey.trim()).header("Accept", accept).build()
 
+    /** One call to the console, answered with its text; anything but success becomes an [HttpError]. */
+    private fun callText(client: OkHttpClient, req: Request): String =
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw HttpError(r.code)
+            r.body?.string().orEmpty()
+        }
+
     private suspend fun fetchCameras(client: OkHttpClient, cfg: ProtectConfig): Map<String, String> = withContext(Dispatchers.IO) {
         client.newCall(request(cfg, ProtectParse.base(cfg.host) + "/cameras")).execute().use { r ->
             if (!r.isSuccessful) throw HttpError(r.code)
@@ -329,6 +374,53 @@ object ProtectEvents {
         throw e
     } catch (e: Throwable) {
         describe(e)
+    }
+
+    /**
+     * Settings \u2192 Add cameras from Protect: the stream addresses of one Protect camera. Asks the console what it
+     * already has; for the high and low qualities it doesn't have yet, asks it to make them. The addresses come
+     * from the console, nothing is guessed. Never throws; [StreamLookup.error] says what went wrong in plain words.
+     */
+    suspend fun streams(cfg: ProtectConfig, protectId: String): StreamLookup = withContext(Dispatchers.IO) {
+        var made: OkHttpClient? = null
+        try {
+            if (cfg.host.isBlank() || cfg.apiKey.isBlank()) {
+                return@withContext StreamLookup(StreamUrls(), "Enter the console address and API key first.")
+            }
+            val client = client(cfg)
+            made = client
+            val url = ProtectParse.base(cfg.host) + "/cameras/" + protectId + "/rtsps-stream"
+            var urls = try {
+                ProtectParse.streams(callText(client, request(cfg, url)))
+            } catch (e: HttpError) {
+                if (e.code == 401 || e.code == 403) throw e
+                StreamUrls()
+            }
+            val missing = mutableListOf<String>()
+            if (urls.high.isBlank()) missing += "high"
+            if (urls.low.isBlank()) missing += "low"
+            if (missing.isNotEmpty()) {
+                val body = JSONObject().put("qualities", JSONArray(missing)).toString().toRequestBody("application/json".toMediaType())
+                val post = Request.Builder().url(url)
+                    .header("X-API-Key", cfg.apiKey.trim()).header("Accept", "application/json")
+                    .post(body).build()
+                urls = urls.overlay(ProtectParse.streams(callText(client, post)))
+            }
+            if (urls.main.isBlank()) StreamLookup(urls, "The console didn't give a stream address for that camera.")
+            else StreamLookup(urls, null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            StreamLookup(StreamUrls(), describe(e))
+        } finally {
+            try {
+                made?.let {
+                    it.dispatcher.executorService.shutdown()
+                    it.connectionPool.evictAll()
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun socket(client: OkHttpClient, req: Request): Flow<String> = callbackFlow {
