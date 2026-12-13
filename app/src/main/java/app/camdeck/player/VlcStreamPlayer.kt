@@ -21,12 +21,18 @@ import java.util.concurrent.Executors
  * Each camera still gets its own player; the per-camera choices (TCP, audio, buffer) are set on
  * each stream, not on the engine.
  *
- * Ghosting: moving things used to leave smeared, see-through trails. That came from VLC's "hurry up"
- * decoding (--skip-frames and the software decoder's hurry-up mode): when a frame runs late it skips
- * part of the decoding work (loop filter, IDCT, whole reference frames), and every following frame is
- * built on that damaged picture until the next keyframe. Now every frame is decoded fully; a frame
- * that is too late to show is dropped whole (--drop-late-frames), which at worst looks like a brief
- * stutter, never like a ghost.
+ * Ghosting: moving things used to leave smeared, see-through trails. Two causes are handled here:
+ *  - VLC's "hurry up" decoding (--skip-frames and the software decoder's hurry-up mode): when a frame runs late it
+ *    skips part of the decoding work (loop filter, IDCT, whole reference frames), and every following frame is built
+ *    on that damaged picture until the next keyframe. Now every frame is decoded fully; a frame that is too late to
+ *    show is dropped whole (--drop-late-frames), which at worst looks like a brief stutter, never like a ghost.
+ *  - Truncated frames. The RTSP reader keeps each incoming frame in a fixed buffer; a frame bigger than it is cut
+ *    off, and the missing part smears across the picture until the next keyframe. Frames are biggest exactly when
+ *    something moves (and at every keyframe of a 4K stream), so the buffer is now 4 MB, well above what a UniFi
+ *    camera sends. It costs that much memory per stream only while the stream plays.
+ * Smearing that still appears on movement after this usually means data is lost before it reaches the tablet (the
+ * stream's bitrate is more than the Wi-Fi delivers when the picture is busy). The camera's medium-quality stream fixes
+ * that; see the README.
  */
 internal object VlcEngine {
     @Volatile private var instance: LibVLC? = null
@@ -40,8 +46,11 @@ internal object VlcEngine {
                 "--no-avcodec-hurry-up",
                 "--avcodec-skip-frame=0",
                 "--avcodec-skip-idct=0",
-                // UniFi/4K keyframes are bigger than live555's default buffer ("frame too large" stalls)
-                "--rtsp-frame-buffer-size=1000000",
+                // Never skip the deblocking filter in software decoding (skipping it leaves blocky edges on movement).
+                "--avcodec-skiploopfilter=0",
+                // UniFi/4K keyframes and busy motion frames can be larger than a small buffer; a frame that doesn't fit
+                // is cut off and smears until the next keyframe.
+                "--rtsp-frame-buffer-size=4000000",
                 // Live cameras: don't let VLC's clock smoothing hold pictures back. When a camera's
                 // timestamps jump, the default clock can decide every frame is "too late" and drop all
                 // of them: data keeps flowing but the picture freezes. The price is that the picture
@@ -110,9 +119,10 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
     private var statFrames = -1L
     private var statBytes = -1L
 
-    // "Behind live" baseline: wall time minus play time when this connection started playing.
+    // "Behind live" baseline: wall time minus play time when this connection started playing, and when it was set.
     private var lagGen = -1L
     private var lagBase = 0L
+    private var lagBaseAt = 0L
 
     override var listener: StreamPlayer.Listener? = null
     override val view: View get() = layout
@@ -311,6 +321,12 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
      * advances slower, the picture is falling behind (a buffer growing inside VLC). The first
      * reading of a connection sets the baseline; if VLC later jumps ahead (drops late frames),
      * the baseline follows, so this only ever measures the extra delay.
+     *
+     * Clock drift: the camera's clock and the tablet's never run at exactly the same speed (typically a few hundredths
+     * of a millisecond per second apart). Over a day that alone added up to several seconds, which looked like falling
+     * behind and made the session reconnect for nothing: one of the "random" restarts. The baseline now creeps by up to
+     * 0.2 ms per second ([DRIFT_ALLOWANCE], 0.72 s an hour), far more than real clock drift and far less than a
+     * buffer that is really growing (seconds per minute), so real delay is still caught.
      */
     override fun behindLiveMs(): Long {
         if (released) return -1
@@ -322,13 +338,26 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
             t = try { mediaPlayer.time } catch (_: Throwable) { -1L }
         }
         if (t <= 0) return -1
-        val gap = SystemClock.elapsedRealtime() - t
+        val now = SystemClock.elapsedRealtime()
+        val gap = now - t
         if (lagGen != gen) {
             lagGen = gen
             lagBase = gap
+            lagBaseAt = now
             return 0
         }
-        if (gap < lagBase) lagBase = gap
-        return gap - lagBase
+        val allowed = lagBase + ((now - lagBaseAt) * DRIFT_ALLOWANCE).toLong()
+        if (gap <= allowed) {
+            // On time (or ahead): this reading becomes the new baseline.
+            lagBase = gap
+            lagBaseAt = now
+            return 0
+        }
+        return gap - allowed
+    }
+
+    private companion object {
+        /** How much the camera's clock may run slow against the tablet's before it counts as delay (200 ppm). */
+        const val DRIFT_ALLOWANCE = 0.0002
     }
 }
