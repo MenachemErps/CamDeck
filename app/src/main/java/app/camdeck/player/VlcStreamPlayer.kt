@@ -123,6 +123,9 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
     private var lagGen = -1L
     private var lagBase = 0L
     private var lagBaseAt = 0L
+    // The previous reading, to spot timestamp jumps.
+    private var lagLastT = -1L
+    private var lagLastGap = 0L
 
     override var listener: StreamPlayer.Listener? = null
     override val view: View get() = layout
@@ -327,6 +330,12 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
      * behind and made the session reconnect for nothing: one of the "random" restarts. The baseline now creeps by up to
      * 0.2 ms per second ([DRIFT_ALLOWANCE], 0.72 s an hour), far more than real clock drift and far less than a
      * buffer that is really growing (seconds per minute), so real delay is still caught.
+     *
+     * Timestamp jumps (Dec 13, owner's log: "Picture fell 89478s behind live; reconnecting" every two minutes): the
+     * play time comes from the stream's RTP timestamps. When one wraps (a 32-bit counter: on a 48 kHz audio clock
+     * 2^32 / 48000 = 89478 s) or the camera resets it, the play time leaps backwards and the gap leaps by a day in a
+     * single reading. A real growing buffer adds at most seconds per minute, so a play time that goes backwards, or
+     * a gap that grows by more than [MAX_STEP_MS] between two readings, only resets the baseline.
      */
     override fun behindLiveMs(): Long {
         if (released) return -1
@@ -340,7 +349,10 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
         if (t <= 0) return -1
         val now = SystemClock.elapsedRealtime()
         val gap = now - t
-        if (lagGen != gen) {
+        val jumped = lagGen == gen && (t < lagLastT || gap - lagLastGap > MAX_STEP_MS)
+        lagLastT = t
+        lagLastGap = gap
+        if (lagGen != gen || jumped) {
             lagGen = gen
             lagBase = gap
             lagBaseAt = now
@@ -359,5 +371,7 @@ class VlcStreamPlayer(context: Context, private val cfg: CameraConfig) : StreamP
     private companion object {
         /** How much the camera's clock may run slow against the tablet's before it counts as delay (200 ppm). */
         const val DRIFT_ALLOWANCE = 0.0002
+        /** More extra delay than this between two readings (about half a second apart) is a timestamp jump, not lag. */
+        const val MAX_STEP_MS = 15_000L
     }
 }
