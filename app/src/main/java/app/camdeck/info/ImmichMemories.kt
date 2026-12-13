@@ -17,6 +17,7 @@ import app.camdeck.util.NetBudget
 import app.camdeck.util.SunCalc
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,6 +71,11 @@ import javax.crypto.spec.GCMParameterSpec
  * Once read, the saved ids are used if a later read fails, and the problem is shown in Settings ([privateProblem]):
  * "no longer exists" when Immich says the album is gone (deleted, or this key can no longer see it), otherwise the
  * reason. The pictures that were in it stay off the dashboard until you choose again or stop using it.
+ *
+ * Photo check (optional, off by default): when a new list is built, every picture's small thumbnail is checked on the
+ * tablet ([PhotoGuard], Google ML Kit) before the list is shown. Pictures it finds swimming, bathing and the like in are
+ * left out; a picture that couldn't be checked is left out too (and tried again at the next update). The answer for each
+ * picture is remembered ([CHECK_KEY]) so it is checked only once. With the check off, nothing of ML Kit runs.
  *
  * Either way nothing else in the library can be reached from CamDeck: there is no browsing, no originals, and [image]
  * refuses any picture that is not in the current list.
@@ -150,8 +156,11 @@ object ImmichMemories {
     private const val HIDDEN_KEY = "immich_hidden"
     private const val PRIVATE_ALBUM_KEY = "immich_private_album"
     private const val PRIVATE_IDS_KEY = "immich_private_ids"
+    private const val CHECK_KEY = "immich_checked"
     /** Plenty for years of hiding; the oldest ids drop off past this so the saved list stays small. */
     private const val MAX_HIDDEN = 2000
+    /** Remembered photo-check answers; the oldest drop off past this. */
+    private const val MAX_CHECKED = 4000
     private const val MAX_PHOTOS = 80
     private const val MAX_DISK = 300L * 1024 * 1024
     private const val REFRESH_MS = 6 * 3600_000L
@@ -180,17 +189,23 @@ object ImmichMemories {
     private val _privateProblem = MutableStateFlow("")
     /** Why the private album couldn't be read at the last update ("" = it was read fine). Shown in Settings \u2192 Photos. */
     val privateProblem: StateFlow<String> = _privateProblem
+    private val _checkHidden = MutableStateFlow(-1)
+    /** How many pictures the photo check has kept off so far (-1 until first read). */
+    val checkHidden: StateFlow<Int> = _checkHidden
     private val lock = Mutex()
     private val preloadLock = Mutex()
     private val keyLock = Any()
     private val hiddenLock = Any()
     private val privateLock = Any()
+    private val checkLock = Any()
     private var restored = false
     @Volatile private var hiddenCache: LinkedHashSet<String>? = null
     @Volatile private var privateLoaded = false
     /** The private album's picture ids, and which album they were read for ("" = never read). */
     @Volatile private var privateIds: Set<String> = emptySet()
     @Volatile private var privateIdsAlbum: String = ""
+    /** Photo-check answers: picture id \u2192 true when it was kept off. Oldest first. */
+    @Volatile private var checkCache: LinkedHashMap<String, Boolean>? = null
 
     private val mem = object : LruCache<String, Bitmap>(40 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -378,6 +393,102 @@ object ImmichMemories {
         // Marks the list as old so the photo card's next check downloads it again.
         _state.value = _state.value.copy(updatedAt = 0)
         EventLog.log("Photos", "All hidden pictures shown again")
+    }
+
+    // ------------------------------------------------------------ photo check
+
+    /** "|c:60" with the check on at 60 %, "|c:0" with it off. Part of the list's signature, so switching it rebuilds the list. */
+    private fun checkTag(): String {
+        val x = ExtraPrefs.current
+        return "|c:" + (if (x.immichCheck) x.immichCheckLevel else 0)
+    }
+
+    /** The remembered photo-check answers, for the current level. Read once from the tablet. */
+    private fun checked(): LinkedHashMap<String, Boolean> {
+        checkCache?.let { return it }
+        synchronized(checkLock) {
+            checkCache?.let { return it }
+            val m = LinkedHashMap<String, Boolean>()
+            try {
+                val o = JSONObject(Prefs.getCache(CHECK_KEY) ?: "{}")
+                if (o.optInt("level", -1) == ExtraPrefs.current.immichCheckLevel) {
+                    val v = o.optJSONObject("v")
+                    v?.keys()?.forEach { k -> m[k] = v.optBoolean(k) }
+                }
+            } catch (_: Exception) {
+            }
+            checkCache = m
+            _checkHidden.value = m.values.count { it }
+            return m
+        }
+    }
+
+    private fun saveChecked(m: LinkedHashMap<String, Boolean>) {
+        synchronized(checkLock) {
+            while (m.size > MAX_CHECKED) m.remove(m.keys.first())
+            val v = JSONObject()
+            m.forEach { (k, b) -> v.put(k, b) }
+            Prefs.putCache(CHECK_KEY, JSONObject().put("level", ExtraPrefs.current.immichCheckLevel).put("v", v).toString())
+            _checkHidden.value = m.values.count { it }
+        }
+    }
+
+    /** Reads the photo-check count for the Settings screen. */
+    fun loadCheckCount(): Int = checked().values.count { it }
+
+    /** Forgets every photo-check answer (for example after the level changed), so pictures are checked again at the next update. */
+    fun forgetChecks() {
+        synchronized(checkLock) {
+            checkCache = LinkedHashMap()
+            Prefs.removeCache(CHECK_KEY)
+            _checkHidden.value = 0
+        }
+        _state.value = _state.value.copy(updatedAt = 0)
+    }
+
+    /**
+     * The pictures of [list] that the photo check lets through. Each one not checked before is downloaded as a small
+     * thumbnail (as the list would anyway) and checked on the tablet. Fail closed: a picture that couldn't be checked is
+     * left out this time and not remembered, so it is tried again at the next update. The model is unloaded when done.
+     */
+    private suspend fun checkList(context: Context, base: String, key: String, list: List<Photo>, level: Int): List<Photo> {
+        val m = checked()
+        val out = ArrayList<Photo>(list.size)
+        var kept = 0
+        var unknown = 0
+        var newly = 0
+        try {
+            for (p in list) {
+                val known = synchronized(checkLock) { m[p.id] }
+                val keepOff: Boolean? = known ?: run {
+                    val v = try {
+                        NetBudget.awaitQuiet(20_000)
+                        val bmp = withContext(Dispatchers.IO) { decode(fetchToDisk(context, base, key, p.id, false), 320) }
+                        if (bmp == null) null else PhotoGuard.matches(context, bmp, level / 100f).isNotEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (v != null) {
+                        synchronized(checkLock) { m[p.id] = v }
+                        newly++
+                    }
+                    v
+                }
+                when (keepOff) {
+                    false -> out += p
+                    true -> kept++
+                    null -> unknown++
+                }
+                if (known == null) delay(30)   // a breath between pictures, so the cameras keep running smoothly
+            }
+        } finally {
+            try { saveChecked(m) } catch (_: Exception) {}
+            withContext(NonCancellable) { try { PhotoGuard.release() } catch (_: Exception) {} }
+        }
+        EventLog.log("Photos", "Photo check: $newly checked now, $kept kept off" + if (unknown > 0) ", $unknown couldn't be checked (left out)" else "")
+        return out
     }
 
     // ------------------------------------------------------------ private album
@@ -714,6 +825,8 @@ object ImmichMemories {
         if (privateUnread()) return
         try {
             val o = JSONObject(Prefs.getCache(CACHE_KEY) ?: return)
+            // With the photo check on, a saved list that wasn't checked (or at another level) isn't shown either.
+            if (ExtraPrefs.current.immichCheck && !o.optString("sig").endsWith(checkTag())) return
             val a = o.getJSONArray("photos")
             val hidden = hiddenIds()
             val priv = privateIds
@@ -777,6 +890,9 @@ object ImmichMemories {
      * every picture is taken off the dashboard (fail closed) until they can be read. If they were read before (for
      * example the album was deleted since), the saved ids keep those pictures off and [privateProblem] says why.
      *
+     * With the photo check on, the new list is checked before it is shown ([checkList]); the old list stays on screen while
+     * that runs, unless it wasn't checked itself (the check was just switched on), in which case it comes off at once.
+     *
      * Once the new list is shown it stays: a failure afterwards (saving it, cleaning the folder, a thumbnail) is only logged.
      * Before, such a failure put the old list back on screen with an error.
      */
@@ -794,8 +910,9 @@ object ImmichMemories {
             // Each earlier year's search still covers the whole Hebrew day (evening to evening), see [window].
             val target = if (hebrew) HebrewDate.partsOf(today) else null
             val album = privateAlbumNow()
+            val tag = checkTag()
             val sig = (if (target != null) "$base|heb|${target.year}.${target.month}.${target.day}|${x.immichHebYears}|${x.immichHebPerYear}|${s.hebChange}"
-                else "$base|$week") + "|p:" + (album?.id ?: "")
+                else "$base|$week") + "|p:" + (album?.id ?: "") + tag
             val cur = _state.value
             if (base.isEmpty()) return
             val key = apiKey()
@@ -807,6 +924,10 @@ object ImmichMemories {
             val due = force || privateUnread() || savedSig() != sig ||
                 if (hebrew) age > HEB_REFRESH_MS else (cur.forDate != today || age > REFRESH_MS)
             if (!due) return
+            if (x.immichCheck && !savedSig().endsWith(tag)) {
+                // The check was just switched on (or its level changed): the pictures on screen weren't checked, so they go now.
+                _state.value = State(loading = true, status = "Checking pictures\u2026")
+            }
             // A scheduled refresh waits for the cameras to settle; Refresh in Settings goes now.
             if (!force) NetBudget.awaitQuiet()
             if (album != null) {
@@ -834,7 +955,7 @@ object ImmichMemories {
             }
             val shown = _state.value
             _state.value = shown.copy(loading = true)
-            val list = try {
+            val raw = try {
                 withContext(Dispatchers.IO) {
                     if (target != null) downloadHebrew(base, key, target, today, x.immichHebYears, x.immichHebPerYear, s)
                     else download(base, key, today, week)
@@ -848,6 +969,19 @@ object ImmichMemories {
                 _state.value = shown.copy(loading = false, status = why + if (shown.photos.isNotEmpty()) " Showing the last saved photos." else "")
                 return
             }
+            val list = if (x.immichCheck && raw.isNotEmpty()) {
+                _state.value = _state.value.copy(loading = true, status = "Checking pictures\u2026")
+                try {
+                    checkList(context, base, key, raw, x.immichCheckLevel)
+                } catch (e: CancellationException) {
+                    _state.value = _state.value.copy(loading = false)
+                    throw e
+                } catch (e: Exception) {
+                    // Fail closed: nothing unchecked is shown.
+                    EventLog.log("Photos", "Photo check failed: ${e.javaClass.simpleName}")
+                    emptyList()
+                }
+            } else raw
             val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew,
                 status = _privateProblem.value)
             _state.value = next
