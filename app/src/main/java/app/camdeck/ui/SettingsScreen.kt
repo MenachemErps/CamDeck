@@ -143,7 +143,7 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                         Section.DIAGNOSTICS -> DiagnosticsSection(activity)
                         Section.BACKUP -> BackupSection(activity, settings)
                         Section.PAUSED -> PausedFeaturesSection()
-                        Section.ABOUT -> AboutSection()
+                        Section.ABOUT -> AboutContent(activity)
                     }
                     Spacer(Modifier.height(40.dp))
                 }
@@ -748,15 +748,5 @@ private fun BackupSection(activity: MainActivity, s: AppSettings) {
                 Toast.makeText(activity, "That doesn't look like a CamDeck export", Toast.LENGTH_LONG).show()
             }
         }, enabled = importText.isNotBlank()) { Text("Import") }
-    }
-}
-
-@Composable
-private fun AboutSection() {
-    SectionHeader("About CamDeck", "Version ${BuildConfig.VERSION_NAME}")
-    SettingsCard {
-        Hint("Video and music: libVLC (VideoLAN, LGPL-2.1) and Media3 ExoPlayer (Google, Apache-2.0), used as published libraries.")
-        Hint("Weather: US National Weather Service, Google Weather API, or Open-Meteo (CC BY 4.0). Jewish calendar and zmanim: Hebcal (CC BY 4.0), Chabad zmanim, and Android ICU for Hebrew dates.")
-        Hint("No ads or analytics. CamDeck contacts your camera streams, chosen weather source, Hebcal, Chabad, GitHub for updates, and your AI provider when you scan an invitation or ask for a fact or vort. Music comes from your tablet or network shares. Photos come from your Immich server. If you turn on UniFi detections, it also contacts your UniFi console.")
     }
 }

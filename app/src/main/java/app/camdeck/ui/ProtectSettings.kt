@@ -20,12 +20,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.data.AppSettings
+import app.camdeck.data.CameraConfig
+import app.camdeck.data.Prefs
 import app.camdeck.protect.ProtectEvents
 import app.camdeck.protect.ProtectPrefs
 import app.camdeck.protect.StripSide
@@ -89,6 +92,10 @@ fun ProtectEventsSettings(s: AppSettings) {
                 ProtectPrefs.update { it.copy(keepMinutes = v) }
             }
             SliderRow("Most shown at once", cfg.maxShown, 2..8, 1) { v -> ProtectPrefs.update { it.copy(maxShown = v) } }
+            SliderRow("Close the big picture after", cfg.closeSeconds, 5..300, 5, { if (it % 60 == 0) "${it / 60} min" else "$it s" }) { v ->
+                ProtectPrefs.update { it.copy(closeSeconds = v) }
+            }
+            Hint("Tap a detection to see it larger. The big picture closes by itself after this time, or tap it to close it sooner.")
             SwitchRow("Accept the console's own certificate", "UniFi consoles use a self-signed certificate. Turn off only if yours has a trusted one.", cfg.trustSelfSigned) { v ->
                 ProtectPrefs.update { it.copy(trustSelfSigned = v) }
             }
@@ -105,8 +112,60 @@ fun ProtectEventsSettings(s: AppSettings) {
                     }
                 }
             }
+            if (cfg.ready) {
+                ThinDivider()
+                ProtectCameraImport(s, cams)
+            }
             Hint("If the console can't be reached, the strip just stays empty and it tries again later. The video isn't affected.")
         }
     }
     PipSettings(s)
+}
+
+/**
+ * Add a camera by picking it from the console's own list: CamDeck asks UniFi Protect for the camera's stream addresses
+ * (the sharp one for the big view and the light one for the grid), so no link has to be copied by hand. The new camera
+ * is also tied to that Protect camera, so its detections show on it.
+ */
+@Composable
+private fun ProtectCameraImport(s: AppSettings, cams: Map<String, String>) {
+    val cfg by ProtectPrefs.config.collectAsState()
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    Text("Add cameras from Protect", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+    Hint("Picks a camera from the console and fetches its stream address for you. If the console has no stream ready for it, CamDeck asks the console to make one.")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = {
+            message = "Looking\u2026"
+            scope.launch { message = ProtectEvents.test(ProtectPrefs.config.value) }
+        }, enabled = busy == null) { Text(if (cams.isEmpty()) "Find cameras" else "Refresh the list") }
+    }
+    cams.entries.sortedBy { it.value }.forEach { (id, name) ->
+        val added = s.cameras.any { c -> cfg.links[c.id] == id }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+            Text(name, color = Palette.Text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            if (added) {
+                Text("Added", color = Palette.TextDim, fontSize = 13.sp)
+            } else {
+                Button(onClick = {
+                    busy = id
+                    message = "Adding " + name + "\u2026"
+                    scope.launch {
+                        val r = ProtectEvents.streams(ProtectPrefs.config.value, id)
+                        if (r.error != null) {
+                            message = r.error
+                        } else {
+                            val cam = CameraConfig(name = name, url = r.urls.main, subUrl = r.urls.grid)
+                            Prefs.update { st -> st.copy(cameras = st.cameras + cam) }
+                            ProtectPrefs.update { c -> c.copy(links = c.links + (cam.id to id)) }
+                            message = "Added " + name + ". Its detections now show on it."
+                        }
+                        busy = null
+                    }
+                }, enabled = busy == null) { Text(if (busy == id) "Adding\u2026" else "Add") }
+            }
+        }
+    }
+    message?.let { Text(it, color = Palette.TextDim, fontSize = 13.sp) }
 }
