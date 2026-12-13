@@ -43,6 +43,9 @@ import org.json.JSONObject
 import java.io.InputStream
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -50,6 +53,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import kotlin.math.abs
 
 enum class StripSide { LEFT, RIGHT }
 
@@ -130,6 +134,39 @@ object ProtectPrefs {
         }
     }
 
+    /** True while a saved, locked API key is being held because it couldn't be unlocked (which is not the same as no key at all). */
+    fun keyHeld(): Boolean = Secrets.fields.heldText(HELD_KEY) != null
+
+    /**
+     * Tries once more to unlock a held API key. The key store may simply not have been ready when the app started (right after the
+     * tablet booted), and before, the detections then stayed off until the app was restarted. Returns true when the key is available now.
+     * A key typed in the meantime is left alone.
+     */
+    fun retryKey(): Boolean {
+        val app = appContext ?: return false
+        if (!keyHeld()) return false
+        return try {
+            val saved = app.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("apiKey", "").orEmpty()
+            when (val k = Secrets.fields.openValue(saved)) {
+                is Opened.Value -> {
+                    if (k.text.isBlank()) {
+                        false
+                    } else {
+                        Secrets.fields.release(HELD_KEY)
+                        synchronized(this) {
+                            if (_config.value.apiKey.isBlank()) _config.value = _config.value.copy(apiKey = k.text)
+                        }
+                        EventLog.log("UniFi", "The saved API key could be unlocked now")
+                        true
+                    }
+                }
+                Opened.Unreadable -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun read(context: Context): ProtectConfig {
         val sp = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
         val links = mutableMapOf<String, String>()
@@ -149,7 +186,7 @@ object ProtectPrefs {
             Opened.Unreadable -> {
                 Secrets.fields.hold(HELD_KEY, savedKey)
                 if (!sp.contains("apiKey_locked")) sp.edit().putString("apiKey_locked", savedKey).apply()
-                EventLog.log("UniFi", "The saved API key couldn't be unlocked right now. It is kept as it is; a restart tries again. After a reinstall, restore your key backup in Settings \u2192 Backup.")
+                EventLog.log("UniFi", "The saved API key couldn't be unlocked right now. It is kept as it is and tried again every 15 seconds for a few minutes; a restart tries again too. After a reinstall, restore your key backup in Settings \u2192 Backup.")
                 ""
             }
         }
@@ -287,14 +324,13 @@ object ProtectParse {
 
     fun isPerson(e: ParsedEvent): Boolean = e.kinds.any { it.equals("person", ignoreCase = true) }
 
-    fun wanted(e: ParsedEvent, peopleOnly: Boolean): Boolean =
-        if (peopleOnly) isPerson(e)
-        else e.type == "motion" || e.type == "ring" || e.type.startsWith("smartDetect") || e.kinds.isNotEmpty()
+    /** Whether the event is shown at all (see [EventJudge] for the rules, which don't depend on one exact spelling of the type). */
+    fun wanted(e: ParsedEvent, peopleOnly: Boolean): Boolean = EventJudge.judge(e, peopleOnly) == Verdict.SHOW
 
     fun label(e: ParsedEvent): String = when {
         isPerson(e) -> "Person"
         e.kinds.isNotEmpty() -> e.kinds.first().replaceFirstChar { it.uppercase() }
-        e.type == "ring" -> "Doorbell"
+        EventJudge.isRing(e.type) -> "Doorbell"
         else -> "Motion"
     }
 
@@ -320,21 +356,29 @@ object ProtectParse {
 /**
  * Live detections from UniFi Protect's local integration API: a WebSocket of events, plus a picture for each detection.
  *
- * Pictures (docs/detections.md): a live snapshot of the camera is fetched the moment a detection arrives, so the strip shows
+ * Which events become detections ([EventJudge], docs/detections.md): the rules don't depend on one exact spelling of the event type, and
+ * the live status line in Settings counts what the console really sends, what was shown and why the rest was skipped ([EventTally]).
+ * Each new combination of type and kind is also written once to Diagnostics.
+ *
+ * Pictures: a live snapshot of the camera is fetched the moment a detection arrives (up to three tries), so the strip shows
  * something at once. Protect's own saved picture of the event ([thumbnail]) most likely doesn't exist until the event has
  * ended, so it is asked for when the event's update message says it ended ([ParsedEvent.end]), and once after
- * [THUMB_FALLBACK_MS] if no such message ever comes; when it loads it replaces the snapshot, when it doesn't the snapshot stays.
- * Before, it was asked for at the start of the event (twice, 2.5 s apart), so for any event that lasted longer it always
- * missed, and after three misses CamDeck stopped asking for it for good although it would have worked later.
- * If the console never gives one (three events in a row where every try fails, and none ever worked), CamDeck stops asking
- * until the connection restarts.
+ * [THUMB_FALLBACK_MS] if no such message ever comes; when it loads it replaces the snapshot, when it doesn't the snapshot stays, and
+ * when there is still no picture at all, the snapshot is tried once more. With "only the first" or "only the latest" of a visit
+ * ([DetectionGrouping]), a chosen detection that still has no picture shows the picture of its neighbour in the visit.
+ * If the console never gives an event picture (three events in a row where every try fails, and none ever worked), CamDeck stops asking
+ * for them until the connection restarts.
+ *
+ * What is kept: the newest detections of every camera ([retain]), so one camera that reports a lot of plain motion can't push the others'
+ * detections out of the list.
  *
  * Failure handling: nothing here can take the display down. Every network step has its own timeout, every error is
  * caught, logged once per kind and shown as a status line in Settings, and the connection is retried after 5 s,
- * 10 s ... at most every 2 minutes (every 10 minutes when the console refuses the API key). A picture that fails
- * leaves a placeholder thumbnail. The camera video never waits on any of this, and with the feature off CamDeck
- * doesn't connect to Protect at all. Picture work runs in its own scope (with a handler that only logs), so a slow or
- * waiting picture never holds up a reconnect, and a picture answer is never read beyond [MAX_PICTURE_BYTES].
+ * 10 s ... at most every 2 minutes (after 30 s, then up to every 10 minutes, when the console refuses the API key). One message that
+ * can't be handled is logged and the connection goes on. A picture that fails leaves a placeholder thumbnail. The camera video
+ * never waits on any of this, and with the feature off CamDeck doesn't connect to Protect at all. Picture work runs in its own scope
+ * (with a handler that only logs), so a slow or waiting picture never holds up a reconnect, and a picture answer is never read
+ * beyond [MAX_PICTURE_BYTES].
  *
  * Threading: [run] is started from the dashboard (the main thread), but all of its work, including reading every
  * WebSocket message as JSON, runs on [Dispatchers.Default]. Protect sends an update for every event while it lasts,
@@ -343,7 +387,9 @@ object ProtectParse {
 object ProtectEvents {
     private const val TAG = "UniFi"
     private const val OPEN = "\u0000open"
-    private const val MAX_KEPT = 12
+
+    /** How many detections are kept in all. Per camera, see [retain]. */
+    private const val MAX_KEPT = 40
 
     /** A picture answer bigger than this is refused, and never read in full. */
     private const val MAX_PICTURE_BYTES = 10_000_000
@@ -356,6 +402,9 @@ object ProtectEvents {
 
     /** When the event's own picture is asked for once it should exist: at once, then after these waits. */
     private val THUMB_TRIES = longArrayOf(0L, 2_500L, 6_000L)
+
+    /** The live snapshot of a new detection: at once, then after these waits if it didn't come. */
+    private val SNAPSHOT_TRIES = longArrayOf(0L, 1_500L, 4_000L)
 
     private val _detections = MutableStateFlow<List<Detection>>(emptyList())
     val detections: StateFlow<List<Detection>> = _detections
@@ -370,6 +419,10 @@ object ProtectEvents {
     /** At most two picture downloads at a time, so a burst of detections can't flood the network. */
     private val pictureGate = Semaphore(2)
     @Volatile private var lastLogged = ""
+
+    /** What this connection has received so far (see [EventTally]); a new one for every run of the loop. */
+    @Volatile private var tally = EventTally()
+    @Volatile private var skewLogged = false
 
     /** Event pictures: true once one has loaded on this console; events whose own picture never came are counted until then. */
     @Volatile private var thumbWorks = false
@@ -393,10 +446,21 @@ object ProtectEvents {
         _status.value = "Off"
     }
 
+    /**
+     * The newest detections of every camera, then the newest of those in all. Per camera, so a camera that sends a lot of events (plain
+     * motion on a busy road) can't push a quiet camera's detections out of the list: before, one list of 12 was shared by all cameras. The
+     * number per camera follows "Most shown at once" (a visit often has two or three events: a motion event and a smart detection), at
+     * least 12 and at most 24.
+     */
+    private fun retain(list: List<Detection>): List<Detection> {
+        val perCamera = (ProtectPrefs.config.value.maxShown * 3).coerceIn(12, 24)
+        return DetectionIndex.newestPerCamera(list, perCamera, MAX_KEPT, { it.cameraId }, { it.at })
+    }
+
     /** Puts detections saved before a restart back in the strip (merged with any that arrived meanwhile). */
     fun restore(list: List<Detection>) {
         if (list.isEmpty()) return
-        _detections.update { cur -> (cur + list).distinctBy { it.id }.sortedByDescending { it.at }.take(MAX_KEPT) }
+        _detections.update { cur -> retain((cur + list).distinctBy { it.id }) }
     }
 
     /** Drops detections older than the "keep for" setting. */
@@ -410,6 +474,13 @@ object ProtectEvents {
         if (msg == lastLogged) return
         lastLogged = msg
         EventLog.log(TAG, msg)
+    }
+
+    /** The status line while connected: what has arrived so far, so Settings can say why something doesn't show. */
+    private fun publishStatus() {
+        val last = tally.lastAt
+        val lastText = if (last > 0L) " Last: " + SimpleDateFormat("h:mm a", Locale.US).format(Date(last)) + "." else ""
+        _status.value = "Connected. " + tally.summary() + "." + lastText
     }
 
     private fun client(cfg: ProtectConfig): OkHttpClient {
@@ -578,6 +649,8 @@ object ProtectEvents {
         thumbWorks = false
         thumbMisses.set(0)
         states.clear()
+        tally = EventTally()
+        skewLogged = false
         // Picture work has a scope of its own: a picture that is waiting never holds up a reconnect, and an error in one is only
         // logged. It ends with this loop.
         val pictures = CoroutineScope(
@@ -587,6 +660,7 @@ object ProtectEvents {
         var wait = 5_000L
         try {
             while (currentCoroutineContext().isActive) {
+                var refused = false
                 try {
                     _status.value = "Connecting\u2026"
                     try {
@@ -604,11 +678,18 @@ object ProtectEvents {
                     coroutineScope {
                         socket(client, request(cfg, url)).collect { msg ->
                             if (msg == OPEN) {
-                                _status.value = "Connected"
                                 wait = 5_000L
                                 log("Connected to UniFi Protect detections")
+                                publishStatus()
                             } else {
-                                handle(pictures, client, cfg, msg)
+                                // One message that can't be handled must not end the connection and lose the ones after it.
+                                try {
+                                    handle(pictures, client, cfg, msg)
+                                } catch (x: CancellationException) {
+                                    throw x
+                                } catch (x: Throwable) {
+                                    log("A detection message couldn't be handled (${x.javaClass.simpleName})")
+                                }
                             }
                         }
                     }
@@ -619,11 +700,14 @@ object ProtectEvents {
                     val why = describe(e)
                     _status.value = why
                     log("Detections: $why")
-                    if (e is HttpError && (e.code == 401 || e.code == 403)) wait = 10 * 60_000L
+                    refused = e is HttpError && (e.code == 401 || e.code == 403)
                 }
                 prune()
-                delay(wait)
-                wait = (wait * 2).coerceAtMost(120_000L)
+                // A refused key is tried again after 30 s and then less and less often (up to every 10 minutes): a wrong key won't get better
+                // by asking quickly, but a console that was only restarting does. Anything else: 5 s, 10 s ... up to 2 minutes.
+                val pause = if (refused) maxOf(wait, 30_000L) else wait
+                delay(pause)
+                wait = if (refused) (pause * 2).coerceAtMost(10 * 60_000L) else (wait * 2).coerceAtMost(120_000L)
             }
         } finally {
             pictures.cancel()
@@ -637,8 +721,21 @@ object ProtectEvents {
 
     private fun handle(pictures: CoroutineScope, client: OkHttpClient, cfg: ProtectConfig, text: String) {
         val e = ProtectParse.parse(text) ?: return
+        val now = System.currentTimeMillis()
         // Read the filter live, so switching "People only" applies without reconnecting.
-        if (!ProtectParse.wanted(e, ProtectPrefs.config.value.peopleOnly)) return
+        val verdict = EventJudge.judge(e, ProtectPrefs.config.value.peopleOnly, _cameras.value.keys)
+        val outcome = when (verdict) {
+            Verdict.SHOW -> EventTally.Outcome.SHOWN
+            Verdict.SKIP_PEOPLE_ONLY -> EventTally.Outcome.SKIPPED_PEOPLE_ONLY
+            Verdict.SKIP_OTHER -> EventTally.Outcome.SKIPPED_OTHER
+        }
+        // Every kind of event is counted and the first of each kind is written to Diagnostics, shown or not, so that when something
+        // doesn't show, Settings and the log say what the console sent and why it was skipped.
+        if (tally.add(e.id, e.type, e.kinds, outcome, now)) {
+            EventLog.log(TAG, "Event type seen: " + EventTally.keyOf(e.type, e.kinds) + " (" + outcome.word + ")")
+        }
+        publishStatus()
+        if (verdict != Verdict.SHOW) return
         val label = ProtectParse.label(e)
         val person = ProtectParse.isPerson(e)
         val existing = _detections.value.firstOrNull { it.id == e.id }
@@ -651,19 +748,26 @@ object ProtectEvents {
             if (e.end > 0) askFinal(pictures, client, cfg, e.id)
             return
         }
-        val at = if (e.start > 0) e.start else System.currentTimeMillis()
+        // The event's own start, unless the console's clock is far from this tablet's: then the tablet's time (an event "from an hour ago"
+        // would otherwise be dropped the moment it arrived).
+        val skew = EventJudge.skewMinutes(e.start, now)
+        if (skew != null && !skewLogged) {
+            skewLogged = true
+            EventLog.log(TAG, "The console's clock is about " + abs(skew) + " minutes " + (if (skew > 0) "behind" else "ahead of") + " this tablet's; detections use the tablet's time")
+        }
+        val at = EventJudge.arrivalTime(e.start, now)
         val d = Detection(e.id, e.cameraId, _cameras.value[e.cameraId] ?: "Camera", label, person, at)
-        _detections.update { list -> (listOf(d) + list).sortedByDescending { it.at }.take(MAX_KEPT) }
+        _detections.update { list -> retain(listOf(d) + list) }
         prune()
         if (states.size > 40) {
             val live = _detections.value.mapTo(HashSet()) { it.id }
             states.keys.retainAll(live)
         }
         val st = states.getOrPut(e.id) { PictureState() }
-        // 1. At once: a live snapshot, so the strip shows something right away.
+        // 1. At once: a live snapshot (tried up to three times), so the strip shows something right away.
         pictures.launch {
             val img = try {
-                snapshot(client, cfg, e.cameraId)
+                snapshotWithRetry(client, cfg, e.cameraId)
             } catch (x: CancellationException) {
                 throw x
             } catch (x: Throwable) {
@@ -717,47 +821,88 @@ object ProtectEvents {
         _detections.update { list -> list.map { if (it.id == id) it.copy(image = img, imageFailed = false) else it } }
     }
 
-    /** A live snapshot of the camera, or null when the detection has no camera. */
+    /** A live snapshot of the camera, or null when the detection has no camera. One try. */
     private suspend fun snapshot(client: OkHttpClient, cfg: ProtectConfig, cameraId: String): ImageBitmap? {
         if (cameraId.isBlank()) return null
         return image(client, cfg, ProtectParse.base(cfg.host) + "/cameras/" + cameraId + "/snapshot")
     }
 
     /**
-     * The event's own saved picture, asked for now and, if it isn't there yet, after 2.5 s and 6 s. On success it replaces the
-     * snapshot. A refused API key stops it; any other failure leaves the snapshot as it is. [counts]: a miss counts towards
-     * giving up (only the asks made after the event ended do; the fallback ask may simply come too early).
+     * The live snapshot of a new detection: now, and if that didn't give a picture, again after 1.5 s and after 4 s (a console that is busy
+     * or a camera that is just waking up often answers the second time). A refused API key stops it. Null when there is no picture.
      */
-    private suspend fun thumbnail(client: OkHttpClient, cfg: ProtectConfig, id: String, st: PictureState, counts: Boolean) {
-        if (st.done) return
-        if (!thumbWorks && thumbMisses.get() >= THUMB_MAX_MISSES) return
-        val base = ProtectParse.base(cfg.host)
-        for (wait in THUMB_TRIES) {
+    private suspend fun snapshotWithRetry(client: OkHttpClient, cfg: ProtectConfig, cameraId: String): ImageBitmap? {
+        if (cameraId.isBlank()) return null
+        for (wait in SNAPSHOT_TRIES) {
             if (wait > 0) delay(wait)
-            if (st.done) return
             try {
-                val img = image(client, cfg, base + "/events/" + id + "/thumbnail")
-                if (img != null) {
-                    if (!thumbWorks) log("Using Protect's saved detection pictures")
-                    thumbWorks = true
-                    thumbMisses.set(0)
-                    st.done = true
-                    upgradeImage(id, img)
-                    return
-                }
+                val img = snapshot(client, cfg, cameraId)
+                if (img != null) return img
             } catch (x: CancellationException) {
                 throw x
             } catch (x: HttpError) {
-                if (x.code == 401 || x.code == 403) {
-                    log("Detections: " + describe(x))
-                    return
-                }
-            } catch (_: Exception) {
+                log("Detection picture failed: " + describe(x))
+                if (x.code == 401 || x.code == 403) return null
+            } catch (x: Throwable) {
+                log("Detection picture failed: " + describe(x))
             }
         }
-        if (counts && !thumbWorks && thumbMisses.incrementAndGet() == THUMB_MAX_MISSES) {
-            log("Protect's saved detection pictures aren't available; using live snapshots only")
+        return null
+    }
+
+    /** Last resort: when a detection still has no picture at all, try the live snapshot once more. */
+    private suspend fun snapshotIfNone(client: OkHttpClient, cfg: ProtectConfig, id: String) {
+        val cur = _detections.value.firstOrNull { it.id == id } ?: return
+        if (cur.image != null) return
+        val img = try {
+            snapshot(client, cfg, cur.cameraId)
+        } catch (x: CancellationException) {
+            throw x
+        } catch (_: Throwable) {
+            null
         }
+        if (img != null) setFirstImage(id, img)
+    }
+
+    /**
+     * The event's own saved picture, asked for now and, if it isn't there yet, after 2.5 s and 6 s. On success it replaces the
+     * snapshot. A refused API key stops it; any other failure leaves the snapshot as it is, and when there is no snapshot either, the
+     * snapshot is tried once more. [counts]: a miss counts towards giving up (only the asks made after the event ended do; the fallback
+     * ask may simply come too early).
+     */
+    private suspend fun thumbnail(client: OkHttpClient, cfg: ProtectConfig, id: String, st: PictureState, counts: Boolean) {
+        if (st.done) return
+        val gaveUp = !thumbWorks && thumbMisses.get() >= THUMB_MAX_MISSES
+        if (!gaveUp) {
+            val base = ProtectParse.base(cfg.host)
+            for (wait in THUMB_TRIES) {
+                if (wait > 0) delay(wait)
+                if (st.done) return
+                try {
+                    val img = image(client, cfg, base + "/events/" + id + "/thumbnail")
+                    if (img != null) {
+                        if (!thumbWorks) log("Using Protect's saved detection pictures")
+                        thumbWorks = true
+                        thumbMisses.set(0)
+                        st.done = true
+                        upgradeImage(id, img)
+                        return
+                    }
+                } catch (x: CancellationException) {
+                    throw x
+                } catch (x: HttpError) {
+                    if (x.code == 401 || x.code == 403) {
+                        log("Detections: " + describe(x))
+                        return
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            if (counts && !thumbWorks && thumbMisses.incrementAndGet() == THUMB_MAX_MISSES) {
+                log("Protect's saved detection pictures aren't available; using live snapshots only")
+            }
+        }
+        snapshotIfNone(client, cfg, id)
     }
 
     /**
