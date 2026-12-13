@@ -34,7 +34,7 @@ import app.camdeck.protect.ProtectPrefs
 import app.camdeck.protect.StripSide
 import kotlinx.coroutines.launch
 
-/** Settings \u2192 Cameras \u2192 UniFi detections, then the small second camera. Everything is optional and off by default. */
+/** Settings \u2192 Cameras \u2192 UniFi detections, then movement detection on this tablet, then the small second camera. Everything is optional and off by default. */
 @Composable
 fun ProtectEventsSettings(s: AppSettings) {
     val context = LocalContext.current
@@ -119,6 +119,7 @@ fun ProtectEventsSettings(s: AppSettings) {
             Hint("If the console can't be reached, the strip just stays empty and it tries again later. The video isn't affected.")
         }
     }
+    MotionDetectionSettings(s)
     PipSettings(s)
 }
 
