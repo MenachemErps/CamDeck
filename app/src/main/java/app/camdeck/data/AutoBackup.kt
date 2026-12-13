@@ -45,6 +45,8 @@ object AutoBackup {
     /** Days kept: the newest backup of each of the last [KEEP] days that have one. */
     private const val KEEP = 7
     private const val CHECK_MS = 15 * 60_000L
+    /** A backup file is a few tens of KB; anything bigger than this is not one and is refused while it is being read. */
+    private const val MAX_RESTORE_BYTES = 10_000_000
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     @Volatile private var started = false
@@ -210,12 +212,30 @@ object AutoBackup {
         BackupPrune.toDelete(PREFIX, own, KEEP, target).forEach { it.handle.delete() }
     }
 
+    /**
+     * Reads a backup file, refusing one over [MAX_RESTORE_BYTES] as soon as it grows past that. Before, the whole file was read
+     * into memory first and measured afterwards, so a huge file picked by mistake could run the tablet out of memory.
+     */
+    private fun readBackup(context: Context, uri: Uri): String {
+        val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open backup")
+        stream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(chunk)
+                if (n < 0) break
+                total += n
+                if (total > MAX_RESTORE_BYTES) throw IOException("Backup too large")
+                out.write(chunk, 0, n)
+            }
+            return out.toString("UTF-8")
+        }
+    }
+
     /** Validate before touching current settings; preserve existing calendar mirror IDs on matching events. */
     fun restore(context: Context, uri: Uri): String {
-        val text = context.contentResolver.openInputStream(uri)?.use { stream ->
-            stream.readBytes().also { if (it.size > 10_000_000) throw IOException("Backup too large") }
-                .toString(Charsets.UTF_8)
-        } ?: throw IOException("Cannot open backup")
+        val text = readBackup(context, uri)
         val root = JSONObject(text)
         val obj = root.optJSONObject("settings") ?: root
         if (root.has("app") && root.optString("app") != "CamDeck") throw IOException("Not a CamDeck backup")

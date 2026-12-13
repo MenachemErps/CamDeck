@@ -25,7 +25,9 @@ The Keystore key is tied to this app on this tablet. Two different things can st
 - **A hiccup**: the key store isn't ready yet right after a boot, or a one-off error. The next start opens it.
 - **A permanent loss**: a reinstall, clearing the app's data, or restoring to another tablet (Google's cloud backup restores the locked text but not the Keystore key).
 
-CamDeck can't tell them apart, so in both cases the key comes back **blank in memory** (the feature that needs it is simply off, and Settings says so) but its locked text is **held** and written back unchanged whenever the setting is saved while the key is still blank (`SecretFields.hold` / `heldText`). A hiccup therefore can't destroy a key. Typing a new key replaces the held one. **Settings \u2192 Backup \u2192 API key backup \u2192 Forget them** drops the held keys for good. First-sight copies of the original text are also kept as `settings_locked`, `ai_backups_locked` and `apiKey_locked`.
+CamDeck can't tell them apart, so in both cases the key comes back **blank in memory** (the feature that needs it is simply off, and Settings says so) but its locked text is **held** and written back unchanged whenever the setting is saved while the key is still blank (`SecretFields.hold` / `heldText`). A hiccup therefore can't destroy a key. Typing a new key replaces the held one. **Settings → Backup → API key backup → Forget them** drops the held keys for good. First-sight copies of the original text are also kept as `settings_locked`, `ai_backups_locked` and `apiKey_locked`.
+
+A held **camera** password is dropped on its own when its camera no longer exists (the camera was deleted, or a restored backup has other cameras), so the warning doesn't stay on for a key that is gone (`SecretFields.pruneHeld`). The settings keys, the backup AI keys and the UniFi key are only dropped by *Forget them* or by typing a new one.
 
 Updates keep the key as long as they are signed with the same signing key (the release workflow signs with the key from the repository secrets when they are configured; without them it signs with a debug key, and Android would refuse the update).
 
@@ -35,7 +37,7 @@ Not changed: the Settings PIN (compared as typed), the stream addresses (a UniFi
 
 ## 2. Passphrase key backup (survives a reinstall)
 
-Settings \u2192 Backup \u2192 API key backup. You choose a passphrase (8+ characters); CamDeck writes the keys into one file, locked with that passphrase (PBKDF2-HMAC-SHA256, 200,000 rounds, then AES-256-GCM), wherever you choose to save it (the Android file picker: Downloads, Drive, a USB stick). To restore, type the same passphrase and pick the file.
+Settings → Backup → API key backup. You choose a passphrase (8+ characters); CamDeck writes the keys into one file, locked with that passphrase (PBKDF2-HMAC-SHA256, 200,000 rounds, then AES-256-GCM), wherever you choose to save it (the Android file picker: Downloads, Drive, a USB stick). To restore, type the same passphrase and pick the file.
 
 - CamDeck can't recover a forgotten passphrase.
 - The file holds: the keys in the table above except camera passwords (those are in the normal settings backup).
