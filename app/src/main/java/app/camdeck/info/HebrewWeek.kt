@@ -16,7 +16,7 @@ enum class HebSpan(val key: String) {
 
     companion object {
         /** The span saved under [key]; anything unknown (or nothing saved yet) is [FALLBACK]. */
-        fun of(key: String?): HebSpan = entries.firstOrNull { it.key == key } ?: FALLBACK
+        fun of(key: String?): HebSpan = HebSpan.entries.firstOrNull { it.key == key } ?: FALLBACK
     }
 }
 
