@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.camdeck.data.Secrets
+import app.camdeck.util.DebugArea
+import app.camdeck.util.DebugLog
 import app.camdeck.util.EventLog
 import app.camdeck.util.Opened
 import app.camdeck.util.SecretCodec
@@ -383,6 +385,9 @@ object ProtectParse {
  * Threading: [run] is started from the dashboard (the main thread), but all of its work, including reading every
  * WebSocket message as JSON, runs on [Dispatchers.Default]. Protect sends an update for every event while it lasts,
  * so before, a busy driveway parsed JSON on the same thread that draws the screen.
+ *
+ * With "UniFi detection strip" switched on in Settings > Diagnostics > More logging ([DebugLog]), it also writes every message with
+ * the reason it was shown or skipped, each connection step, and each picture try with its time. Off, that costs nothing.
  */
 object ProtectEvents {
     private const val TAG = "UniFi"
@@ -482,6 +487,9 @@ object ProtectEvents {
         val lastText = if (last > 0L) " Last: " + SimpleDateFormat("h:mm a", Locale.US).format(Date(last)) + "." else ""
         _status.value = "Connected. " + tally.summary() + "." + lastText
     }
+
+    /** Milliseconds since [t0] (a System.nanoTime() reading), for the detailed log. */
+    private fun ms(t0: Long): Long = (System.nanoTime() - t0) / 1_000_000L
 
     private fun client(cfg: ProtectConfig): OkHttpClient {
         val b = OkHttpClient.Builder()
@@ -663,16 +671,19 @@ object ProtectEvents {
                 var refused = false
                 try {
                     _status.value = "Connecting\u2026"
+                    DebugLog.d(DebugArea.STRIP) { "Connecting to the console" }
                     try {
                         _cameras.value = fetchCameras(client, cfg)
+                        DebugLog.d(DebugArea.STRIP) { "Camera list: " + _cameras.value.size + " (" + _cameras.value.values.joinToString(", ") + ")" }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: HttpError) {
                         throw e
                     } catch (e: IllegalArgumentException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (x: Exception) {
                         // Camera names are a nicety; the events still work without them.
+                        DebugLog.d(DebugArea.STRIP) { "The camera list couldn't be read (" + x.javaClass.simpleName + "); events still work, named just Camera" }
                     }
                     val url = ProtectParse.base(cfg.host).replaceFirst("https:", "wss:") + "/subscribe/events"
                     coroutineScope {
@@ -680,6 +691,7 @@ object ProtectEvents {
                             if (msg == OPEN) {
                                 wait = 5_000L
                                 log("Connected to UniFi Protect detections")
+                                DebugLog.d(DebugArea.STRIP) { "Socket open" }
                                 publishStatus()
                             } else {
                                 // One message that can't be handled must not end the connection and lose the ones after it.
@@ -689,10 +701,12 @@ object ProtectEvents {
                                     throw x
                                 } catch (x: Throwable) {
                                     log("A detection message couldn't be handled (${x.javaClass.simpleName})")
+                                    DebugLog.d(DebugArea.STRIP) { "A message couldn't be handled (" + x.javaClass.simpleName + "): " + msg.take(120) }
                                 }
                             }
                         }
                     }
+                    DebugLog.d(DebugArea.STRIP) { "The socket closed" }
                     _status.value = "Connection closed; reconnecting"
                 } catch (e: CancellationException) {
                     throw e
@@ -700,12 +714,14 @@ object ProtectEvents {
                     val why = describe(e)
                     _status.value = why
                     log("Detections: $why")
+                    DebugLog.d(DebugArea.STRIP) { "Connection failed: " + why + " (" + e.javaClass.simpleName + ")" }
                     refused = e is HttpError && (e.code == 401 || e.code == 403)
                 }
                 prune()
                 // A refused key is tried again after 30 s and then less and less often (up to every 10 minutes): a wrong key won't get better
                 // by asking quickly, but a console that was only restarting does. Anything else: 5 s, 10 s ... up to 2 minutes.
                 val pause = if (refused) maxOf(wait, 30_000L) else wait
+                DebugLog.d(DebugArea.STRIP) { "Next connection try in " + pause / 1000 + " s" + (if (refused) " (the console refused the key)" else "") }
                 delay(pause)
                 wait = if (refused) (pause * 2).coerceAtMost(10 * 60_000L) else (wait * 2).coerceAtMost(120_000L)
             }
@@ -720,7 +736,11 @@ object ProtectEvents {
     }
 
     private fun handle(pictures: CoroutineScope, client: OkHttpClient, cfg: ProtectConfig, text: String) {
-        val e = ProtectParse.parse(text) ?: return
+        val e = ProtectParse.parse(text)
+        if (e == null) {
+            DebugLog.d(DebugArea.STRIP) { "A message that is not an event was ignored: " + text.take(120) }
+            return
+        }
         val now = System.currentTimeMillis()
         // Read the filter live, so switching "People only" applies without reconnecting.
         val verdict = EventJudge.judge(e, ProtectPrefs.config.value.peopleOnly, _cameras.value.keys)
@@ -735,6 +755,10 @@ object ProtectEvents {
             EventLog.log(TAG, "Event type seen: " + EventTally.keyOf(e.type, e.kinds) + " (" + outcome.word + ")")
         }
         publishStatus()
+        DebugLog.d(DebugArea.STRIP) {
+            "Event " + e.id.take(8) + " type=" + e.type.ifEmpty { "(none)" } + " kinds=" + e.kinds + " camera=" +
+                (_cameras.value[e.cameraId] ?: e.cameraId.take(8).ifEmpty { "(none)" }) + " start=" + e.start + " end=" + e.end + " -> " + outcome.word
+        }
         if (verdict != Verdict.SHOW) return
         val label = ProtectParse.label(e)
         val person = ProtectParse.isPerson(e)
@@ -743,6 +767,9 @@ object ProtectEvents {
             // The same event again (Protect sends updates while it lasts): keep one thumbnail, refresh its label.
             if (existing.label != label || existing.person != person) {
                 _detections.update { list -> list.map { if (it.id == e.id) it.copy(label = label, person = person) else it } }
+            }
+            DebugLog.d(DebugArea.STRIP) {
+                "  the same event again: label " + existing.label + " -> " + label + (if (e.end > 0) "; it has ended, so its own picture is asked for" else "")
             }
             // The event is over: its own saved picture should exist now.
             if (e.end > 0) askFinal(pictures, client, cfg, e.id)
@@ -759,6 +786,9 @@ object ProtectEvents {
         val d = Detection(e.id, e.cameraId, _cameras.value[e.cameraId] ?: "Camera", label, person, at)
         _detections.update { list -> retain(listOf(d) + list) }
         prune()
+        DebugLog.d(DebugArea.STRIP) {
+            "  new detection '" + label + "' on " + d.cameraName + ": time " + e.start + " -> " + at + " (this tablet says " + now + "); " + _detections.value.size + " kept"
+        }
         if (states.size > 40) {
             val live = _detections.value.mapTo(HashSet()) { it.id }
             states.keys.retainAll(live)
@@ -832,21 +862,31 @@ object ProtectEvents {
      * or a camera that is just waking up often answers the second time). A refused API key stops it. Null when there is no picture.
      */
     private suspend fun snapshotWithRetry(client: OkHttpClient, cfg: ProtectConfig, cameraId: String): ImageBitmap? {
-        if (cameraId.isBlank()) return null
-        for (wait in SNAPSHOT_TRIES) {
+        if (cameraId.isBlank()) {
+            DebugLog.d(DebugArea.STRIP) { "No snapshot: the event names no camera" }
+            return null
+        }
+        for ((i, wait) in SNAPSHOT_TRIES.withIndex()) {
             if (wait > 0) delay(wait)
+            val t0 = System.nanoTime()
             try {
                 val img = snapshot(client, cfg, cameraId)
+                DebugLog.d(DebugArea.STRIP) {
+                    "Snapshot try " + (i + 1) + " for " + cameraId.take(8) + ": " + (if (img != null) "a picture " + img.width + "x" + img.height else "no picture") + " in " + ms(t0) + " ms"
+                }
                 if (img != null) return img
             } catch (x: CancellationException) {
                 throw x
             } catch (x: HttpError) {
                 log("Detection picture failed: " + describe(x))
+                DebugLog.d(DebugArea.STRIP) { "Snapshot try " + (i + 1) + ": the console answered " + x.code + " after " + ms(t0) + " ms" }
                 if (x.code == 401 || x.code == 403) return null
             } catch (x: Throwable) {
                 log("Detection picture failed: " + describe(x))
+                DebugLog.d(DebugArea.STRIP) { "Snapshot try " + (i + 1) + " failed (" + x.javaClass.simpleName + ") after " + ms(t0) + " ms" }
             }
         }
+        DebugLog.d(DebugArea.STRIP) { "No snapshot after " + SNAPSHOT_TRIES.size + " tries for " + cameraId.take(8) }
         return null
     }
 
@@ -854,12 +894,16 @@ object ProtectEvents {
     private suspend fun snapshotIfNone(client: OkHttpClient, cfg: ProtectConfig, id: String) {
         val cur = _detections.value.firstOrNull { it.id == id } ?: return
         if (cur.image != null) return
+        val t0 = System.nanoTime()
         val img = try {
             snapshot(client, cfg, cur.cameraId)
         } catch (x: CancellationException) {
             throw x
         } catch (_: Throwable) {
             null
+        }
+        DebugLog.d(DebugArea.STRIP) {
+            "Last-chance snapshot for " + id.take(8) + ": " + (if (img != null) "got a picture" else "still no picture") + " in " + ms(t0) + " ms"
         }
         if (img != null) setFirstImage(id, img)
     }
@@ -873,13 +917,19 @@ object ProtectEvents {
     private suspend fun thumbnail(client: OkHttpClient, cfg: ProtectConfig, id: String, st: PictureState, counts: Boolean) {
         if (st.done) return
         val gaveUp = !thumbWorks && thumbMisses.get() >= THUMB_MAX_MISSES
-        if (!gaveUp) {
+        if (gaveUp) {
+            DebugLog.d(DebugArea.STRIP) { "The event picture of " + id.take(8) + " is not asked for: this console has not given one for " + THUMB_MAX_MISSES + " events in a row" }
+        } else {
             val base = ProtectParse.base(cfg.host)
-            for (wait in THUMB_TRIES) {
+            for ((i, wait) in THUMB_TRIES.withIndex()) {
                 if (wait > 0) delay(wait)
                 if (st.done) return
+                val t0 = System.nanoTime()
                 try {
                     val img = image(client, cfg, base + "/events/" + id + "/thumbnail")
+                    DebugLog.d(DebugArea.STRIP) {
+                        "Event picture try " + (i + 1) + " for " + id.take(8) + ": " + (if (img != null) "got it" else "no picture") + " in " + ms(t0) + " ms"
+                    }
                     if (img != null) {
                         if (!thumbWorks) log("Using Protect's saved detection pictures")
                         thumbWorks = true
@@ -891,11 +941,13 @@ object ProtectEvents {
                 } catch (x: CancellationException) {
                     throw x
                 } catch (x: HttpError) {
+                    DebugLog.d(DebugArea.STRIP) { "Event picture try " + (i + 1) + " for " + id.take(8) + ": the console answered " + x.code + " after " + ms(t0) + " ms" }
                     if (x.code == 401 || x.code == 403) {
                         log("Detections: " + describe(x))
                         return
                     }
-                } catch (_: Exception) {
+                } catch (x: Exception) {
+                    DebugLog.d(DebugArea.STRIP) { "Event picture try " + (i + 1) + " for " + id.take(8) + " failed (" + x.javaClass.simpleName + ") after " + ms(t0) + " ms" }
                 }
             }
             if (counts && !thumbWorks && thumbMisses.incrementAndGet() == THUMB_MAX_MISSES) {
@@ -914,9 +966,19 @@ object ProtectEvents {
             client.newCall(request(cfg, url, "image/jpeg, */*")).execute().use { r ->
                 if (!r.isSuccessful) throw HttpError(r.code)
                 val body = r.body ?: return@withPermit null
-                if (body.contentLength() > MAX_PICTURE_BYTES) return@withPermit null
-                val bytes = ProtectParse.readCapped(body.byteStream(), MAX_PICTURE_BYTES) ?: return@withPermit null
-                if (bytes.isEmpty()) return@withPermit null
+                if (body.contentLength() > MAX_PICTURE_BYTES) {
+                    DebugLog.d(DebugArea.STRIP) { "A picture was refused: the console says it is " + body.contentLength() / 1024 + " KB" }
+                    return@withPermit null
+                }
+                val bytes = ProtectParse.readCapped(body.byteStream(), MAX_PICTURE_BYTES)
+                if (bytes == null) {
+                    DebugLog.d(DebugArea.STRIP) { "A picture was refused: it grew past the limit while it was read" }
+                    return@withPermit null
+                }
+                if (bytes.isEmpty()) {
+                    DebugLog.d(DebugArea.STRIP) { "The console answered with an empty picture" }
+                    return@withPermit null
+                }
                 decode(bytes)
             }
         }
@@ -927,6 +989,7 @@ object ProtectEvents {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0) {
+            DebugLog.d(DebugArea.STRIP) { "The answer (" + bytes.size / 1024 + " KB) is not a picture" }
             null
         } else {
             var sample = 1

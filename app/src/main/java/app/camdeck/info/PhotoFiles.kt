@@ -13,6 +13,8 @@ import app.camdeck.data.Prefs
 import app.camdeck.music.NetShare
 import app.camdeck.music.NetShares
 import app.camdeck.music.SmbDataSource
+import app.camdeck.util.DebugArea
+import app.camdeck.util.DebugLog
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetBudget
 import com.hierynomus.msfscc.FileAttributes
@@ -49,6 +51,9 @@ import com.hierynomus.smbj.share.File as SmbFile
  *    folder picker, with only the permission you gave.
  *
  * Every failure is an [IOException] with a plain sentence, or a skipped picture; nothing here throws anything else to its callers.
+ *
+ * With "Photos from a folder" switched on in Settings > Diagnostics > More logging ([DebugLog]), it also writes what it looked at, what
+ * each picture cost and why one was skipped. Off, that costs nothing.
  */
 object PhotoFiles {
     private const val TAG = "Photos"
@@ -74,6 +79,9 @@ object PhotoFiles {
     private val buildLock = Any()
     private val refs = ConcurrentHashMap<String, String>()
     @Volatile private var refsLoaded = false
+
+    /** Milliseconds since [t0] (a System.nanoTime() reading), for the detailed log. */
+    private fun ms(t0: Long): Long = (System.nanoTime() - t0) / 1_000_000L
 
     // ------------------------------------------------------------ the choice
 
@@ -139,10 +147,23 @@ object PhotoFiles {
      * The pictures in the chosen folder. Blocking (an IO thread). Throws an [IOException] saying in plain words what is wrong; a
      * network connection that went stale is dropped and the look is tried once more with a fresh login.
      */
-    fun list(context: Context, cfg: PhotoSourceConfig): Listing = when (cfg.source) {
-        PhotoSource.NETWORK -> listNetwork(cfg)
-        PhotoSource.DEVICE -> listDevice(context, cfg)
-        PhotoSource.IMMICH -> Listing(emptyList(), false)
+    fun list(context: Context, cfg: PhotoSourceConfig): Listing {
+        val t0 = System.nanoTime()
+        DebugLog.d(DebugArea.PHOTOS) { "Looking through the folder (" + cfg.source.key + ", subfolders " + (if (cfg.subfolders) "on" else "off") + ")" }
+        try {
+            val l = when (cfg.source) {
+                PhotoSource.NETWORK -> listNetwork(cfg)
+                PhotoSource.DEVICE -> listDevice(context, cfg)
+                PhotoSource.IMMICH -> Listing(emptyList(), false)
+            }
+            DebugLog.d(DebugArea.PHOTOS) {
+                "Looked: " + l.entries.size + " picture(s)" + (if (l.truncated) ", stopped early (too many pictures, folders or too long)" else "") + " in " + ms(t0) + " ms"
+            }
+            return l
+        } catch (e: Exception) {
+            DebugLog.d(DebugArea.PHOTOS) { "Looking failed after " + ms(t0) + " ms: " + (e.message ?: e.javaClass.simpleName) }
+            throw e
+        }
     }
 
     private fun listNetwork(cfg: PhotoSourceConfig): Listing {
@@ -159,7 +180,12 @@ object PhotoFiles {
                 return Listing(out, st.truncated)
             } catch (e: Exception) {
                 last = e
-                if (SmbDataSource.isFileProblem(e)) break
+                val folderProblem = SmbDataSource.isFileProblem(e)
+                DebugLog.d(DebugArea.PHOTOS) {
+                    "Look try " + (attempt + 1) + " failed (" + e.javaClass.simpleName + ": " + (e.message ?: "") + "); " +
+                        (if (folderProblem) "the folder can't be opened, not trying again" else "dropping the connection" + (if (attempt == 0) " and trying again" else ""))
+                }
+                if (folderProblem) break
                 NetShares.invalidate(share.id)
             }
         }
@@ -177,7 +203,10 @@ object PhotoFiles {
             disk.list(dir)
         } catch (e: Exception) {
             // The starting folder must open, or the look really failed. Below it, one locked or vanished folder is skipped.
-            if (depth > 0 && SmbDataSource.isFileProblem(e)) return
+            if (depth > 0 && SmbDataSource.isFileProblem(e)) {
+                DebugLog.d(DebugArea.PHOTOS) { "Skipped a folder (level " + depth + ") that couldn't be opened: " + e.javaClass.simpleName }
+                return
+            }
             throw e
         }
         for (f in entries) {
@@ -226,7 +255,10 @@ object PhotoFiles {
         } catch (e: SecurityException) {
             throw e
         } catch (e: Exception) {
-            if (depth > 0) return
+            if (depth > 0) {
+                DebugLog.d(DebugArea.PHOTOS) { "Skipped a folder (level " + depth + ") that couldn't be read: " + e.javaClass.simpleName }
+                return
+            }
             throw IOException("Couldn't read that folder.")
         }
         cursor?.use { c ->
@@ -314,7 +346,10 @@ object PhotoFiles {
     private fun readNet(shareId: String, path: String, limit: Int, whole: Boolean): ByteArray? {
         val (f, size) = openNet(shareId, path)
         try {
-            if (whole && size > limit) return null
+            if (whole && size > limit) {
+                DebugLog.d(DebugArea.PHOTOS) { "Not read: " + path.substringAfterLast('\\') + " is " + size / 1024 + " KB, over the limit of " + limit / 1024 + " KB" }
+                return null
+            }
             val want = minOf(size, limit.toLong()).toInt()
             val buf = ByteArray(want)
             var got = 0
@@ -326,7 +361,10 @@ object PhotoFiles {
                 got += r
             }
             // A whole picture that came up short is damaged or the connection dropped: not a picture.
-            if (got < want && whole) return null
+            if (got < want && whole) {
+                DebugLog.d(DebugArea.PHOTOS) { "Short read of " + path.substringAfterLast('\\') + ": got " + got + " of " + want + " bytes" }
+                return null
+            }
             return if (got == want) buf else buf.copyOf(got)
         } finally {
             try { f.close() } catch (_: Exception) {}
@@ -343,7 +381,9 @@ object PhotoFiles {
         } catch (_: Exception) {
             null
         }
-        return PhotoFileRules.parseExifDate(exifDate) ?: PhotoFileRules.fromMillis(e.modified, ZoneId.systemDefault()) ?: LocalDateTime.now()
+        val fromCamera = PhotoFileRules.parseExifDate(exifDate)
+        DebugLog.d(DebugArea.PHOTOS) { "Date taken for " + e.name + ": " + (if (fromCamera != null) "the camera's own date" else "no usable camera date, using the file's date") }
+        return fromCamera ?: PhotoFileRules.fromMillis(e.modified, ZoneId.systemDefault()) ?: LocalDateTime.now()
     }
 
     // ------------------------------------------------------------ the copies
@@ -384,9 +424,23 @@ object PhotoFiles {
     fun ensure(context: Context, id: String, thumb: File, preview: File) {
         synchronized(buildLock) {
             if (thumb.exists() && thumb.length() > 0 && preview.exists() && preview.length() > 0) return
-            val ref = refOf(id) ?: throw IOException("That picture is no longer in the list.")
-            val bytes = read(context, ref, MAX_FILE_BYTES, true) ?: throw IOException("That picture is too large or couldn't be read.")
-            if (!makeCopies(bytes, thumb, preview)) throw IOException("That picture couldn't be read.")
+            val t0 = System.nanoTime()
+            val ref = refOf(id)
+            if (ref == null) {
+                DebugLog.d(DebugArea.PHOTOS) { "Picture " + id.take(8) + " is no longer in the list" }
+                throw IOException("That picture is no longer in the list.")
+            }
+            val bytes = read(context, ref, MAX_FILE_BYTES, true)
+            if (bytes == null) {
+                DebugLog.d(DebugArea.PHOTOS) { "Picture " + id.take(8) + ": too large or couldn't be read (" + ms(t0) + " ms)" }
+                throw IOException("That picture is too large or couldn't be read.")
+            }
+            val tRead = ms(t0)
+            val ok = makeCopies(bytes, thumb, preview)
+            DebugLog.d(DebugArea.PHOTOS) {
+                "Picture " + id.take(8) + ": read " + bytes.size / 1024 + " KB in " + tRead + " ms, copies " + (if (ok) "made" else "failed") + " in " + (ms(t0) - tRead) + " ms"
+            }
+            if (!ok) throw IOException("That picture couldn't be read.")
         }
     }
 

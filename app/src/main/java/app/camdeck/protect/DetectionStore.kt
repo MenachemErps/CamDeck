@@ -7,6 +7,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.camdeck.motion.LocalMotion
+import app.camdeck.util.DebugArea
+import app.camdeck.util.DebugLog
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -53,6 +55,9 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Saved pictures are the ones already on screen (at most about 640 px wide), compressed to JPEG quality 80: roughly
  * 30 to 100 KB each, so the whole folder stays within a few MB at the most (an estimate, not measured on the tablet).
+ *
+ * With "UniFi detection strip" switched on in Settings > Diagnostics > More logging ([DebugLog]), each save pass and the restore at start
+ * are written with their numbers. Off, that costs nothing.
  */
 object DetectionStore {
     private const val TAG = "Detections"
@@ -131,6 +136,7 @@ object DetectionStore {
             val items = DetectionIndex.keep(
                 DetectionIndex.decode(index.readText()), System.currentTimeMillis(), cfg.keepMinutes, DetectionIndex.perCamera(cfg.maxShown)
             )
+            DebugLog.d(DebugArea.STRIP) { "Restore: " + items.size + " saved detection(s) are within the keep time" }
             val fromProtect = ArrayList<Detection>()
             val fromTablet = ArrayList<Detection>()
             for (s in items) {
@@ -159,6 +165,7 @@ object DetectionStore {
                 null
             }
             if (img != null) savedRef[s.id] = img
+            else DebugLog.d(DebugArea.STRIP) { "Restore: the picture of " + s.id.take(8) + " couldn't be read" }
         }
         DetectionFocus.put(s.id, s.focus)
         return Detection(s.id, s.cameraId, s.cameraName, s.label, s.person, s.at, image = img, imageFailed = img == null)
@@ -171,6 +178,7 @@ object DetectionStore {
         try {
             val d = dir(app, create = true)
             if (d == null) {
+                DebugLog.d(DebugArea.STRIP) { "Save pass: the folder couldn't be made or opened" }
                 badPasses++
                 return
             }
@@ -207,6 +215,10 @@ object DetectionStore {
                     if (picture) savedRef[det.id] = img else savedRef.remove(det.id)
                 }
                 saved += SavedDetection(det.id, det.cameraId, det.cameraName, det.label, det.person, det.at, picture, DetectionFocus.of(det.id))
+            }
+            DebugLog.d(DebugArea.STRIP) {
+                "Save pass: " + all.size + " in memory, " + inWindow.size + " within the keep time, " + grouped.size + " UniFi after '" +
+                    DetectionGroupPrefs.mode.value.key + "' grouping, " + candidates.size + " ready, kept " + kept.size + "; pictures tried " + tried + ", written " + wrote
             }
             savedRef.keys.retainAll(kept.map { it.id }.toSet())
             if (!writeIndex(d, saved)) {

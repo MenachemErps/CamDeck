@@ -21,6 +21,9 @@ import java.util.concurrent.Executors
  * queued is lost.
  *
  * Every message goes through [LogRedactor] first, so a camera login, an API key or a token never reaches the log, the screen or an export.
+ *
+ * Detailed, per-area logging that is off unless switched on lives in [DebugLog] (Settings > Diagnostics > More logging); it is started
+ * from [init] and keeps its own log, so it can never push this one's lines out.
  */
 object EventLog {
     private const val MAX_LINES = 500
@@ -46,6 +49,11 @@ object EventLog {
             } catch (_: Exception) {
             }
             _flow.value = lines.toList()
+        }
+        // Outside the lock above, and guarded: the detailed log can never stop this one from starting.
+        try {
+            DebugLog.init(context)
+        } catch (_: Throwable) {
         }
     }
 
