@@ -4,9 +4,11 @@ CamDeck has three separate PINs. Each one has its own storage and its own keypad
 
 | PIN | Opens | Kept in | How | Set in |
 |---|---|---|---|---|
-| Settings PIN | Settings, and editing the home screen | main settings (`Prefs`, `AppSettings.pin`) | plain text in the app's private storage | Settings \u2192 Always on \u2192 Pin & lock |
-| Lighting PIN | The Set Shabbos lighting tile (`ui/KasaTile.kt`) | `camdeck_lights` file (`lights/LightPin.kt`), kept out of Android backups | salted PBKDF2 hash only | Settings \u2192 Always on \u2192 Pin & lock |
-| Zemer PIN | The Zemer tab of the music player | music cache (`zemer/ZemerPrefs.kt`) | salted PBKDF2 hash only | Settings \u2192 Music \u2192 Zemer |
+| Settings PIN | Settings, and editing the home screen | main settings (`Prefs`, `AppSettings.pin`) | plain text in the app's private storage | Settings → Always on → Pin & lock |
+| Lighting PIN | The Set Shabbos lighting tile (`ui/KasaTile.kt`) | `camdeck_lights` file (`lights/LightPin.kt`), kept out of Android backups | salted PBKDF2 hash only | Settings → Always on → Pin & lock |
+| Zemer PIN | The Zemer tab of the music player | music cache (`zemer/ZemerPrefs.kt`) | salted PBKDF2 hash only | Settings → Music → Zemer |
+
+The Settings PIN and the lighting PIN are each typed twice (a second field, *Type it again*) and only saved when the two match, so a mistyped digit can't lock you out.
 
 ## Lighting PIN
 

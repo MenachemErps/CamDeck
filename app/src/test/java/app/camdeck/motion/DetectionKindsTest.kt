@@ -39,16 +39,46 @@ class DetectionKindsTest {
     }
 
     @Test
-    fun aDoubtfulMovementIsKeptByTheOrderOfPriority() {
-        // A person wins over an animal, an animal over a vehicle, whatever the confidences.
+    fun aStrongPersonWordBeatsAnAnimalWhateverTheConfidences() {
         assertEquals(Kind.PERSON, DetectionKinds.classify(listOf("Dog" to 0.95f, "Face" to 0.46f)))
+        assertEquals(Kind.PERSON, DetectionKinds.classify(labels("Dog", "Smile")))
+    }
+
+    @Test
+    fun anAnimalBeatsAVehicle() {
         assertEquals(Kind.ANIMAL, DetectionKinds.classify(listOf("Car" to 0.95f, "Cat" to 0.46f)))
+    }
+
+    @Test
+    fun aBodyPartWordAloneDoesNotMakeADogAPerson() {
+        assertEquals(Kind.ANIMAL, DetectionKinds.classify(labels("Dog", "Leg", "Fur")))
+        assertEquals(Kind.ANIMAL, DetectionKinds.classify(labels("Hand", "Carnivore")))
+    }
+
+    @Test
+    fun aBodyPartOrClothingWordWithNoAnimalStillMeansAPerson() {
+        assertEquals(Kind.PERSON, DetectionKinds.classify(labels("Hand")))
+        assertEquals(Kind.PERSON, DetectionKinds.classify(labels("Clothing", "Wheel")))
+        assertEquals(Kind.PERSON, DetectionKinds.classify(labels("Leg", "Car")))
+    }
+
+    @Test
+    fun darknessAndColourAloneSayNothingSoTheDetectionIsKept() {
+        assertEquals(Kind.NONE, DetectionKinds.classify(labels("Darkness", "Night")))
+        assertEquals(Kind.NONE, DetectionKinds.classify(labels("Black")))
+        assertEquals(Kind.NONE, DetectionKinds.classify(labels("Monochrome", "Black and white", "Pattern")))
+    }
+
+    @Test
+    fun darknessWithARealThingIsStillOther() {
+        assertEquals(Kind.OTHER, DetectionKinds.classify(labels("Darkness", "Tree")))
     }
 
     @Test
     fun caseAndSpacesDoNotMatter() {
         assertEquals(Kind.PERSON, DetectionKinds.classify(listOf("  PERSON " to 0.8f)))
         assertEquals(Kind.ANIMAL, DetectionKinds.classify(listOf("dog BREED" to 0.8f)))
+        assertEquals(Kind.NONE, DetectionKinds.classify(listOf(" DARKNESS " to 0.8f)))
     }
 
     @Test

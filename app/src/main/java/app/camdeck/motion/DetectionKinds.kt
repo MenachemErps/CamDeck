@@ -7,9 +7,16 @@ package app.camdeck.motion
  * list that is guaranteed to hold the word "Person". So a kind is decided by whether ANY label is in one of the word lists below.
  * The lists are educated guesses at ML Kit's wording, to be tuned from the lines the app writes to Settings \u2192 Diagnostics.
  *
- * Priority: a person wins over an animal, an animal over a vehicle, whatever the confidences are, so a doubtful movement is kept
- * rather than ignored. [Kind.OTHER] means things were recognised and none was a person, animal or vehicle (plants, sky, shadows,
- * objects); [Kind.NONE] means nothing was recognised at all. Only OTHER is ever a reason to ignore a movement.
+ * Order, so a doubtful movement is kept and named rather than ignored:
+ *  1. a **strong** person word (Person, Face, Smile, ...) means [Kind.PERSON];
+ *  2. otherwise an animal word means [Kind.ANIMAL]. A body-part or clothing word (Leg, Hand, Clothing ...) is only a **weak** person
+ *     word: a dog can be labeled "Leg", so a weak word alone doesn't beat an animal word;
+ *  3. otherwise a weak person word means [Kind.PERSON];
+ *  4. otherwise a vehicle word means [Kind.VEHICLE].
+ *
+ * [Kind.OTHER] means things were recognised and none was a person, animal or vehicle (plants, sky, objects); [Kind.NONE] means nothing
+ * was recognised, or only words that say nothing about what is there (Darkness, Night, Black, Monochrome ...: what an infrared
+ * night picture of a person can come back as). Only OTHER is ever a reason to ignore a movement.
  */
 object DetectionKinds {
     enum class Kind(val word: String) {
@@ -20,9 +27,11 @@ object DetectionKinds {
         NONE(""),
     }
 
-    private val PERSON_WORDS = setOf(
-        "person", "people", "human", "selfie", "crowd", "face", "head", "hair", "beard", "smile", "skin", "neck", "shoulder",
-        "arm", "leg", "hand", "finger", "clothing", "jacket", "coat", "hat", "shirt", "jeans", "trousers", "footwear",
+    private val STRONG_PERSON_WORDS = setOf("person", "people", "human", "selfie", "crowd", "face", "beard", "smile")
+
+    private val WEAK_PERSON_WORDS = setOf(
+        "head", "hair", "skin", "neck", "shoulder", "arm", "leg", "hand", "finger",
+        "clothing", "jacket", "coat", "hat", "shirt", "jeans", "trousers", "footwear",
     )
 
     private val ANIMAL_WORDS = setOf(
@@ -34,14 +43,22 @@ object DetectionKinds {
         "car", "vehicle", "motor vehicle", "land vehicle", "truck", "van", "bus", "bicycle", "motorcycle", "wheel", "tire", "license plate",
     )
 
+    /** Words that say nothing about what is in the picture (the light, the colour, the texture), so they can't be a reason to ignore it. */
+    private val UNINFORMATIVE_WORDS = setOf(
+        "darkness", "night", "black", "monochrome", "black and white", "white", "grey", "gray", "blur", "pattern", "texture",
+        "light", "lighting", "atmosphere",
+    )
+
     /** [labels] are (text, confidence) as ML Kit gave them, already above its own confidence floor. */
     fun classify(labels: List<Pair<String, Float>>): Kind {
         if (labels.isEmpty()) return Kind.NONE
         val names = labels.map { it.first.trim().lowercase() }
         return when {
-            names.any { it in PERSON_WORDS } -> Kind.PERSON
+            names.any { it in STRONG_PERSON_WORDS } -> Kind.PERSON
             names.any { it in ANIMAL_WORDS } -> Kind.ANIMAL
+            names.any { it in WEAK_PERSON_WORDS } -> Kind.PERSON
             names.any { it in VEHICLE_WORDS } -> Kind.VEHICLE
+            names.all { it in UNINFORMATIVE_WORDS } -> Kind.NONE
             else -> Kind.OTHER
         }
     }

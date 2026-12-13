@@ -54,6 +54,7 @@ import app.camdeck.motion.MotionZone
 import app.camdeck.protect.ProtectPrefs
 import app.camdeck.protect.StripSide
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.hypot
@@ -165,7 +166,7 @@ private fun MotionCameraCard(cam: CameraConfig, cfg: MotionCamera, status: Strin
             }
             Hint("Checks are light: a small copy of the picture already on screen, a few times a second, and they slow down by themselves if the tablet is busy.")
             ThinDivider()
-            MotionAreaEditor(cam, cfg)
+            MotionAreaEditor(cam, cfg, status)
         }
     }
 }
@@ -175,17 +176,27 @@ private fun frac(o: Offset, box: IntSize): Offset =
     else Offset((o.x / box.width).coerceIn(0f, 1f), (o.y / box.height).coerceIn(0f, 1f))
 
 @Composable
-private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera) {
+private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, status: String) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     var picture by remember { mutableStateOf<ImageBitmap?>(null) }
+    // The detector saves its first picture at its first successful check and a fresh one every minute. Until there is one, the file is
+    // looked for every few seconds (one cheap file check), so the picture appears here by itself once the camera has been on the home
+    // screen for a moment. With a picture, it is read once, and again each time Refresh picture is pressed.
     LaunchedEffect(cam.id, tick) {
-        picture = withContext(Dispatchers.IO) {
-            try {
-                BitmapFactory.decodeFile(LocalMotion.previewFile(context, cam.id).path)?.asImageBitmap()
-            } catch (_: Throwable) {
-                null
+        while (true) {
+            val p = withContext(Dispatchers.IO) {
+                try {
+                    BitmapFactory.decodeFile(LocalMotion.previewFile(context, cam.id).path)?.asImageBitmap()
+                } catch (_: Throwable) {
+                    null
+                }
             }
+            if (p != null) {
+                picture = p
+                break
+            }
+            delay(3_000)
         }
     }
     var mode by remember { mutableStateOf(Draw.NONE) }
@@ -196,7 +207,13 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera) {
     Hint("With no zone and no line, the whole picture is watched. Zones (up to $MOTION_MAX_ZONES): movement inside any of them counts. Line: something crossing it counts, and the arrows show which way.")
     val pic = picture
     if (pic == null) {
-        Hint("No picture yet. Leave this camera on the display for a minute with detection on, then come back and press Refresh picture.")
+        Hint(
+            if (status.isBlank()) {
+                "Add a zone and Add a line need a picture of this camera to draw on. Detection only runs while this camera is on the home screen, and it saves its first picture at its first check: go back to the display, wait a few seconds, then come back here. The picture then appears by itself."
+            } else {
+                "Add a zone and Add a line need a picture of this camera to draw on, and there isn't one yet. Detection says: $status. The picture appears here by itself a few seconds after its first successful check."
+            }
+        )
     } else {
         Box(
             Modifier

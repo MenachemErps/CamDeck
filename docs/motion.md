@@ -22,13 +22,30 @@ For cameras that aren't UniFi Protect. Off for every camera until switched on in
 - The wait between checks is at least four times what the last check cost, up to 4 s.
 - It waits while the app is in the background, or the camera isn't live or on screen.
 
+## Drawing zones and the line
+
+The zone and line editor draws on a small picture the detector saves from the camera. The detector only runs **while the camera is on the home screen**, and it saves its first picture at its **first successful check** (a few seconds), then a fresh one every minute. So after switching detection on for a camera: go back to the display, wait a few seconds, return to Settings → Cameras and the picture appears by itself (the editor looks for it every 3 seconds while there is none; *Refresh picture* reloads it). Until there is one, *Add a zone* and *Add a line* are greyed out, and the text above them says why and shows the detector's status line ("Waiting for a live picture from the camera", "Paused while the app is in the background", "Can't read the picture: …"). The picture file is written whole and then renamed, so the editor never reads half of it.
+
 ## What moved (optional, off by default)
 
 Settings → Cameras → Movement detection on this tablet → **What moved**, three separate switches. They use Google ML Kit's image labeling, which is already in the app for the Photo check (nothing is added to the app), run on the tablet, and send nothing anywhere. They apply to movement the tablet finds itself, not to UniFi detections.
 
 1. **Tell what moved.** After a movement is found, the moving part is looked at and the detection says Person, Animal or Vehicle instead of Motion ("Person (line)" for a line crossing). It is added to the strip first and renamed a moment later, so the strip never waits for it.
 2. **Zoom the small picture onto the movement.** The analyzer reports the box around the biggest moving blob (inside the zones, when zones are drawn). The thumbnail shows that box with 60% of its size added on every side, at least 40% of the picture either way, in the thumbnail's own 16:9 shape; when that would be 85% or more of the picture, the whole picture is shown. The big picture that opens on a tap is always the whole frame. Only a *view* is stored (four numbers per detection, saved with the other saved detections), never a second picture.
-3. **Ignore movement that is only plants, shadows or objects.** Needs (1). Only when things were recognised in the moving part and none of them was a person, animal or vehicle is the detection dropped. If nothing was recognised, if the look failed, timed out or was skipped because another was running, the detection is kept. Dropping happens before it is shown, so it waits for the look (at most 4 s); without this switch the look never delays anything.
+3. **Ignore movement that is only plants, shadows or objects.** Needs (1). Only when things were recognised in the moving part and none of them was a person, animal or vehicle is the detection dropped. If nothing was recognised, if the look failed, timed out or was skipped because another was running, the detection is kept. Dropping happens before it is shown, so it waits for the look (at most 4 s); without this switch the look never delays anything. **An ignored movement does not start the quiet time**: the next movement may be looked at about 3 seconds later, so a person arriving right after a shadow is still reported. The log says the first ignored movement and then every 25th ("movement ignored … 25 so far"), so a swaying branch doesn't fill Diagnostics.
+
+### How the labels become Person, Animal or Vehicle
+
+`DetectionKinds.classify`, in this order, from the label words (case and spaces don't matter):
+
+1. a **strong** person word (Person, People, Human, Selfie, Crowd, Face, Beard, Smile) → Person;
+2. an animal word (Dog, Cat, Bird, Fur, Carnivore, …) → Animal. A body-part or clothing word (Leg, Hand, Arm, Clothing, Jacket, Hat …) is only a **weak** person word, because a dog can be labeled "Leg", so a weak word alone does not beat an animal word;
+3. a weak person word → Person;
+4. a vehicle word (Car, Wheel, Truck, …) → Vehicle;
+5. only words that say nothing about what is there (Darkness, Night, Black, Monochrome, Black and white, Blur, Pattern, Texture, Light, …) → *nothing recognised*, so the detection is kept (an infrared night picture of a person can come back as just these);
+6. anything else (Tree, Grass, Sky, Leaf, …) → *only plants, shadows or objects*, the one case the third switch drops.
+
+The lists are educated guesses at ML Kit's wording and are meant to be tuned from the Diagnostics lines.
 
 ### How it can't hurt anything
 
@@ -49,7 +66,7 @@ Google publishes no figures for ML Kit's labeling, and none were measured here. 
 - ML Kit's own object detector only sorts things into broad groups (home goods, fashion, food, plants, places) and is not used.
 - UniFi detections are not zoomed: the public UniFi API gives no box, and without a separate person detector there is nothing to draw one from. Protect already says Person, Vehicle or Animal itself.
 - Faces are not detected or recognised (decided against).
-- The word lists in `DetectionKinds` are educated guesses at ML Kit's label wording (there is no list that is guaranteed to hold "Person"). They are meant to be tuned from the Diagnostics lines. Night pictures from infrared cameras may be labeled poorly; check before relying on the third switch.
+- Night pictures from infrared cameras may be labeled poorly; check before relying on the third switch.
 
 ## Not verified on a device
 
