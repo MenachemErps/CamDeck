@@ -67,7 +67,9 @@ import javax.crypto.spec.GCMParameterSpec
  * pictures such as swimming or bath time. Only that album's list of picture ids is read (GET /api/albums/{id}, needs
  * album.read), each time the photo list is updated. It fails closed: while the album's ids have never been read, no
  * photos are shown at all (the list and the saved pictures are cleared), so a picture from it can't slip through.
- * Once read, the saved ids are used if a later read fails.
+ * Once read, the saved ids are used if a later read fails, and the problem is shown in Settings ([privateProblem]):
+ * "no longer exists" when Immich says the album is gone (deleted, or this key can no longer see it), otherwise the
+ * reason. The pictures that were in it stay off the dashboard until you choose again or stop using it.
  *
  * Either way nothing else in the library can be reached from CamDeck: there is no browsing, no originals, and [image]
  * refuses any picture that is not in the current list.
@@ -160,6 +162,7 @@ object ImmichMemories {
     private const val NIGHT_END = 5
     private const val NEEDS_READ = "To find photos by Hebrew date, the API key also needs the asset.read permission (Immich \u2192 Account settings \u2192 API keys)."
     private const val NEEDS_ALBUM = "To keep an album off the dashboard, the API key also needs the album.read permission (Immich \u2192 Account settings \u2192 API keys)."
+    private const val NO_ALBUM = "That album no longer exists in Immich, or this API key can't see it any more."
     /** Written in two parts so upload tools that rewrite web addresses leave this line alone. */
     private const val SCHEME_SEP = ":" + "//"
 
@@ -174,6 +177,9 @@ object ImmichMemories {
     private val _privateAlbum = MutableStateFlow<Album?>(null)
     /** The album whose pictures are never shown, or null. Call [privateAlbumNow] once so it is read from the tablet. */
     val privateAlbum: StateFlow<Album?> = _privateAlbum
+    private val _privateProblem = MutableStateFlow("")
+    /** Why the private album couldn't be read at the last update ("" = it was read fine). Shown in Settings \u2192 Photos. */
+    val privateProblem: StateFlow<String> = _privateProblem
     private val lock = Mutex()
     private val preloadLock = Mutex()
     private val keyLock = Any()
@@ -427,11 +433,18 @@ object ImmichMemories {
             val updated = Album(album.id, name, ids.size)
             _privateAlbum.value = updated
             Prefs.putCache(PRIVATE_ALBUM_KEY, JSONObject().put("id", updated.id).put("name", updated.name).put("n", updated.count).toString())
+            _privateProblem.value = ""
         }
     }
 
-    private fun albumError(e: Throwable): String =
-        if (e is HttpException && (e.code == 401 || e.code == 403)) NEEDS_ALBUM else friendly(e)
+    /** Immich answers 400 ("not found or no access") or 404 for an album id that doesn't exist (deleted) or this key can't see. */
+    private fun albumMissing(e: Throwable): Boolean = e is HttpException && (e.code == 400 || e.code == 404)
+
+    private fun albumError(e: Throwable): String = when {
+        albumMissing(e) -> NO_ALBUM
+        e is HttpException && (e.code == 401 || e.code == 403) -> NEEDS_ALBUM
+        else -> friendly(e)
+    }
 
     /** The albums on the server (yours and shared with you), for choosing the private album. Returns the list, or an error line. */
     suspend fun listAlbums(): Pair<List<Album>, String?> = withContext(Dispatchers.IO) {
@@ -447,7 +460,8 @@ object ImmichMemories {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            emptyList<Album>() to albumError(e)
+            // Listing all albums: a 400/404 here is not "album missing".
+            emptyList<Album>() to if (e is HttpException && (e.code == 401 || e.code == 403)) NEEDS_ALBUM else friendly(e)
         }
     }
 
@@ -460,6 +474,7 @@ object ImmichMemories {
         loadPrivate()
         synchronized(privateLock) {
             _privateAlbum.value = album
+            _privateProblem.value = ""
             privateIds = emptySet()
             privateIdsAlbum = ""
             Prefs.removeCache(PRIVATE_IDS_KEY)
@@ -475,7 +490,8 @@ object ImmichMemories {
         val base = cleanUrl(ExtraPrefs.current.immichUrl)
         val key = apiKey()
         if (base.isEmpty() || key == null) {
-            blankList(context, "Save the Immich address and API key, then choose the album again.")
+            _privateProblem.value = "Save the Immich address and API key, then choose the album again."
+            blankList(context, _privateProblem.value)
             return "Save the API key first."
         }
         return try {
@@ -488,7 +504,8 @@ object ImmichMemories {
         } catch (e: Exception) {
             EventLog.log("Photos", "Couldn't read the private album: ${e.javaClass.simpleName}")
             val why = albumError(e)
-            blankList(context, "Couldn't read the album kept off the dashboard: $why")
+            _privateProblem.value = "Couldn't read \u201C${album.name}\u201D: $why No photos are shown until it can be read."
+            blankList(context, _privateProblem.value)
             "Couldn't read that album: $why No photos are shown until it can be read."
         }
     }
@@ -757,7 +774,8 @@ object ImmichMemories {
      * mode: a different Hebrew date (at midnight), different settings, 24 hours old, or [force].
      *
      * With a private album chosen, its picture ids are read first. If that fails and they were never read for this album,
-     * every picture is taken off the dashboard (fail closed) until they can be read.
+     * every picture is taken off the dashboard (fail closed) until they can be read. If they were read before (for
+     * example the album was deleted since), the saved ids keep those pictures off and [privateProblem] says why.
      *
      * Once the new list is shown it stays: a failure afterwards (saving it, cleaning the folder, a thumbnail) is only logged.
      * Before, such a failure put the old list back on screen with an error.
@@ -797,13 +815,19 @@ object ImmichMemories {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    EventLog.log("Photos", "Couldn't read the private album: ${e.javaClass.simpleName}")
+                    EventLog.log("Photos", "Couldn't read the private album: ${e.javaClass.simpleName}" + if (albumMissing(e)) " (album gone)" else "")
                     if (privateIdsAlbum != album.id) {
-                        blankList(context, "Couldn't read the album kept off the dashboard: " + albumError(e) +
-                            " No photos are shown until it can be read.")
+                        _privateProblem.value = "Couldn't read \u201C${album.name}\u201D: " + albumError(e) + " No photos are shown until it can be read."
+                        blankList(context, _privateProblem.value)
                         return
                     }
-                    // Read before: the saved ids are used.
+                    // Read before: the saved ids keep its pictures off, and Settings says what's wrong.
+                    _privateProblem.value = if (albumMissing(e)) {
+                        "\u201C${album.name}\u201D no longer exists in Immich (or this API key can't see it). The ${privateIds.size} " +
+                            "pictures that were in it are still kept off the dashboard. Choose an album again, or tap Stop using it."
+                    } else {
+                        "Couldn't read \u201C${album.name}\u201D just now: " + albumError(e) + " Its last saved list of pictures is still kept off."
+                    }
                 }
                 // Anything from the album that is still on screen goes now, even if the download below fails.
                 dropFromList(context, privateIds)
@@ -824,7 +848,8 @@ object ImmichMemories {
                 _state.value = shown.copy(loading = false, status = why + if (shown.photos.isNotEmpty()) " Showing the last saved photos." else "")
                 return
             }
-            val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew)
+            val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew,
+                status = _privateProblem.value)
             _state.value = next
             try {
                 persist(next, sig)

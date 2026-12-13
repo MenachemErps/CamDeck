@@ -392,6 +392,7 @@ fun ImmichSettings() {
     val keyTick by ImmichMemories.keyTick.collectAsState()
     val hiddenN by ImmichMemories.hiddenCount.collectAsState()
     val privAlbum by ImmichMemories.privateAlbum.collectAsState()
+    val privProblem by ImmichMemories.privateProblem.collectAsState()
     LaunchedEffect(Unit) {
         ImmichMemories.loadHiddenCount()
         ImmichMemories.privateAlbumNow()
@@ -468,6 +469,9 @@ fun ImmichSettings() {
                 ?: "No album chosen.",
             color = Palette.Text, style = MaterialTheme.typography.bodyLarge
         )
+        if (privAlbum != null && privProblem.isNotBlank()) {
+            Text(privProblem, color = colors.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+        }
         FlowRowSimple(listOf<@Composable () -> Unit>(
             { OutlinedButton(onClick = {
                 albumBusy = true
@@ -519,8 +523,8 @@ fun ImmichSettings() {
             "CamDeck can't tell what is in a picture by itself. Put the pictures that are only for the family (swimming, bath time " +
                 "and the like) into one album in Immich, for example \u201CNot on dashboard\u201D, and choose it here. CamDeck reads only that " +
                 "album's list of pictures, each time it updates the photos, and never shows any of them. Pictures you add to the album " +
-                "later go at the next update (or tap Refresh now). If the album can't be read, the photos aren't updated until it can, " +
-                "so nothing from it slips through. The API key needs album.read for this."
+                "later go at the next update (or tap Refresh now). If the album can't be read the first time, no photos are shown until " +
+                "it can. If it is deleted later, the pictures that were in it stay off and this card says so. The API key needs album.read for this."
         )
     }
     SectionHeader("Hidden pictures")
