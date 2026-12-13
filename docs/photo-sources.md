@@ -10,7 +10,7 @@ Settings \u2192 Photos \u2192 **Photo source**. The photo card and the photo vie
 
 Changing the source starts the list afresh (the old pictures are deleted from the tablet, the new set is made). A choice that isn't finished (no share, no folder) says what is missing on the card.
 
-**Not supported: Google Photos.** Google stopped letting apps read a person's whole Google Photos library on March 31, 2025: an app can now only list and search what the app itself added, and the rest is a picker where the person chooses photos by hand, which needs a Google sign-in and Google's app verification (https and Google's own developer pages describe this). A wall display that picks pictures by date by itself can't be built on that, so Google Photos is left out. If your pictures are in Google Photos, one way is to get a copy into a folder (for example with Google Takeout or a sync tool you trust) and point one of the folder sources above at it. That route has not been tried here.
+**Not supported: Google Photos.** Google stopped letting apps read a person's whole Google Photos library on March 31, 2025: an app can now only list and search what the app itself added. What is left is a picker where the person chooses photos by hand, which needs a Google sign-in and Google's app verification (Google's developer pages for the Photos APIs describe this). A wall display that finds the right pictures by date on its own can't be built on that, so Google Photos is left out. If your pictures are in Google Photos, one way is to get a copy into a folder (for example with Google Takeout or a sync tool you trust) and point one of the folder sources above at it. That route has not been tried here.
 
 ## What the folder sources do
 

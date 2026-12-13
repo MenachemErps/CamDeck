@@ -9,7 +9,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Random
 
 /**
- * Where the photo card gets its pictures (Settings \u2192 Photos \u2192 Pictures from). Immich is how it always worked and stays the default;
+ * Where the photo card gets its pictures (Settings \u2192 Photos \u2192 Photo source). Immich is how it always worked and stays the default;
  * the two folder sources do nothing at all unless chosen.
  */
 enum class PhotoSource(val key: String) {
