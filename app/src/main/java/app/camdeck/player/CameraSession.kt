@@ -89,6 +89,8 @@ data class VideoHealth(
  * [overlay]: the picture is drawn on top of another camera (the small second camera), so the player uses a video
  * surface that stays above the main one (see [VlcStreamPlayer] and [ExoStreamPlayer]).
  *
+ * While running, the session is listed in [LiveSessions] so other features (movement detection) can find its picture.
+ *
  * Threading: every field here is only touched on the main thread. Player callbacks are re-posted to
  * the main thread, and the players move their own blocking work off it.
  */
@@ -208,6 +210,7 @@ class CameraSession(
     fun start() {
         if (running || released) return
         running = true
+        try { LiveSessions.add(this) } catch (_: Throwable) {}
         attempts = 0
         EventLog.log(tag, "Starting ${camera.engine} stream ${NetUtil.redact(url)}")
         NetBudget.holdWifi(appContext, budgetKey)
@@ -221,6 +224,7 @@ class CameraSession(
     fun stop() {
         if (!running) return
         running = false
+        try { LiveSessions.remove(this) } catch (_: Throwable) {}
         awaitingPlayer = false
         retryJob?.cancel()
         watchdogJob?.cancel()
