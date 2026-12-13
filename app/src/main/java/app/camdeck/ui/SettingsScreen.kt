@@ -626,6 +626,9 @@ private fun KioskSection(activity: MainActivity, s: AppSettings) {
             }
         }
         Hint("Forgot it? From a computer: adb shell am broadcast -a app.camdeck.RESET_PIN -n app.camdeck/.kiosk.AdminCommandReceiver")
+        ThinDivider()
+        // Its own PIN for the lights, kept by the lights code (lights/LightPin.kt); this is only its settings card.
+        LightPinSettings()
     }
     SectionHeader("Device-owner kiosk (advanced)")
     SettingsCard {
