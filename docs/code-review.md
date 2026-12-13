@@ -1,8 +1,8 @@
 # Code review, Dec 13
 
-The owner asked for a review of the whole app for bugs and stability. This page says what was actually read and what was not, so the next review can pick up where this one stopped. It is a reading review: nothing here was run on a tablet, and the compiler and unit tests (CI) are the only machine checks. There have been five passes (after #204, after #208, after #210, after #211 and after #212).
+The owner asked for a review of the whole app for bugs and stability. This page says what was actually read and what was not, so the next review can pick up where this one stopped. It is a reading review: nothing here was run on a tablet, and the compiler and unit tests (CI) are the only machine checks. There have been six passes (after #204, after #208, after #210, after #211, after #212 and after #213).
 
-The owner said on Dec 13 that for now the lights are still run from the Tapo / Kasa app (its shortcut and its own settings), not from CamDeck's lighting rules. So the fourth and fifth passes left the lighting code alone and went to what is in daily use.
+The owner said on Dec 13 that for now the lights are still run from the Tapo / Kasa app (its shortcut and its own settings), not from CamDeck's lighting rules. So the fourth, fifth and sixth passes left the lighting code alone and went to what is in daily use.
 
 ## First pass (#205)
 
@@ -141,6 +141,30 @@ The owner said to continue. Two small files in daily use were read; one of them 
 - `ZemerRules.credits` splits on ", ", so an artist whose own name contains a comma and a space counts as two artists. It only makes the rule stricter (both parts must be approved), never looser.
 - The PBKDF2 hash uses 20,000 rounds, lower than today's advice for passwords, but the PIN is 4 to 8 digits, so its small number of possibilities dominates, and the keypad lockout is the real protection. The hash is only in the app's private storage.
 
+## Sixth pass (after #213)
+
+The owner said to continue. Four more files in daily use were read in full. **No code change was needed in any of them**, so this pass changes only this page.
+
+### Read in full
+
+`info/InviteScanner` (the photo-to-event scanner), `info/TorahBits` (the Fact, Vort and Kids buttons), `zemer/ZemerLibrary` (the approved artists' songs and how they are filed) and `ui/Dashboard` (the home screen: camera tiles, status overlays and the background refresh loops).
+
+### Checked and fine (no change)
+
+- `InviteScanner`: the scan is taken from the daily / monthly limit before anything is sent and given back when no service answered (also when the scan is cancelled or the photo can't be read); a very large photo that runs the tablet out of memory becomes a plain message instead of closing the app; every key in use is scrubbed from every log line and error; a busy or failing service is skipped at once when backups remain, and only the last one is retried; the Hebrew date is converted on the tablet (the model only copies text), including the evening rule, a date that doesn't exist in that year, a printed weekday that disagrees with the date, an unprinted year (recomputed locally, never the model's), and a card whose Hebrew and civil dates disagree (the civil one is used and the review list says so); times with no AM/PM are flagged, a start before 7 AM is flagged, an end that is missing gets a default length by event type, and an event that would end after midnight is cut to 11:59 PM; nothing is saved until the user presses Save.
+- `TorahBits`: the daily limit is taken before the request and refunded on any failure including a cancelled one, so two quick taps can't both get through; the count and the saved answers are kept per day (fact by Hebrew date, vort by week, kids by day); an empty or unreadable answer is refunded and says so; recent titles are sent so the same fact isn't repeated; every provider is tried in order and a busy one is skipped at once when backups remain. The kids' prompt keeps its content rules.
+- `ZemerLibrary`: the list is changed by atomic updates on the newest list from every job (the sync, filing of learned albums, un-approving), saves are one at a time and write the newest list, a saved list is filtered by the approved list when loaded, switching Zemer back on shows the saved copy, an artist un-approved loses its songs at once on screen and on disk, and a sync that fails for part of Zemer keeps the last songs for those parts. Probing and album searches are capped per sync and per container (6 probes, 4 album searches, each container at most every 12 hours and each album search every 3 days).
+- `Dashboard`: each refresh loop (weather every 20 minutes, calendar every 5, zmanim checked every minute and downloaded every 6 hours or on a new day, Hebcal every 3 hours, update check every 6 hours or hourly while an update waits for Shabbos to end) runs its step inside `guarded`, so one failure is logged and retried and never ends the loop; each waits for the cameras to settle first (`NetBudget.awaitQuiet`); coming back from Settings or a network blip doesn't re-download fresh data; a new player is made after the app has been in the background (the old surface is dead); the LIVE dot blinks once a second only while live, and the frozen frame's pulse is read only while drawing.
+
+### Small things noticed and left alone
+
+None is worth re-sending a large file for.
+
+- `InviteScanner.resolve`: the review line "It ends after midnight" is also shown when the printed end time is exactly the start time. The event is still saved correctly (end set to 11:59 PM); only the sentence is slightly wrong.
+- `InviteScanner.prepareImage`: if the second, smaller copy can't be made after the stored copy was written, the stored copy stays as an orphan until `cleanupOrphans` removes it (it removes any invitation photo no event uses that is older than an hour). The same cleanup would also remove the photo of an unsaved draft that has been open for more than an hour if another scan starts.
+- `TorahBits.vortKey` files a vort under the Friday on or before the date, while the vort is written for the coming Shabbos. On a Friday (the normal case) these agree. On another weekday in vort test mode the vort is saved under the previous Friday and is replaced on the next one. Harmless.
+- `Dashboard`: the Hebcal loader tries to download even when the tablet is offline, writing one failure line every 3 hours (and after each network change). Harmless.
+
 ### Still not read
 
-The invitation scanner and OCR (`info/InviteScanner`, `InviteOcr`), `info/TorahBits`, `zemer/ZemerLibrary` (28 KB), `ZemerAlbums`, `ZemerPlan`, `ZemerPrefs`, `music/MusicCache`, `NetTags`, `BluetoothAudio`, `lights/LightSync`, `LegacyPlan`, `SmartRules`, `TpLinkClient`, `KeyVaultCrypto`, the CD ripper's drive code, the video player wrappers, `motion/FrameGrabber`, the rest of `NetShares.kt`, and most of the Compose screens. Nothing here was run on a tablet or against a console, a share, a switch or an Immich server.
+The rest of the Compose screens (about 55 files; the largest are `Panels` 51 KB, `SettingsScreen` 50 KB, `LightRulesScreen` 43 KB, `MusicViews` 39 KB, `InviteScan` 37 KB, `MusicLibrary` 37 KB, `ShabbosLightingScreen` 36 KB, `Details` 35 KB, `HomeGrid` 33 KB, `ZmanimViews` 32 KB, `ZemerBrowse` 29 KB; `ImmichViews` was rewritten on Dec 13 and re-read then), the OCR reader (`info/InviteOcr`), `zemer/ZemerAlbums`, `ZemerPlan`, `ZemerPrefs`, `music/MusicCache`, `NetTags`, `BluetoothAudio`, `lights/LightSync`, `LegacyPlan`, `SmartRules`, `TpLinkClient`, `KeyVaultCrypto`, the CD ripper's drive code, the video player wrappers, `motion/FrameGrabber`, and the rest of `NetShares.kt`. Nothing here was run on a tablet or against a console, a share, a switch or an Immich server.
