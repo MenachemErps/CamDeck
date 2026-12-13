@@ -1,8 +1,8 @@
 # Code review, Dec 13
 
-The owner asked for a review of the whole app for bugs and stability. This page says what was actually read and what was not, so the next review can pick up where this one stopped. It is a reading review: nothing here was run on a tablet, and the compiler and unit tests (CI) are the only machine checks. There have been four passes (after #204, after #208, after #210, and after #211).
+The owner asked for a review of the whole app for bugs and stability. This page says what was actually read and what was not, so the next review can pick up where this one stopped. It is a reading review: nothing here was run on a tablet, and the compiler and unit tests (CI) are the only machine checks. There have been five passes (after #204, after #208, after #210, after #211 and after #212).
 
-The owner said on Dec 13 that for now the lights are still run from the Tapo / Kasa app (its shortcut and its own settings), not from CamDeck's lighting rules. So the fourth pass left the lighting code alone and went to what is in daily use.
+The owner said on Dec 13 that for now the lights are still run from the Tapo / Kasa app (its shortcut and its own settings), not from CamDeck's lighting rules. So the fourth and fifth passes left the lighting code alone and went to what is in daily use.
 
 ## First pass (#205)
 
@@ -117,6 +117,30 @@ The owner said to carry on, "whatever you think is better", and that the lights 
 - **A calendar copy that was removed can never be recreated.** Once an event's link points at a missing copy, even editing the event can't make a new one, and there is no "unlink" in the code that was read. That is the stated design ("never silently recreate"), but it means an event whose copy was lost for another reason (a calendar account reset) stays unsynced for good. Worth a decision from the owner: an "unlink and copy again" button.
 - `harvest()` in `ZemerRemote` reads up to 800 queue items on every queue or metadata change on the main thread; fine for normal albums, not measured on a big queue.
 
+## Fifth pass (after #212)
+
+The owner said to continue. Two small files in daily use were read; one of them had two real problems.
+
+### Read in full
+
+`zemer/ZemerRules` (who may play what, the PIN hash, the wrong-PIN lockout) and `info/CalendarRepository` (what the calendar card and the month view read from the tablet's calendars).
+
+### Found and fixed (`CalendarRepository`, now with the pure `CalendarRules`)
+
+1. **Yesterday's all-day events showed in the upcoming list until about 7 AM** (`refresh`). The list asks the calendar for everything from 12 hours back, so a timed event that began earlier and is still going is found. A timed event is then dropped once its end has passed, but an all-day event was kept whenever it was all-day, with no check that its day had passed. Android stores an all-day event as midnight to midnight in UTC, which in New York is the evening before, so yesterday's all-day event (a birthday, a holiday) was still inside the look-back until about 7 AM local time (8 AM in summer) and stayed on the card. `CalendarRules.stillUpcoming` keeps an all-day event until its last day has passed. This was found by reading the code and working it through; it has not been seen on the tablet.
+2. **Month-grid dots covered only the first day of a multi-day event** (`eventDays`). It marked the day the event began and nothing else, so a three-day trip had one dot while the month list (`monthEvents`) listed it on all three days, and an event that began before the month, such as a long holiday, had no dot in the month at all. It now marks every day of the month the event covers (`CalendarRules.daysIn`), reading all-day events in UTC and others in the tablet's zone, with an event's end excluded (one that ends at midnight doesn't mark the next day). Tests: `CalendarRulesTest` (including yesterday's all-day event, an event across the turn of the year, a Jan 1 event in a December query, an event that began months earlier, and a damaged event whose end is before its start).
+
+### Checked and fine (no change)
+
+- `ZemerRules`: an empty artist never plays on the strength of the approved list; a credit with several artists needs every one approved (or the whole credit to be an approved name); names are compared without direction marks and extra spaces; `mayPlay` is true when the guard is off, the PIN is in, the PIN holder started it, or the artist is approved. The PIN is only kept as a salted PBKDF2 hash, compared in constant time; the lockout steps match the docs (30, 60, 120, 240, then 300 s, counted per five wrong tries, and not counted while locked).
+- `CalendarRepository`: one refresh at a time (a slower, older one can't overwrite a newer list); a failed query is logged and leaves what was read; a tablet copy of a CamDeck event is hidden by its saved id and by title and start (by design); the month list reads all-day events in UTC and walks only the month's own days.
+
+### Left alone
+
+- `monthEvents` can add an event that begins the day after the month under that next day's date (the query window is a day wider on each side). It is harmless for the month list. It was left unchanged so the list's behaviour stays exactly as it was.
+- `ZemerRules.credits` splits on ", ", so an artist whose own name contains a comma and a space counts as two artists. It only makes the rule stricter (both parts must be approved), never looser.
+- The PBKDF2 hash uses 20,000 rounds, lower than today's advice for passwords, but the PIN is 4 to 8 digits, so its small number of possibilities dominates, and the keypad lockout is the real protection. The hash is only in the app's private storage.
+
 ### Still not read
 
-The invitation scanner and OCR (`info/InviteScanner`, `InviteOcr`), `info/CalendarRepository`, `info/TorahBits`, `zemer/ZemerLibrary` (28 KB), `ZemerAlbums`, `ZemerPlan`, `ZemerRules`, `ZemerPrefs`, `music/MusicCache`, `NetTags`, `BluetoothAudio`, `lights/LightSync`, `LegacyPlan`, `SmartRules`, `TpLinkClient`, `KeyVaultCrypto`, the CD ripper's drive code, the video player wrappers, `motion/FrameGrabber`, the rest of `NetShares.kt`, and most of the Compose screens. Nothing here was run on a tablet or against a console, a share, a switch or an Immich server.
+The invitation scanner and OCR (`info/InviteScanner`, `InviteOcr`), `info/TorahBits`, `zemer/ZemerLibrary` (28 KB), `ZemerAlbums`, `ZemerPlan`, `ZemerPrefs`, `music/MusicCache`, `NetTags`, `BluetoothAudio`, `lights/LightSync`, `LegacyPlan`, `SmartRules`, `TpLinkClient`, `KeyVaultCrypto`, the CD ripper's drive code, the video player wrappers, `motion/FrameGrabber`, the rest of `NetShares.kt`, and most of the Compose screens. Nothing here was run on a tablet or against a console, a share, a switch or an Immich server.
