@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.camdeck.AppState
 import app.camdeck.data.AppSettings
 import app.camdeck.data.CameraConfig
 import app.camdeck.motion.DetectionLabeler
@@ -69,8 +71,9 @@ private val LINE_COLOR = Color(0xFFFFB74D)
 
 /**
  * Settings \u2192 Cameras \u2192 Movement detection on this tablet: for cameras that aren't UniFi Protect. Off for every
- * camera until switched on here. Zones and a trip line are drawn on a picture the detector saved from the camera.
- * Below the cameras, "What moved" holds the three optional ML Kit switches ([MotionAiCard]).
+ * camera until switched on here. Zones and a trip line are drawn on a picture of the camera: "Get a picture now" opens the camera
+ * for a few seconds and takes one ([MotionPictureGrab]); the detector also saves one by itself, once a minute, while the camera is
+ * on the home screen. Below the cameras, "What moved" holds the three optional ML Kit switches ([MotionAiCard]).
  */
 @Composable
 fun MotionDetectionSettings(s: AppSettings) {
@@ -88,7 +91,7 @@ fun MotionDetectionSettings(s: AppSettings) {
         return
     }
     s.cameras.forEach { cam ->
-        key(cam.id) { MotionCameraCard(cam, all[cam.id] ?: MotionCamera(), status[cam.id].orEmpty()) }
+        key(cam.id) { MotionCameraCard(cam, s, all[cam.id] ?: MotionCamera(), status[cam.id].orEmpty()) }
     }
     if (all.values.any { it.enabled }) MotionAiCard()
     if (!protect.enabled && all.values.any { it.enabled }) {
@@ -146,7 +149,7 @@ private fun MotionAiCard() {
 }
 
 @Composable
-private fun MotionCameraCard(cam: CameraConfig, cfg: MotionCamera, status: String) {
+private fun MotionCameraCard(cam: CameraConfig, s: AppSettings, cfg: MotionCamera, status: String) {
     SettingsCard {
         Text(cam.name, color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
         SwitchRow("Detect movement", "Off: nothing is analysed for this camera.", cfg.enabled) { v ->
@@ -166,7 +169,7 @@ private fun MotionCameraCard(cam: CameraConfig, cfg: MotionCamera, status: Strin
             }
             Hint("Checks are light: a small copy of the picture already on screen, a few times a second, and they slow down by themselves if the tablet is busy.")
             ThinDivider()
-            MotionAreaEditor(cam, cfg, status)
+            MotionAreaEditor(cam, cfg, s)
         }
     }
 }
@@ -176,13 +179,16 @@ private fun frac(o: Offset, box: IntSize): Offset =
     else Offset((o.x / box.width).coerceIn(0f, 1f), (o.y / box.height).coerceIn(0f, 1f))
 
 @Composable
-private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, status: String) {
+private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSettings) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     var picture by remember { mutableStateOf<ImageBitmap?>(null) }
-    // The detector saves its first picture at its first successful check and a fresh one every minute. Until there is one, the file is
-    // looked for every few seconds (one cheap file check), so the picture appears here by itself once the camera has been on the home
-    // screen for a moment. With a picture, it is read once, and again each time Refresh picture is pressed.
+    var grabbing by remember(cam.id) { mutableStateOf(false) }
+    var grabMsg by remember(cam.id) { mutableStateOf("") }
+    val activeGrab by PictureGrab.active.collectAsState()
+    // The editor's picture is a file: "Get a picture now" saves one, and the detector saves a fresh one once a minute while the camera is
+    // on the home screen. Until there is one, the file is looked for every few seconds (one cheap file check), so a picture saved by the
+    // detector appears here by itself. With a picture, it is read once, and again each time a new one has been taken.
     LaunchedEffect(cam.id, tick) {
         while (true) {
             val p = withContext(Dispatchers.IO) {
@@ -206,14 +212,14 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, status: Strin
     Text("Where to watch", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     Hint("With no zone and no line, the whole picture is watched. Zones (up to $MOTION_MAX_ZONES): movement inside any of them counts. Line: something crossing it counts, and the arrows show which way.")
     val pic = picture
-    if (pic == null) {
-        Hint(
-            if (status.isBlank()) {
-                "Add a zone and Add a line need a picture of this camera to draw on. Detection only runs while this camera is on the home screen, and it saves its first picture at its first check: go back to the display, wait a few seconds, then come back here. The picture then appears by itself."
-            } else {
-                "Add a zone and Add a line need a picture of this camera to draw on, and there isn't one yet. Detection says: $status. The picture appears here by itself a few seconds after its first successful check."
-            }
-        )
+    if (grabbing) {
+        MotionPictureGrab(cam, s, Modifier.padding(top = 4.dp).fillMaxWidth().aspectRatio(16f / 9f)) { ok, text ->
+            grabbing = false
+            grabMsg = text
+            if (ok) tick++
+        }
+    } else if (pic == null) {
+        Hint("Add a zone and Add a line draw on a picture of this camera. Press Get a picture now: CamDeck opens the camera for a few seconds, takes one and closes it again. (While detection runs on the home screen it also saves one by itself, once a minute.)")
     } else {
         Box(
             Modifier
@@ -277,14 +283,29 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, status: Strin
     if (mode != Draw.NONE) {
         Hint(if (mode == Draw.ZONE) "Drag on the picture to draw the zone." else "Drag on the picture from one end of the line to the other.")
     }
+    // Only one camera is opened at a time, from any card in Settings.
+    val startGrab = {
+        grabMsg = ""
+        grabbing = true
+        AppState.touch()
+    }
     Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (grabbing) {
+            OutlinedButton(onClick = { grabbing = false; grabMsg = "Cancelled." }) { Text("Cancel") }
+        } else if (pic == null) {
+            Button(onClick = startGrab, enabled = activeGrab.isEmpty() && mode == Draw.NONE) { Text("Get a picture now") }
+        } else {
+            OutlinedButton(onClick = startGrab, enabled = activeGrab.isEmpty() && mode == Draw.NONE) { Text("Get a fresh picture") }
+        }
+    }
+    if (grabMsg.isNotBlank()) Hint(grabMsg)
+    Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (mode == Draw.NONE) {
-            OutlinedButton(onClick = { mode = Draw.ZONE }, enabled = pic != null && cfg.zones.size < MOTION_MAX_ZONES) { Text("Add a zone") }
-            OutlinedButton(onClick = { mode = Draw.LINE }, enabled = pic != null) { Text(if (cfg.line == null) "Add a line" else "Redraw the line") }
+            OutlinedButton(onClick = { mode = Draw.ZONE }, enabled = pic != null && !grabbing && cfg.zones.size < MOTION_MAX_ZONES) { Text("Add a zone") }
+            OutlinedButton(onClick = { mode = Draw.LINE }, enabled = pic != null && !grabbing) { Text(if (cfg.line == null) "Add a line" else "Redraw the line") }
         } else {
             OutlinedButton(onClick = { mode = Draw.NONE; drag = null }) { Text("Cancel") }
         }
-        OutlinedButton(onClick = { tick++ }) { Text("Refresh picture") }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (cfg.zones.isNotEmpty()) {
