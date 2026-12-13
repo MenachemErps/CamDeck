@@ -452,14 +452,18 @@ fun CameraArea(
     val focused = cams.firstOrNull { it.id == focusedId }
     if (focused != null || cams.size == 1) {
         val cam = focused ?: cams[0]
-        CameraTile(
-            camera = cam,
-            url = cam.url,
-            settings = settings,
-            onTap = { if (cams.size > 1) onFocus(null) },
-            onLongPress = onOpenSettings,
-            modifier = modifier,
-        )
+        Box(modifier) {
+            CameraTile(
+                camera = cam,
+                url = cam.url,
+                settings = settings,
+                onTap = { if (cams.size > 1) onFocus(null) },
+                onLongPress = onOpenSettings,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Optional small second camera in a corner (Settings \u2192 Cameras). Its own player; draws nothing when off.
+            PipOverlay(cam.id, settings, Modifier.fillMaxSize())
+        }
         return
     }
     val cols = if (landscape) (if (cams.size <= 2) cams.size else ceil(Math.sqrt(cams.size.toDouble())).toInt()) else 1
