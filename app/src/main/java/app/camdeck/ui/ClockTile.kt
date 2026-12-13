@@ -1,5 +1,6 @@
 package app.camdeck.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,10 +31,17 @@ private const val INFO_MAX = 4
  * The clock tile of the home grid. The settings gear is not part of it any more: the grid draws it once in its top-right
  * corner, so the blocks here get the whole width. [setupIncomplete] is kept in the signature for the callers.
  *
- * Dec 12 layout (owner): the Hebrew date sits under the English date with a two-letter year ([ClockYear]). On the wide
- * clock the important calendar items (parsha, holiday, Rosh Chodesh, Chanukah day...) are small squared boxes to the
- * right of the time in the same block, and the fact / vort buttons sit at that block's end as round tinted icons, like
- * the weather icon. The tile never scrolls; when the lines don't fit they shrink ([ShrinkToFit]) instead of being cut off.
+ * Dec 12 layout (owner): the Hebrew date sits under the English date with a two-letter year ([ClockYear]); the tile never
+ * scrolls, and lines that don't fit shrink ([ShrinkToFit]) instead of being cut off.
+ *
+ * Wide clock (Dec 13, owner: "the Hebrew stuff is floating around in the box, not neat next to the date"): the time stands
+ * alone, then a thin divider, then a date column. The column has the English date on top and, under it, the Hebrew date
+ * followed on the same line by the important calendar items (parsha, holiday, Rosh Chodesh, Chanukah day...) as small
+ * squared boxes. When they don't fit on that line they wrap under it, starting at the column's left edge ([DateColumn]).
+ * Before, the items were centered in all the space left over in the block, so they floated away from the date. The fact /
+ * vort buttons stay at the block's end.
+ *
+ * Narrow clock: time, date and Hebrew date stacked; the items and buttons in a row under it, items from the left edge.
  */
 @Suppress("UNUSED_PARAMETER")
 @Composable
@@ -53,6 +61,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             // On a wide tile the event is a second block in the same row, so the row never grows taller than the tile.
             val inlineEvent = !narrow && clock.events.isNotEmpty()
             val hasInfo = s.showHebrewDate && s.clockShowParsha && clock.extraItems.isNotEmpty()
+            val infoTexts = if (hasInfo) clock.extraItems.take(INFO_MAX).map { it.text } else emptyList()
             val hebrewLine = remember(clock.hebrew) { ClockYear.short(clock.hebrew) }
             fun size(sp: Int, line: ClockText) = (sp * line.scale(x.textSizes)).sp
             // When the tile is taller than its content, the colored blocks grow with it (a little, up to 120 dp).
@@ -61,43 +70,42 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             val rowMin = if (constraints.hasBoundedHeight && !extraRows) (maxHeight - 12.dp).coerceIn(0.dp, 120.dp * font) else 0.dp
             // No scrolling (owner, Dec 12): the content is centered in the tile both ways.
             val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+            val timeSize = size(if (short || narrow || inlineEvent) 28 else 34, ClockText.TIME)
+            val dateSize = size(13, ClockText.DATE)
+            val hebSize = size(14, ClockText.HEBREW)
             Column(body.padding(horizontal = 8.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = rowMin).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
                     Surface(Modifier.weight(1f).fillMaxHeight(), shape = MaterialTheme.shapes.large,
                         color = timeColors.fill, contentColor = timeColors.ink) {
-                        Row(Modifier.fillMaxHeight().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // Time, English date and Hebrew date, with tight line spacing; scaled down as one when the block is too short.
-                            ShrinkToFit {
-                                val timeSize = size(if (short || narrow || inlineEvent) 28 else 34, ClockText.TIME)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(clock.time, fontSize = timeSize, lineHeight = timeSize * 1.08f,
-                                        fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"),
-                                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                    if (clock.ampm.isNotEmpty()) Text(clock.ampm, fontSize = size(12, ClockText.TIME), maxLines = 1)
-                                }
-                                val dateSize = size(13, ClockText.DATE)
-                                Text(clock.date, fontSize = dateSize, lineHeight = dateSize * 1.15f, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (s.showHebrewDate) {
-                                    val hebSize = size(14, ClockText.HEBREW)
-                                    Text(hebrewLine, fontSize = hebSize, lineHeight = hebSize * 1.15f, fontWeight = FontWeight.SemiBold,
+                        if (narrow) {
+                            Row(Modifier.fillMaxHeight().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                // Time, English date and Hebrew date stacked, with tight line spacing; scaled down as one when too short.
+                                ShrinkToFit {
+                                    ClockTime(clock, timeSize, size(12, ClockText.TIME))
+                                    Text(clock.date, fontSize = dateSize, lineHeight = dateSize * 1.15f, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (s.showHebrewDate) Text(hebrewLine, fontSize = hebSize, lineHeight = hebSize * 1.15f, fontWeight = FontWeight.SemiBold,
                                         style = Bidi.style(hebrewLine), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            if (!narrow && hasInfo) {
-                                // Parsha / holiday boxes to the right of the time, in the same block.
-                                val lineSize = ((if (inlineEvent) 11f else 12.5f) * ClockText.PARSHA.scale(x.textSizes)).sp
-                                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                                    ShrinkToFit(center = true) {
-                                        SpreadRow(Modifier.fillMaxWidth(), fill = false, minGap = 4.dp, lineGap = 4.dp) {
-                                            clock.extraItems.take(INFO_MAX).forEach { InfoSquare(it.text, timeColors.ink, lineSize) }
+                        } else {
+                            Row(Modifier.fillMaxHeight().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ShrinkToFit { ClockTime(clock, timeSize, size(12, ClockText.TIME)) }
+                                // Thin divider between the time and the date column.
+                                Box(Modifier.width(1.dp).fillMaxHeight(0.62f).background(timeColors.ink.copy(alpha = 0.25f)))
+                                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                                    ShrinkToFit {
+                                        Text(clock.date, fontSize = dateSize, lineHeight = dateSize * 1.15f, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (s.showHebrewDate) {
+                                            val chipSize = ((if (inlineEvent) 11f else 12f) * ClockText.PARSHA.scale(x.textSizes)).sp
+                                            DateColumn(hebrewLine, hebSize, infoTexts, timeColors.ink, chipSize)
                                         }
                                     }
                                 }
-                            } else Spacer(Modifier.weight(1f))
-                            if (!narrow && s.showHebrewDate) ShrinkToFit { GridClockTorahAction(clock, stacked = true) }
+                                if (s.showHebrewDate) ShrinkToFit { GridClockTorahAction(clock, stacked = true) }
+                            }
                         }
                     }
                     if (inlineEvent) ClockEventBlock(s, clock, Modifier.weight(0.85f).fillMaxHeight())
@@ -112,7 +120,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                         Text("Update", style = MaterialTheme.typography.labelSmall, maxLines = 1, modifier = Modifier.padding(6.dp))
                     }
                 }
-                if (s.showHebrewDate && narrow) ClockInfoBlock(clock, hasInfo, Modifier.fillMaxWidth())
+                if (s.showHebrewDate && narrow) ClockInfoBlock(clock, infoTexts, Modifier.fillMaxWidth())
                 if (narrow) clock.events.firstOrNull()?.let { (day, ev) ->
                     val more = if (clock.events.size > 1) "  +${clock.events.size - 1}" else ""
                     Surface(shape = MaterialTheme.shapes.small, color = eventColors.fill, contentColor = eventColors.ink) {
@@ -124,6 +132,30 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                 if (clock.hasZmanim) ClockLineTextSize(ClockText.ZMANIM) { ZmanimClockItems(s, Modifier.fillMaxWidth()) }
             }
         }
+    }
+}
+
+/** The time with its AM/PM. */
+@Composable
+private fun ClockTime(clock: GridClockContent, timeSize: TextUnit, ampmSize: TextUnit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(clock.time, fontSize = timeSize, lineHeight = timeSize * 1.08f, fontWeight = FontWeight.SemiBold,
+            style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        if (clock.ampm.isNotEmpty()) Text(clock.ampm, fontSize = ampmSize, maxLines = 1)
+    }
+}
+
+/**
+ * The Hebrew date followed, on the same line, by the calendar items as squared boxes. Items that don't fit wrap onto the
+ * next line, starting at the left edge, so everything stays lined up under the English date.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DateColumn(hebrew: String, hebSize: TextUnit, items: List<String>, ink: Color, chipSize: TextUnit) {
+    FlowRow(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(hebrew, fontSize = hebSize, lineHeight = hebSize * 1.15f, fontWeight = FontWeight.SemiBold, style = Bidi.style(hebrew),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.CenterVertically))
+        items.forEach { InfoSquare(it, ink, chipSize, Modifier.align(Alignment.CenterVertically)) }
     }
 }
 
@@ -176,33 +208,31 @@ private fun ClockEventBlock(s: AppSettings, clock: GridClockContent, modifier: M
 
 /** One calendar item as a small squared box, a faint shade of the block's text color. */
 @Composable
-private fun InfoSquare(text: String, ink: Color, size: TextUnit) {
-    Surface(shape = RoundedCornerShape(6.dp), color = ink.copy(alpha = 0.13f), contentColor = ink) {
+private fun InfoSquare(text: String, ink: Color, size: TextUnit, modifier: Modifier = Modifier) {
+    Surface(modifier, shape = RoundedCornerShape(6.dp), color = ink.copy(alpha = 0.13f), contentColor = ink) {
         Text(text, fontSize = size, fontWeight = FontWeight.Medium, style = Bidi.style(text), maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
     }
 }
 
 /**
- * The narrow clock only: a row under the time with the most important calendar items as squared boxes and the fact /
- * vort buttons side by side. (On the wide clock these are part of the time block.) With no calendar items ([hasInfo]
- * false) it holds just the buttons.
+ * The narrow clock only: a row under the time with the most important calendar items as squared boxes, starting at the
+ * left edge and wrapping, and the fact / vort buttons at the end. With no items it holds just the buttons.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ClockInfoBlock(clock: GridClockContent, hasInfo: Boolean, modifier: Modifier) {
+private fun ClockInfoBlock(clock: GridClockContent, items: List<String>, modifier: Modifier) {
     val tint = blockColors(TintSlot.HEBREW)
     val sizes = ExtraPrefs.current.textSizes
     Surface(modifier, shape = MaterialTheme.shapes.large, color = tint.fill, contentColor = tint.ink) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            if (hasInfo) {
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (items.isNotEmpty()) {
                 val lineSize = (12.5f * ClockText.PARSHA.scale(sizes)).sp
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    SpreadRow(Modifier.fillMaxWidth(), fill = false, minGap = 4.dp, lineGap = 4.dp) {
-                        clock.extraItems.take(INFO_MAX).forEach { InfoSquare(it.text, tint.ink, lineSize) }
-                    }
+                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items.forEach { InfoSquare(it, tint.ink, lineSize, Modifier.align(Alignment.CenterVertically)) }
                 }
-            }
+            } else Spacer(Modifier.weight(1f))
             GridClockTorahAction(clock, stacked = false)
         }
     }
