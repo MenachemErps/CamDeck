@@ -1,7 +1,8 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package app.camdeck.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -18,12 +20,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,6 +82,10 @@ import kotlin.math.abs
  * "Shabbos lighting": the plan for the Kasa switches, kept on the switches themselves.
  * Opened from the Set Shabbos lighting tile, after the PIN. Every change is pushed to the
  * switches a few seconds later and read back. Opens as a rounded sheet ([LightSheet]) like the other windows.
+ *
+ * Material 3 style (Dec 14), the same as the Settings pages: each group is a section title (small, in the primary color) above a 24 dp rounded
+ * container; choices are filter chips; the on/off switch is the shared row with the check in its thumb; secondary buttons are tonal; the window
+ * closes with an icon. What the screen does is unchanged.
  */
 @Composable
 fun ShabbosLightingDialog(onDismiss: () -> Unit) {
@@ -84,14 +98,14 @@ fun ShabbosLightingDialog(onDismiss: () -> Unit) {
     LightSheet(onDismiss) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Shabbos lighting", style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = onDismiss) { Text("Close") }
+                IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close") }
             }
             LHint(
                 "The times are written into each Kasa switch's own schedule, so once written they run without this " +
@@ -114,37 +128,36 @@ fun ShabbosLightingDialog(onDismiss: () -> Unit) {
 
 // ------------------------------------------------------------------ pieces
 
+/** A section: its title (small, primary, as on the Settings pages) above one 24 dp rounded container holding [content]. */
 @Composable
 private fun LCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
-        content()
+    Column(Modifier.fillMaxWidth()) {
+        SectionHeader(title)
+        Card(
+            Modifier.fillMaxWidth(), shape = RoundedCornerShape(SettingsLook.OUTER_DP.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface
+            )
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        }
     }
 }
 
+/** Supporting text: the Material 3 body-medium role in the variant color. */
 @Composable
 private fun LHint(text: String) {
-    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+/** A Material 3 filter chip: the chosen one is filled with the secondary container and shows a check. Also used for the small nudge buttons (never selected). */
 @Composable
 private fun LChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Text(
-        label,
-        color = if (selected) cs.onPrimary else cs.onSurface,
-        fontSize = 14.sp,
-        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        maxLines = 1,
-        modifier = Modifier
-            .padding(end = 6.dp, bottom = 4.dp)
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) cs.primary else cs.surfaceContainerHighest)
-            .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 7.dp)
+    FilterChip(
+        selected = selected, onClick = onClick, label = { Text(label, maxLines = 1) }, modifier = Modifier.padding(end = 6.dp),
+        leadingIcon = if (selected) {
+            { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(FilterChipDefaults.IconSize)) }
+        } else null
     )
 }
 
@@ -167,15 +180,13 @@ private fun StatusSection(cfg: LightConfig, report: SyncReport?, busy: Boolean) 
     var note by remember { mutableStateOf("") }
     val locked = remember(report, cfg) { LightSync.planner().locked(LocalDateTime.now()) }
     LCard("Status") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Keep the switches up to date", color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp)
-                LHint("Writes after every change here and every 3 hours. Off: CamDeck stops changing them; what it wrote stays until you remove it below.")
-            }
-            Switch(checked = cfg.enabled, onCheckedChange = { v ->
-                LightStore.update { it.copy(enabled = v) }
-                LightSync.requestSync()
-            })
+        SwitchRow(
+            "Keep the switches up to date",
+            "Writes after every change here and every 3 hours. Off: CamDeck stops changing them; what it wrote stays until you remove it below.",
+            cfg.enabled
+        ) { v ->
+            LightStore.update { it.copy(enabled = v) }
+            LightSync.requestSync()
         }
         if (locked) {
             Text(
@@ -211,7 +222,7 @@ private fun StatusSection(cfg: LightConfig, report: SyncReport?, busy: Boolean) 
             Button(enabled = !busy, onClick = { LightSync.launch { LightSync.runOnce() } }) {
                 Text(if (busy) "Writing\u2026" else "Write and check now")
             }
-            OutlinedButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = {
+            FilledTonalButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = {
                 note = "Removing\u2026"
                 scope.launch {
                     val lines = ArrayList<String>()
@@ -381,11 +392,11 @@ private fun DevicesSection(cfg: LightConfig) {
         if (cfg.devices.isEmpty()) LHint("No switches yet.")
         cfg.devices.forEach { d ->
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(d.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text(d.name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                     LHint("${d.model} \u00B7 ${d.ip}" + if (LightStore.noBrightness(d.id)) " \u00B7 schedules on/off only" else "")
                 }
                 TextButton(onClick = { testing = d }) { Text("Test") }
@@ -411,7 +422,7 @@ private fun DevicesSection(cfg: LightConfig) {
                 color = Palette.Warn, fontSize = 14.sp
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
+                FilledTonalButton(onClick = {
                     LightStore.appendLog("${d.name} removed from the list with its rules left on the switch")
                     dropDevice(d)
                     stuck = null
@@ -440,17 +451,18 @@ private fun DeviceTestDialog(d: LightDevice, onDismiss: () -> Unit) {
         }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.padding(24.dp).trackTouches()) {
+        // The Material 3 dialog surface: 28 dp corners, the high container color.
+        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.padding(24.dp).trackTouches()) {
             Column(
-                Modifier.widthIn(max = 760.dp).verticalScroll(rememberScrollState()).padding(22.dp),
+                Modifier.widthIn(max = 760.dp).verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Test ${d.name}", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
                 LHint("${d.model} \u00B7 ${d.ip}")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !working, onClick = { go { LightSync.connectTest(d) } }) { Text("Check connection") }
-                    OutlinedButton(enabled = !working, onClick = { go { LightSync.setPower(d, true, bri) } }) { Text("On $bri%") }
-                    OutlinedButton(enabled = !working, onClick = { go { LightSync.setPower(d, false, bri) } }) { Text("Off") }
+                    FilledTonalButton(enabled = !working, onClick = { go { LightSync.setPower(d, true, bri) } }) { Text("On $bri%") }
+                    FilledTonalButton(enabled = !working, onClick = { go { LightSync.setPower(d, false, bri) } }) { Text("Off") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Brightness for the test:", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(end = 8.dp))
@@ -463,11 +475,11 @@ private fun DeviceTestDialog(d: LightDevice, onDismiss: () -> Unit) {
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !working, onClick = { go { LightSync.scheduleTest(d, bri) } }) { Text("Run schedule test") }
-                    OutlinedButton(enabled = !working, onClick = { go { LightSync.removeTestRules(d) } }) { Text("Remove test rules") }
+                    FilledTonalButton(enabled = !working, onClick = { go { LightSync.removeTestRules(d) } }) { Text("Remove test rules") }
                 }
                 if (result.isNotBlank()) Text(result, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
                 tests[d.id]?.let { Text("Test result: $it", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
-                OutlinedButton(enabled = !working, onClick = {
+                FilledTonalButton(enabled = !working, onClick = {
                     working = true
                     dump = "Reading\u2026"
                     scope.launch {
@@ -481,7 +493,7 @@ private fun DeviceTestDialog(d: LightDevice, onDismiss: () -> Unit) {
                         Text(
                             dump, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())
-                                .clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(10.dp)
+                                .clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(12.dp)
                         )
                     }
                 }
@@ -626,7 +638,7 @@ private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    d.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, maxLines = 1,
+                    d.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.width(190.dp)
                 )
                 LChip("No change", a == null) { set(null) }
@@ -667,7 +679,7 @@ private fun PreviewSection(cfg: LightConfig) {
             )
         }
         plan.events.groupBy { it.at.toLocalDate() }.forEach { (day, list) ->
-            Text(day.format(dayF), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+            Text(day.format(dayF), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
             list.forEach { e ->
                 val name = cfg.devices.firstOrNull { it.id == e.deviceId }?.name ?: e.deviceId
                 val what = if (e.on) "on ${e.brightness}%" else "off"
