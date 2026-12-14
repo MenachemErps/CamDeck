@@ -1,41 +1,56 @@
-# The month calendar's colors, and the Settings search box
+# Colors: the month calendar tile, and every colored part
 
-Dec 14, after the owner's photos of the tablet: the day tiles in the month calendar were too transparent with no setting to change them, and the Settings search box was too big.
+Dec 14, after the owner's photos of the tablet: the day tiles in the month calendar looked wrong (dark teal holidays, bright blue Shabbos tiles) and the only controls were a color and a "Strength" slider, which the owner correctly said "isn't transparency". This page says what each control does, and where it is.
 
-## What each part of the month tile is, and where it is set
+## Where
 
-**Settings → Display → Colors → Month calendar tile.** Each part has *Automatic* (the theme's color), nine colors, a custom hex color, and **Strength** (100% = solid; lower lets what is behind it show through), with a sample.
+**Settings → Display → Colors.** One card per colored part, grouped:
 
-| Part | Setting | Default (Automatic) |
+| Group | Parts |
+|---|---|
+| Clock tile | Time and date · Hebrew date · Events |
+| **Month calendar tile** | **Tile background · Holiday days · Shabbos days · Today** |
+| Zmanim card | Card background · Time boxes · Next time |
+
+Every card has the same controls, in this order:
+
+1. **Color**: *Automatic* (the theme's color), nine colors, or a custom hex color.
+2. **Transparency** (0% to 90%): how much of what is behind the part shows through. 0% is solid. It does not change the color. *(This was called Strength, and 100% strength is 0% transparency; a choice made before the rename still works, because it is saved the same way.)*
+3. **Shade and text color** (opens under a button; it opens by itself for a part that already has a tuning):
+   - **Brightness** (-50% to +50%): moves the color's lightness. Works on Automatic as well as on a chosen color.
+   - **Saturation** (-100% to +100%): how colorful it is. -100% is gray, +100% doubles it. A gray has nothing to boost, so it stays gray.
+   - **Text color**: *Automatic* (the app picks dark or light, whichever reads), *Light*, *Dark*, or *Custom* with a hex color.
+4. **Reset this part**: back to Automatic, solid, untuned. **Reset all colors** at the bottom resets every part.
+
+A sample under the controls shows the result.
+
+## What the month tile's parts are
+
+| Part | What it colors | Text color setting colors |
 |---|---|---|
-| The tile's background | *Tile background* (`TintSlot.CAL_TILE`) | the theme's secondary container, like the Zmanim card |
-| Days with a holiday or Rosh Chodesh | *Holiday days* (`CAL_DAYS`) | the theme's tertiary container; **days already past are drawn at 80%** of that |
-| Each Saturday | *Shabbos days* (`CAL_SHABBOS`, **new**) | the text color at 22% over the tile, as one solid color |
-| Today | *Today* (`CAL_TODAY`, **new**) | the theme's primary container |
+| **Tile background** | the whole calendar tile (Automatic: the theme's accent, like the Zmanim card) | the numbers on plain days, the month name, the weekday names |
+| **Holiday days** | the tile behind a day with a holiday or Rosh Chodesh (days already past are drawn at 80% of it) | the numbers and Hebrew dates on those days |
+| **Shabbos days** | the tile behind each Saturday (Automatic: a solid 22% shade of the text color) | the numbers and Hebrew dates on those days |
+| **Today** | the tile behind today (Automatic: the theme's primary container) | today's Hebrew date; the date number sits in the round marker, which keeps its own colors |
 
-The weekday band (S M T W ...) is a soft 10% shade of the text color and has no setting of its own.
-
-## What was wrong
-
-In `DayCell` (`ui/Panels.kt`):
-
-- a holiday day that was already past was drawn at **55%** of its color. On the old grey tile that looked like a dark teal; on the theme's accent (blue) it looked washed out. Now **80%**;
-- the Shabbos tile was the tile's **surfaceContainerHigh**, which inside the tile is a **10%** shade of the text color, nearly invisible on a blue tile, and it had no setting. Now it is a solid shade at 22% and can be given a color and a strength;
-- today's tile had no setting either.
-
-The saved colors of an earlier version are used as they were: the keys `calTile` and `calDays` are unchanged, and the two new parts start on Automatic. `TintSlotTest` pins the keys that are saved (a key must never be renamed or reused: a saved choice would land on another part).
+The tile background's *transparency* lets the camera picture show through the whole tile; each day part's transparency lets the tile show through that day.
 
 ## How it works
 
-- `TintSlot` (in `ui/ColorSettings.kt`) is the list of colorable parts; the Colors page draws one card for each, grouped, so the new parts appear there without a new screen.
-- `blockColors(slot)` gives the fill and the text color: the chosen color or the slot's Automatic, at the chosen strength, with dark or light text picked by how bright the result is.
-- Inside the month tile, `CalendarTint` re-themes the tile; `DayCell` asks for today's and Shabbos's colors itself, and holidays come through the tile's scheme as before (the holiday color replaces the tertiary container when one is chosen).
-- A tile can look more transparent than its number says if the **tile background** itself has a strength below 100% (the camera picture then shows through the whole tile). That is the *Tile background* strength, not the day tiles'.
+- `TintSlot` (in `ui/ColorSettings.kt`) is the list of parts; the Colors page draws one `TintCard` for each, so a part added there gets all the controls.
+- `blockColors(slot)` gives the fill and the text color: the chosen color or Automatic, shifted by brightness and saturation, made see-through by the transparency, with the text color chosen as above. **With nothing tuned it is exactly what it was before these settings existed.**
+- The color and the transparency are saved in the extra settings (`tintColors`, `tintStrength`; the transparency as an opacity, 10 to 100). The brightness, saturation and text color are saved by `TintTweakPrefs` in the small settings cache under `tint_tweaks` (`TintTweak`, `TintTweakCodec`, `TintMath` in `ui/TintTweak.kt`, pure and unit tested). They are kept apart on purpose, so a problem there can never touch the settings document.
+- **Backups:** because of that, brightness, saturation and text color are **not** in the settings backup or the copy-and-paste export; the colors and transparencies are. After a restore they start untuned. Moving them into the extra settings (so they are backed up) is possible later.
+- The saved keys of the parts (`time`, `hebrew`, `event`, `calTile`, `calDays`, `calShabbos`, `calToday`, `zmanTile`, `zmanChips`, `zmanNext`) are never renamed or reused; `TintSlotTest` pins them.
+- Reading is cheap and never throws; a damaged saved value means "nothing tuned".
 
-## The Settings search box
+## Limits
 
-`ui/SettingsScreen.kt`, `SettingsSearchField`: a rounded field, **40 dp tall**, with a small search icon, the one-line hint "Search settings" and a clear button once something is typed. Before, it was the standard outlined text field, which is at least 56 dp tall and has a floating label; in the 174 dp list the label wrapped onto two lines, so the box was big and the text small inside it. How the search works is unchanged (`docs/settings.md`).
+- Transparency stops at 90%: a part that is fully see-through is only its text.
+- Shade settings change the color you see, so a *text color* of Automatic is recomputed from the result (dark text on a light tile, light on a dark one); choose Light, Dark or Custom to fix it.
+- Past holiday days are drawn at 80% of their strength; there is no setting for that.
+- Corner shape and outlines are not changeable (not asked for).
 
 ## Not verified on a device
 
-Built and unit-tested only for the part that can be tested (the saved keys); the look of the tiles was reasoned from the colors, not seen. Things to look at: the Shabbos tiles on your blue tile, today's tile against the accent, the past holiday days, and the search box in the narrow list with the keyboard open. If a default is still too faint, the numbers are in `TintSlot.auto` (22% for Shabbos) and `PAST_HOLIDAY_FADE` (80%) in `ui/Panels.kt`.
+The color math (brightness, saturation, the HSL round trip, the saved format) is unit tested. How it looks on the tablet was reasoned, not seen: check the Shabbos, holiday and today tiles on your blue tile, and a text color on each.
