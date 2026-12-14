@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 11 and older: back up everything except the Shabbos-lighting file, which holds the
-     encrypted Kasa password (its key can't leave the tablet, so a restored copy is useless). -->
+<!-- Android 11 and older. Android's own backup (Google cloud backup, adb backup) leaves out every file that holds the
+     Settings PIN, a key, a password or the private-album list (review SEC-3). Those are locked with this tablet's key store,
+     whose key never leaves the tablet, so a copy elsewhere could only ever hold them in a form that is useless or, where the
+     key store failed, readable. Your settings move to another tablet with CamDeck's own backup file (Settings -> Backup),
+     which never holds them either. Keep this list the same as data_extraction_rules.xml (BackupRulesTest checks it). -->
 <full-backup-content>
+    <exclude domain="sharedpref" path="camdeck.xml" />
+    <exclude domain="sharedpref" path="camdeck_cache.xml" />
     <exclude domain="sharedpref" path="camdeck_lights.xml" />
+    <exclude domain="sharedpref" path="protect_events.xml" />
 </full-backup-content>
