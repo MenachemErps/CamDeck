@@ -100,6 +100,7 @@ import app.camdeck.AppState
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Placement
 import app.camdeck.data.Prefs
+import app.camdeck.music.AlbumCopies
 import app.camdeck.music.ArtDiskCache
 import app.camdeck.music.BluetoothAudio
 import app.camdeck.music.MusicPlayer
@@ -107,6 +108,7 @@ import app.camdeck.music.ShabbosGuard
 import app.camdeck.zemer.ZemerLock
 import app.camdeck.zemer.ZemerPrefs
 import app.camdeck.zemer.ZemerRemote
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -189,7 +191,9 @@ internal fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Mod
     val context = LocalContext.current
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(64, 640)
     val artV by MusicPlayer.artVersion.collectAsState()
-    val bmp by produceState<Bitmap?>(null, track?.id, px, artV) {
+    // When the library finds which albums are copies of which, covers missing before can come from another copy.
+    val copiesV by AlbumCopies.version.collectAsState()
+    val bmp by produceState<Bitmap?>(null, track?.id, px, artV, copiesV) {
         value = if (track == null) null else coverBitmap(context, track, px)
     }
     val cs = MaterialTheme.colorScheme
@@ -203,12 +207,38 @@ internal fun MpArt(track: MusicPlayer.Track?, size: Dp, modifier: Modifier = Mod
     }
 }
 
+/** Where a tablet album's borrowed cover is saved in [ArtDiskCache]: apart from the keys Zemer and network albums use. */
+private fun borrowedKey(albumId: Long): Long = albumId xor 0x7461626C6574L
+
 /**
- * The cover of [track] at about [px] pixels. For Zemer and network music (which need a connection) the cover is read from the tablet's
+ * The cover of [track] at about [px] pixels: its own ([ownCover]); when it has none (songs Zemer downloaded to the tablet carry no
+ * picture), the cover of another copy of the same album (in Zemer or on a share, [AlbumCopies]), saved on the tablet for next time.
+ */
+private suspend fun coverBitmap(context: Context, track: MusicPlayer.Track, px: Int): Bitmap? {
+    ownCover(context, track, px)?.let { return it }
+    val local = !track.isZemer && !track.isNetwork && track.albumId != 0L
+    if (local) withContext(Dispatchers.IO) { ArtDiskCache.load(context, borrowedKey(track.albumId), px) }?.let { return it }
+    for (c in AlbumCopies.of(track.albumId)) {
+        var b: Bitmap? = null
+        try {
+            b = ownCover(context, c, ArtDiskCache.MAX_PX)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+        }
+        val got: Bitmap = b ?: continue
+        if (local) withContext(Dispatchers.IO) { ArtDiskCache.save(context, borrowedKey(track.albumId), got) }
+        return withContext(Dispatchers.IO) { ArtDiskCache.fitTo(got, px) }
+    }
+    return null
+}
+
+/**
+ * The cover in or next to [track] itself. For Zemer and network music (which need a connection) the cover is read from the tablet's
  * own copy first ([ArtDiskCache]); when there is none yet it is fetched once at the largest saved size, saved, and scaled down for this
  * request. So covers survive a restart and still show with no internet. Music on the tablet itself is read as before.
  */
-private suspend fun coverBitmap(context: Context, track: MusicPlayer.Track, px: Int): Bitmap? {
+private suspend fun ownCover(context: Context, track: MusicPlayer.Track, px: Int): Bitmap? {
     val cacheable = (track.isZemer || track.isNetwork) && track.albumId != 0L
     if (!cacheable) return MusicPlayer.art(context, track, px)
     withContext(Dispatchers.IO) { ArtDiskCache.load(context, track.albumId, px) }?.let { return it }
@@ -758,7 +788,7 @@ private fun MpDeviceRow(d: BluetoothAudio.Dev, action: String, busy: Boolean, on
 
 // ------------------------------------------------------------------ settings
 
-/** Settings \u2192 Music: the music tile, the Shabbos and Yom Tov lock, the network music cache and shares, and Zemer. */
+/** Settings \u2192 Music: the music tile, the Shabbos and Yom Tov lock, the network music cache, Zemer downloads to the NAS, and the shares. */
 @Composable
 fun MusicSettings() {
     rememberMusicReady()
@@ -807,6 +837,7 @@ fun MusicSettings() {
         )
     }
     MusicCacheSettings()
+    ZemerNasSettings()
     NetShareSettings()
 }
 
