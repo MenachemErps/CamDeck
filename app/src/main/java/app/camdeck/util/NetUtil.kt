@@ -44,16 +44,19 @@ object NetUtil {
         }
     }
 
-    /** Hide credentials and most of the stream token so logs can be shared safely. */
+    /**
+     * Hide credentials and most of the stream token so logs can be shared safely. An address that can't be parsed is cut after
+     * its host with any login masked ([NetRead.redactUnparsed]); before, it was returned as it was (review BUG-4).
+     */
     fun redact(url: String): String {
         return try {
             val u = Uri.parse(url)
-            val host = u.host ?: return url
+            val host = u.host ?: return NetRead.redactUnparsed(url)
             val port = if (u.port > 0) ":${u.port}" else ""
             val segs = u.pathSegments.joinToString("/") { s -> if (s.length > 6) s.take(4) + "\u2026" else s }
             "${u.scheme}://${if (u.userInfo != null) "***@" else ""}$host$port/$segs"
         } catch (_: Exception) {
-            url
+            NetRead.redactUnparsed(url)
         }
     }
 
@@ -113,7 +116,7 @@ object NetUtil {
     /**
      * POST a JSON body and return the response. Used for the invitation scanner. [timeoutMs] is
      * long because vision models can take a while on a large photo. Secrets go in [headers], never
-     * in the address, so they can't end up in an error message.
+     * in the address, so they can't end up in an error message. The answer is read with a size cap ([NetRead], review BUG-5).
      */
     suspend fun httpPostJson(url: String, body: String, headers: Map<String, String>, timeoutMs: Int = 120_000): String =
         withContext(Dispatchers.IO) {
@@ -132,16 +135,16 @@ object NetUtil {
                 c.outputStream.use { it.write(bytes) }
                 val code = c.responseCode
                 if (code !in 200..299) {
-                    val err = try { c.errorStream?.bufferedReader()?.use { it.readText() } } catch (_: Exception) { null }
+                    val err = try { c.errorStream?.let { NetRead.readCapped(it, NetRead.MAX_ERROR, cut = true) } } catch (_: Exception) { null }
                     throw HttpException(code, reasonOf(err), err.orEmpty().take(600))
                 }
-                c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                NetRead.readCapped(c.inputStream, NetRead.MAX_TEXT)
             } finally {
                 c.disconnect()
             }
         }
 
-    /** GET [url] and return the body. [headers] are added to (or replace) the defaults. */
+    /** GET [url] and return the body. [headers] are added to (or replace) the defaults. The answer is read with a size cap. */
     suspend fun httpGet(url: String, headers: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 10_000
@@ -152,10 +155,10 @@ object NetUtil {
             val code = c.responseCode
             if (code !in 200..299) {
                 // Include the server's own short reason (Google and NWS explain bad keys or places).
-                val body = try { c.errorStream?.bufferedReader()?.use { it.readText() } } catch (_: Exception) { null }
+                val body = try { c.errorStream?.let { NetRead.readCapped(it, NetRead.MAX_ERROR, cut = true) } } catch (_: Exception) { null }
                 throw HttpException(code, reasonOf(body), body.orEmpty().take(600))
             }
-            c.inputStream.bufferedReader().use { it.readText() }
+            NetRead.readCapped(c.inputStream, NetRead.MAX_TEXT)
         } finally {
             c.disconnect()
         }
