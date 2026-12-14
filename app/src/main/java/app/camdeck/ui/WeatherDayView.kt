@@ -39,6 +39,7 @@ import app.camdeck.info.HourForecast
 import app.camdeck.info.MoonPhase
 import app.camdeck.info.Weather
 import app.camdeck.info.WeatherRepository
+import app.camdeck.info.WeatherRules
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -268,6 +269,9 @@ internal fun DayRainChart(hours: List<HourForecast>, use24h: Boolean, modifier: 
  * Dec 13 (owner, with iOS screenshots): the hours are a sideways strip ([HourlyStrip]) instead of a long list. The
  * iOS-style sun / moon / detail boxes live on the first weather page ([WeatherTodayRow]), not here; this view keeps
  * the day's figures as plain tiles.
+ *
+ * Dec 14: for today the big temperature and icon are now's, so the words under them are now's too (they were the day's, so a sun
+ * could sit next to "Light rain"). Snow shows its depth; the chance for today is for the hours left.
  */
 @Composable
 internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate, onDismiss: () -> Unit) {
@@ -306,7 +310,8 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
                 if (d != null) WeatherGlyph(if (isToday) w.code else d.code, if (isToday) w.isDay else true, Modifier.size(36.dp),
                     colors.onSurfaceVariant, describe = false, celestial = sun, precipitation = rain)
                 if (d != null) Column {
-                    Text(WeatherRepository.describe(d.code).second, style = type.titleSmall)
+                    Text(if (isToday) w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second } else WeatherRepository.describe(d.code).second,
+                        style = type.titleSmall)
                     Text("H:${d.max.roundToInt()}\u00B0  L:${d.min.roundToInt()}\u00B0", color = colors.onSurfaceVariant, style = type.bodyMedium)
                 }
             }
@@ -318,7 +323,8 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
             if (showList && hours.isNotEmpty()) ForecastSection("Hour by hour") { HourlyStrip(hours, d, s.use24h, isToday) }
             if (d != null) ForecastSection("The day") {
                 StatTiles(buildList {
-                    add("Precipitation" to withAmount(d.precipPct, d.precipAmount, w.fahrenheit))
+                    add((if (isToday) "Precipitation, rest of today" else "Precipitation") to withAmount(d.precipPct, d.precipAmount, w.fahrenheit))
+                    if (WeatherRules.snowWorthShowing(d.snow, w.fahrenheit)) add("Snow" to WeatherRules.snowText(d.snow, w.fahrenheit))
                     if (d.windMax > 0) add("Wind up to" to "${d.windMax.roundToInt()} $speed")
                     if (d.uvMax > 0) add("UV index max" to String.format(Locale.US, "%.0f", d.uvMax))
                     d.sunrise?.let { add("Sunrise" to hm(it, s.use24h)) }
@@ -333,7 +339,7 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
             }
             if (showGraphs && charts != DayCharts.TEMP && hours.isNotEmpty()) ForecastSection("Chance of precipitation") {
                 val chance = d?.precipPct ?: hours.maxOf { it.precipPct }
-                Text("${if (isToday) "Today's" else "The day's"} chance: $chance%", color = colors.onSurfaceVariant, style = type.bodyMedium)
+                Text(if (isToday) "Chance for the rest of today: $chance%" else "The day's chance: $chance%", color = colors.onSurfaceVariant, style = type.bodyMedium)
                 DayRainChart(hours, s.use24h)
             }
         }

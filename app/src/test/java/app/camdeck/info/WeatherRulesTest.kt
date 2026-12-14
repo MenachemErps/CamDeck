@@ -16,9 +16,13 @@ class WeatherRulesTest {
         assertEquals(75, WeatherRules.nwsCode("Blizzard"))
         assertEquals(66, WeatherRules.nwsCode("Chance Ice Pellets"))
         assertEquals(66, WeatherRules.nwsCode("Wintry Mix"))
-        assertEquals(96, WeatherRules.nwsCode("Hail"))
-        assertEquals(45, WeatherRules.nwsCode("Blowing Dust"))
-        assertEquals(45, WeatherRules.nwsCode("Areas Of Smoke"))
+        assertEquals(WeatherRules.HAIL, WeatherRules.nwsCode("Hail"))
+        assertEquals(WeatherRules.DUST, WeatherRules.nwsCode("Blowing Dust"))
+        assertEquals(WeatherRules.SMOKE, WeatherRules.nwsCode("Areas Of Smoke"))
+        assertEquals(WeatherRules.HAZE, WeatherRules.nwsCode("Haze"))
+        assertEquals(45, WeatherRules.nwsCode("Patchy Fog"))
+        // Thunder still wins over hail.
+        assertEquals(95, WeatherRules.nwsCode("Thunderstorms With Hail"))
     }
 
     @Test
@@ -63,6 +67,21 @@ class WeatherRulesTest {
         assertEquals(80, WeatherRules.googleCode("CHANCE_OF_SHOWERS"))
         assertEquals(3, WeatherRules.googleCode("MOSTLY_CLOUDY"))
         assertEquals(0, WeatherRules.googleCode("CLEAR"))
+        assertEquals(WeatherRules.HAIL, WeatherRules.googleCode("HAIL_SHOWERS"))
+        assertEquals(95, WeatherRules.googleCode("THUNDERSTORM"))
+        assertEquals(WeatherRules.HAZE, WeatherRules.googleCode("HAZE"))
+    }
+
+    @Test
+    fun hailIsWetHazeIsNot() {
+        assertTrue(WeatherRules.isWet(WeatherRules.HAIL))
+        assertFalse(WeatherRules.isWet(WeatherRules.HAZE))
+        assertTrue(WeatherRules.isHaze(WeatherRules.SMOKE))
+        assertEquals("Snow", WeatherRules.precipWord(73))
+        assertEquals("Ice", WeatherRules.precipWord(66))
+        assertEquals("Hail", WeatherRules.precipWord(WeatherRules.HAIL))
+        assertEquals("Rain", WeatherRules.precipWord(61))
+        assertEquals("Rain", WeatherRules.precipWord(3))
     }
 
     // ---- a day's icon

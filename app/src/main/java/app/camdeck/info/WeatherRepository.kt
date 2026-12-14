@@ -30,6 +30,7 @@ data class DayForecast(
     val windMax: Double = 0.0,
     val sunrise: LocalDateTime? = null,
     val sunset: LocalDateTime? = null,
+    val snow: Double = -1.0,            // snow itself (not melted): inches when fahrenheit, else cm; -1 = unknown
 )
 
 data class HourForecast(
@@ -85,6 +86,12 @@ data class Place(val name: String, val detail: String, val lat: Double, val lon:
  * Times: every source is read in the tablet's time zone. Open-Meteo is asked for it by name ([WeatherRules.openMeteoZone]); before,
  * it answered in the town's zone, so a town elsewhere had its hours, today and sunset off by the difference.
  *
+ * Alerts: warnings, watches and advisories from the US Weather Service for the town ([alerts]), for any source, while Settings \u2192
+ * Weather \u2192 Weather alerts is on and the town is in the US. A failed look-up keeps the alerts already shown (until they end).
+ *
+ * Every minute the screen asks for [tick]: the forecast shown is cleaned up again for the current time (sun or moon at sunrise and
+ * sunset, the hour that passed, yesterday), and alerts that ended are taken down. Nothing is downloaded for that.
+ *
  * Addresses are built as SCHEME + HOST + path from separate pieces: the upload path rewrites
  * anything that looks like a full web address inside a string template.
  */
@@ -102,7 +109,12 @@ object WeatherRepository {
     val state: StateFlow<Weather?> = _state
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
+    private val _alerts = MutableStateFlow<List<WeatherAlert>>(emptyList())
+    /** Active US Weather Service alerts for the town, most important first. Empty when off, outside the US or none. */
+    val alerts: StateFlow<List<WeatherAlert>> = _alerts
     private var cacheLoaded = false
+    @Volatile private var lastLat: Double? = null
+    @Volatile private var lastLon: Double? = null
 
     /**
      * Shows the last forecast at start-up, before the network is up, for every source. The card
@@ -133,17 +145,67 @@ object WeatherRepository {
     }
 
     /** After a failed refresh: the forecast already shown is cleaned up again for the current time (sun or moon, past days). */
-    private fun recleanShown() {
+    private fun recleanShown() = tick()
+
+    /**
+     * The forecast shown, cleaned up again for now (no download): the sun or moon at sunrise and sunset, the hour that passed, yesterday.
+     * Alerts that ended are taken down. Cheap; called every minute by the screen. Never throws.
+     */
+    fun tick() {
         try {
-            _state.value?.let { _state.value = clean(it) }
+            val cur = _state.value
+            if (cur != null) {
+                val next = clean(cur)
+                if (next != cur) _state.value = next
+            }
         } catch (_: Exception) {
         }
+        pruneAlerts()
+    }
+
+    private fun pruneAlerts() {
+        val now = Instant.now()
+        val a = _alerts.value
+        if (a.any { it.ends != null && !it.ends.isAfter(now) }) _alerts.value = a.filter { it.ends == null || it.ends.isAfter(now) }
     }
 
     suspend fun refresh(s: AppSettings) {
+        lastLat = s.weatherLat
+        lastLon = s.weatherLon
         loadCache()
         val lat = s.weatherLat ?: return
         val lon = s.weatherLon ?: return
+        refreshWeather(s, lat, lon)
+        updateAlerts(lat, lon)
+    }
+
+    /**
+     * Alerts from the US Weather Service for the point, while switched on and in the US. A failed look-up keeps the alerts already shown
+     * (a warning should not vanish because one request failed); they still go when they end ([pruneAlerts]).
+     */
+    private suspend fun updateAlerts(lat: Double, lon: Double) {
+        WeatherAlertPrefs.load()
+        if (!WeatherAlertPrefs.on.value || !WeatherRules.nwsCovers(lat, lon)) {
+            if (_alerts.value.isNotEmpty()) _alerts.value = emptyList()
+            return
+        }
+        try {
+            val point = String.format(Locale.US, "%.4f,%.4f", lat, lon)
+            val body = NetUtil.httpGet(SCHEME + NWS_HOST + "/alerts/active?point=" + point, mapOf("User-Agent" to UA, "Accept" to "application/geo+json"))
+            val list = WeatherRules.parseAlerts(body, Instant.now())
+            if (list != _alerts.value) {
+                EventLog.log("Weather", if (list.isEmpty()) "No weather alerts" else "Weather alerts: " + list.joinToString { it.event })
+                _alerts.value = list
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Weather", "Couldn't check weather alerts: ${e.message}")
+            pruneAlerts()
+        }
+    }
+
+    private suspend fun refreshWeather(s: AppSettings, lat: Double, lon: Double) {
         val now = System.currentTimeMillis()
         val primary = try {
             when (s.weatherSource) {
@@ -193,7 +255,7 @@ object WeatherRepository {
             "?latitude=" + fmt(lat) + "&longitude=" + fmt(lon) +
             "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day" +
             "&hourly=temperature_2m,weather_code,precipitation_probability,precipitation,is_day" +
-            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum," +
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,snowfall_sum," +
             "uv_index_max,wind_speed_10m_max,sunrise,sunset" +
             "&timezone=" + URLEncoder.encode(zone, "UTF-8") + "&forecast_days=10" + unit
         val zone = WeatherRules.openMeteoZone(try { ZoneId.systemDefault().id } catch (_: Exception) { null })
@@ -264,6 +326,25 @@ object WeatherRepository {
             val others = if (day != null && night != null) listOf(WeatherRules.nwsCode(night.optString("shortForecast")) to (nwsPct(night) >= 40)) else emptyList()
             DayForecast(d, WeatherRules.dayCode(WeatherRules.nwsCode(main.optString("shortForecast")), others), max, min, pct, -1.0)
         }
+        // Snow depth: the grid forecast has it, but it is a large reply, so it is asked for only when snow, sleet or a wintry mix is in
+        // the forecast at all. A failure only leaves the depth out.
+        val snowy = (0 until daily.length()).any { i ->
+            val t = daily.optJSONObject(i)?.optString("shortForecast").orEmpty().lowercase(Locale.US)
+            "snow" in t || "flurr" in t || "blizzard" in t || "sleet" in t || "wintry" in t
+        }
+        val snow: Map<LocalDate, Double> = if (!snowy) emptyMap() else try {
+            val gridUrl = props.optString("forecastGridData")
+            if (gridUrl.isBlank()) emptyMap() else {
+                val layer = JSONObject(NetUtil.httpGet(gridUrl, headers)).optJSONObject("properties")?.optJSONObject("snowfallAmount")
+                WeatherRules.snowByDay(WeatherRules.gridValues(layer), zone, s.fahrenheit)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.log("Weather", "Couldn't get the snow amounts: ${e.message}")
+            emptyMap()
+        }
+        val daysWithSnow = if (snow.isEmpty()) days else days.map { it.copy(snow = snow[it.date] ?: -1.0) }
         val first = hours.firstOrNull()
         val windText = hourly.optJSONObject(0)?.optString("windSpeed").orEmpty()
         val wind = Regex("""\d+""").findAll(windText).map { it.value.toDouble() }.maxOrNull() ?: 0.0
@@ -281,7 +362,7 @@ object WeatherRepository {
             wind = wind,
             humidity = humidity,
             hours = hours,
-            days = days,
+            days = daysWithSnow,
             sunrise = z?.entries?.firstOrNull { it.key == "netz" }?.time ?: SunCalc.sunrise(today, lat, lon),
             sunset = z?.entries?.firstOrNull { it.key == "shkiah" }?.time ?: SunCalc.sunset(today, lat, lon),
             fahrenheit = s.fahrenheit,
@@ -374,16 +455,36 @@ object WeatherRepository {
     // ---------------------------------------------------------------- shared clean-up
 
     /**
-     * Is it light now, by the forecast's own sunrise and sunset for today? When those aren't today's (an old saved
-     * forecast, a source without them), the source's own answer stays.
+     * Is it light now, by today's sunrise and sunset ([sunToday])? When those aren't today's (a source without them and no town known
+     * yet), the source's own answer stays.
      */
-    private fun dayNow(w: Weather): Boolean {
-        val rise = w.sunrise ?: return w.isDay
-        val set = w.sunset ?: return w.isDay
-        val now = LocalDateTime.now()
+    private fun dayNow(w: Weather, rise: LocalDateTime?, set: LocalDateTime?, now: LocalDateTime): Boolean {
+        if (rise == null || set == null) return w.isDay
         val today = now.toLocalDate()
         if (rise.toLocalDate() != today || set.toLocalDate() != today) return w.isDay
         return !now.isBefore(rise) && now.isBefore(set)
+    }
+
+    /**
+     * Today's sunrise and sunset: the forecast's own when they are today's, else today's from the day list, else worked out on the tablet
+     * for the town. After midnight the saved ones are yesterday's, which kept the moon up (and the sunrise chip gone) until the next
+     * download.
+     */
+    private fun sunToday(w: Weather, today: LocalDate): Pair<LocalDateTime?, LocalDateTime?> {
+        if (w.sunrise?.toLocalDate() == today && w.sunset?.toLocalDate() == today) return w.sunrise to w.sunset
+        val d = w.days.firstOrNull { it.date == today }
+        if (d?.sunrise != null && d.sunset != null) return d.sunrise to d.sunset
+        val lat = lastLat
+        val lon = lastLon
+        if (lat != null && lon != null) {
+            try {
+                val r = SunCalc.sunrise(today, lat, lon)
+                val st = SunCalc.sunset(today, lat, lon)
+                if (r != null && st != null) return r to st
+            } catch (_: Exception) {
+            }
+        }
+        return w.sunrise to w.sunset
     }
 
     /**
@@ -391,12 +492,14 @@ object WeatherRepository {
      * ground. A rain/snow icon is kept only when [rainWorthShowing]; otherwise it becomes cloudy.
      * "Now" is checked against the next two hours, and today against the hours left today (it was the next 24, so late in the evening
      * tomorrow morning's rain decided today's icon). Day or night for "now" is checked against today's sunrise and sunset ([dayNow]).
-     * Missing numbers and past days are taken out first ([WeatherRules.sanitize]).
+     * Missing numbers and past days are taken out first ([WeatherRules.sanitize]), and hours already over.
      */
     private fun clean(raw: Weather): Weather {
         val nowTime = LocalDateTime.now()
+        val nowHour = nowTime.withMinute(0).withSecond(0).withNano(0)
         val w = WeatherRules.sanitize(raw, nowTime.toLocalDate())
-        val hours = w.hours.map { h -> if (WeatherRules.isWet(h.code) && !rainWorthShowing(h.precipPct, h.precipAmount, w.fahrenheit)) h.copy(code = 3) else h }
+        // Hours already over go (a saved forecast kept them, so after a restart Now could be an hour ago).
+        val hours = w.hours.filter { !it.time.isBefore(nowHour) }.map { h -> if (WeatherRules.isWet(h.code) && !rainWorthShowing(h.precipPct, h.precipAmount, w.fahrenheit)) h.copy(code = 3) else h }
         val days = w.days.map { d ->
             val left = if (d.date == nowTime.toLocalDate()) WeatherRules.restOfToday(hours, nowTime) else null
             val pct = left?.first ?: d.precipPct
@@ -410,7 +513,9 @@ object WeatherRepository {
         val nowPct = rainChanceAhead(wh, 2)
         val nowAmt = rainAmountAhead(wh, 2)
         val code = if (WeatherRules.isWet(w.code) && !rainWorthShowing(nowPct, nowAmt, w.fahrenheit)) 3 else w.code
-        return w.copy(hours = hours, days = days, code = code, isDay = dayNow(w), condText = if (code != w.code) "" else w.condText)
+        val (rise, set) = sunToday(w, nowTime.toLocalDate())
+        return w.copy(hours = hours, days = days, code = code, isDay = dayNow(w, rise, set, nowTime), sunrise = rise, sunset = set,
+            condText = if (code != w.code) "" else w.condText)
     }
 
     suspend fun search(query: String): List<Place> {
@@ -443,6 +548,13 @@ object WeatherRepository {
         val hs = w.hours.filter { !it.time.isBefore(from) }.take(hours)
         if (hs.isNotEmpty() && hs.all { it.precipAmount < 0 }) return -1.0
         return hs.sumOf { it.precipAmount.coerceAtLeast(0.0) }
+    }
+
+    /** What the next [hours] hours bring, as a word: Snow, Ice, Hail or Rain (Rain when none of them is wet). */
+    fun precipWordAhead(w: Weather, hours: Int = 12): String {
+        val from = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+        val wet = w.hours.filter { !it.time.isBefore(from) }.take(hours).filter { WeatherRules.isWet(it.code) }
+        return wet.maxByOrNull { it.precipPct }?.let { WeatherRules.precipWord(it.code) } ?: "Rain"
     }
 
     /**
@@ -485,6 +597,7 @@ object WeatherRepository {
         val windMax = d.optJSONArray("wind_speed_10m_max")
         val sunrises = d.optJSONArray("sunrise")
         val sunsets = d.optJSONArray("sunset")
+        val snowSum = d.optJSONArray("snowfall_sum")
         val days = mutableListOf<DayForecast>()
         for (i in 0 until times.length()) {
             days += DayForecast(
@@ -498,6 +611,8 @@ object WeatherRepository {
                 windMax = dbl(windMax, i),
                 sunrise = parseTime(sunrises?.optString(i)),
                 sunset = parseTime(sunsets?.optString(i)),
+                // Open-Meteo gives snowfall in cm, or inches with precipitation_unit=inch: the same units as [DayForecast.snow].
+                snow = if (snowSum == null || snowSum.isNull(i)) -1.0 else snowSum.optDouble(i, -1.0).let { if (it.isFinite()) it else -1.0 },
             )
         }
 
@@ -562,7 +677,7 @@ object WeatherRepository {
             days.put(
                 JSONObject().put("dt", d.date.toString()).put("c", d.code).put("mx", num(d.max)).put("mn", num(d.min))
                     .put("p", d.precipPct).put("a", num(d.precipAmount)).put("uv", num(d.uvMax)).put("w", num(d.windMax))
-                    .put("sr", d.sunrise?.toString() ?: "").put("ss", d.sunset?.toString() ?: "")
+                    .put("sr", d.sunrise?.toString() ?: "").put("ss", d.sunset?.toString() ?: "").put("sn", if (d.snow.isFinite()) d.snow else -1.0)
             )
         }
         return JSONObject()
@@ -587,7 +702,7 @@ object WeatherRepository {
             DayForecast(
                 date, d.optInt("c"), d.optDouble("mx", 0.0), d.optDouble("mn", 0.0), d.optInt("p"),
                 d.optDouble("a", 0.0), d.optDouble("uv", 0.0), d.optDouble("w", 0.0),
-                parseTime(d.optString("sr")), parseTime(d.optString("ss")),
+                parseTime(d.optString("sr")), parseTime(d.optString("ss")), d.optDouble("sn", -1.0),
             )
         }
         return Weather(
@@ -611,6 +726,9 @@ object WeatherRepository {
     /** WMO weather code -> emoji + short description. */
     fun describe(code: Int, isDay: Boolean = true): Pair<String, String> = when (code) {
         0 -> (if (isDay) "\u2600\uFE0F" else "\uD83C\uDF19") to "Clear"
+        WeatherRules.SMOKE -> "\uD83C\uDF2B\uFE0F" to "Smoke"
+        WeatherRules.HAZE -> "\uD83C\uDF2B\uFE0F" to "Haze"
+        WeatherRules.DUST -> "\uD83C\uDF2B\uFE0F" to "Dust"
         1 -> (if (isDay) "\uD83C\uDF24\uFE0F" else "\uD83C\uDF19") to "Mostly clear"
         2 -> (if (isDay) "\u26C5" else "\u2601\uFE0F") to "Partly cloudy"
         3 -> "\u2601\uFE0F" to "Cloudy"
@@ -628,6 +746,7 @@ object WeatherRepository {
         80, 81 -> "\uD83C\uDF26\uFE0F" to "Showers"
         82 -> "\u26C8\uFE0F" to "Heavy showers"
         85, 86 -> "\uD83C\uDF28\uFE0F" to "Snow showers"
+        89, 90 -> "\uD83C\uDF28\uFE0F" to "Hail"
         95 -> "\u26C8\uFE0F" to "Thunderstorm"
         96, 99 -> "\u26C8\uFE0F" to "Thunderstorm, hail"
         else -> "\uD83C\uDF21\uFE0F" to "\u2014"

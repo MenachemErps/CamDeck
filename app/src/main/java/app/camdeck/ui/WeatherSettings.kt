@@ -31,16 +31,19 @@ import app.camdeck.data.AppSettings
 import app.camdeck.data.CameraConfig
 import app.camdeck.data.Prefs
 import app.camdeck.data.WeatherSource
+import app.camdeck.info.WeatherAlertPrefs
 import app.camdeck.info.WeatherRepository
 import kotlinx.coroutines.launch
 
-/** Settings → Weather: which source, and the Google key when Google is chosen. */
+/** Settings → Weather: which source, the Google key when Google is chosen, and the US weather alerts switch. */
 @Composable
 fun WeatherSourceSettings(s: AppSettings) {
     val scope = rememberCoroutineScope()
     val cur by WeatherRepository.state.collectAsState()
     val err by WeatherRepository.error.collectAsState()
     var keyDraft by remember { mutableStateOf("") }
+    remember { WeatherAlertPrefs.load(); true }
+    val alertsOn by WeatherAlertPrefs.on.collectAsState()
 
     SettingsCard {
         ChoiceRow("Source", WeatherSource.entries.map { it to it.label }, s.weatherSource) { v ->
@@ -50,12 +53,21 @@ fun WeatherSourceSettings(s: AppSettings) {
         Hint(
             when (s.weatherSource) {
                 WeatherSource.NWS -> "The official US forecast from weather.gov, made by the local forecast office. Free, no key. " +
-                    "Recommended in the US. It gives rain chances without amounts, so rain shows from a 40% chance."
+                    "Recommended in the US. It gives rain chances without amounts, so rain shows from a 40% chance. When snow is in the " +
+                    "forecast, the expected snow depth is fetched too."
                 WeatherSource.GOOGLE -> "Google's AI forecast. Needs a Google Cloud API key with billing turned on. 10,000 calls a month are free; " +
                     "CamDeck uses 3 calls every 20 minutes (about 6,500 a month). Set a quota in the Cloud console (for example 300 a day) so it can never charge you."
                 WeatherSource.OPEN_METEO -> "Free computer-model forecast, worldwide. Usually less exact than the other two in the US."
             }
         )
+        SwitchRow(
+            "Weather alerts (US)",
+            "Warnings, watches and advisories from the National Weather Service for your town: a colored line on the weather tile, and the full text in the forecast. One small check with each weather update; works with any source above.",
+            alertsOn
+        ) { v ->
+            WeatherAlertPrefs.set(v)
+            scope.launch { WeatherRepository.refresh(Prefs.current) }
+        }
         if (s.weatherSource == WeatherSource.GOOGLE) {
             Text(
                 if (s.googleWeatherKey.isBlank()) "Google API key: not set" else "Google API key: saved",

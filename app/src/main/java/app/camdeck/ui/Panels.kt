@@ -71,7 +71,9 @@ import app.camdeck.info.HebcalMonth
 import app.camdeck.info.HebrewDate
 import app.camdeck.info.HolidayItem
 import app.camdeck.info.Weather
+import app.camdeck.info.WeatherAlert
 import app.camdeck.info.WeatherRepository
+import app.camdeck.info.WeatherRules
 import app.camdeck.kiosk.CrashGuard
 import app.camdeck.util.SunCalc
 import kotlinx.coroutines.delay
@@ -206,6 +208,9 @@ internal fun hebRolled(s: AppSettings, day: DailyZmanim.Day? = DailyZmanim.state
 @Composable
 fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onOpenSettings: () -> Unit) {
     val weather by WeatherRepository.state.collectAsState()
+    // The small weather icon here (shown while the weather tile is off) follows sunrise and sunset by the minute too.
+    val tickNow = rememberNow()
+    LaunchedEffect(tickNow) { WeatherRepository.tick() }
     val colors = MaterialTheme.colorScheme
     val sizes = ExtraPrefs.current.textSizes
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -303,8 +308,8 @@ internal fun weatherGradient(code: Int, isDay: Boolean): Brush {
         !isDay -> listOf(Color(0xFF152440), Color(0xFF304674))
         code in 95..99 -> listOf(Color(0xFF263040), Color(0xFF414E62))
         code in setOf(71, 73, 75, 77, 85, 86) -> listOf(Color(0xFF314A64), Color(0xFF4A6380))
-        code in 51..67 || code in 80..82 -> listOf(Color(0xFF263F5B), Color(0xFF465F7B))
-        code in setOf(3, 45, 48) -> listOf(Color(0xFF344759), Color(0xFF526578))
+        code in 51..67 || code in 80..82 || code in 89..90 -> listOf(Color(0xFF263F5B), Color(0xFF465F7B))
+        code in setOf(3, 45, 48) || WeatherRules.isHaze(code) -> listOf(Color(0xFF344759), Color(0xFF526578))
         else -> listOf(Color(0xFF17477F), Color(0xFF285F9D))
     }
     return Brush.verticalGradient(colors)
@@ -314,7 +319,10 @@ internal val OnSky = Color.White
 internal val OnSkyDim = Color(0xFFE0E9F7)
 internal val RainBlue = Color(0xFFBFE3FF)
 
-/** Condition artwork uses normalized coordinates, not font-dependent emoji. */
+/**
+ * Condition artwork uses normalized coordinates, not font-dependent emoji. Fog, smoke, haze and dust are three level lines; hail is a
+ * cloud with round stones (bigger than the snow dots), and with thunder it keeps the bolt.
+ */
 @Composable
 internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Color = OnSky, describe: Boolean = true,
     celestial: Color = ink, precipitation: Color = ink) {
@@ -348,7 +356,7 @@ internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Co
         }
         if (code == 0) {
             sun(12f, 12f, 5f)
-        } else if (code == 45 || code == 48) {
+        } else if (code == 45 || code == 48 || WeatherRules.isHaze(code)) {
             line(5f, 8f, 19f, 8f); line(3f, 12f, 21f, 12f); line(6f, 16f, 18f, 16f)
         } else {
             val partial = code in 1..2
@@ -360,6 +368,7 @@ internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Co
             drawRect(cloud, p(8f, 12f), Size(10f * u, 4f * u))
             when {
                 code in 95..99 -> { line(13f, 17f, 10f, 20f, celestial); line(10f, 20f, 14f, 20f, celestial); line(14f, 20f, 11f, 23f, celestial) }
+                code in 89..90 -> listOf(8f to 19.5f, 13f to 21.5f, 18f to 19.5f).forEach { (x, y) -> drawCircle(precipitation, 1.6f * u, p(x, y)) }
                 code in setOf(71, 73, 75, 77, 85, 86) -> listOf(7f, 12f, 17f).forEach { drawCircle(precipitation, 1.1f * u, p(it, 20f)) }
                 code in 51..67 || code in 80..82 -> listOf(8f, 13f, 18f).forEach { line(it, 18.5f, it - 1.7f, 21.5f, precipitation) }
             }
@@ -375,8 +384,8 @@ private fun tileWeatherColors(code: Int, isDay: Boolean, light: Boolean): Weathe
         !isDay -> if (light) 0xFFDCE8FF to 0xFFCBDDF7 else 0xFF14284A to 0xFF2A4272
         code in 95..99 -> if (light) 0xFFE3E8F0 to 0xFFD5DCE8 else 0xFF263040 to 0xFF3E4C61
         code in 71..77 || code in 85..86 -> if (light) 0xFFE5F5FF to 0xFFCFEBF5 else 0xFF15384E to 0xFF26516A
-        code in 51..67 || code in 80..82 -> if (light) 0xFFCBF1EC to 0xFFBFE4FA else 0xFF124049 to 0xFF1E4F68
-        code == 3 || code == 45 || code == 48 -> if (light) 0xFFE1EAFB to 0xFFD5E0F4 else 0xFF29384F to 0xFF3D4D69
+        code in 51..67 || code in 80..82 || code in 89..90 -> if (light) 0xFFCBF1EC to 0xFFBFE4FA else 0xFF124049 to 0xFF1E4F68
+        code == 3 || code == 45 || code == 48 || WeatherRules.isHaze(code) -> if (light) 0xFFE1EAFB to 0xFFD5E0F4 else 0xFF29384F to 0xFF3D4D69
         else -> if (light) 0xFFC9E9FF to 0xFFFFE6B1 else 0xFF123D69 to 0xFF315586
     }
     return if (light) WeatherTileColors(Color(sky), Color(horizon), Color(0xFFF4F8FF), Color(0xFFFFE1A3),
@@ -421,7 +430,10 @@ private fun WeatherStack(modifier: Modifier, gap: Dp, content: @Composable () ->
 fun WeatherCard(s: AppSettings, modifier: Modifier) {
     val weather by WeatherRepository.state.collectAsState()
     val error by WeatherRepository.error.collectAsState()
+    val alerts by WeatherRepository.alerts.collectAsState()
     val now = rememberNow()
+    // Every minute: sun or moon at sunrise and sunset, the hour that passed, alerts that ended (nothing is downloaded).
+    LaunchedEffect(now) { WeatherRepository.tick() }
     var detail by remember { mutableStateOf(false) }
     val w = weather
     if (w == null) {
@@ -448,8 +460,8 @@ fun WeatherCard(s: AppSettings, modifier: Modifier) {
         val date = localNow.toLocalDate()
         WeatherStack(Modifier.then(if (constraints.hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
             .padding(if (short) 6.dp else 10.dp), gap = 7.dp) {
-            Box { WeatherHeader(s, w, c, tight, short, true, date) }
-            Box { WeatherHeader(s, w, c, tight, short, false, date) }
+            Box { WeatherHeader(s, w, c, tight, short, true, date, alerts) }
+            Box { WeatherHeader(s, w, c, tight, short, false, date, alerts) }
             Box { HourlyRow(s, w, c, localNow, true) }
             Box { HourlyRow(s, w, c, localNow, false) }
             Box { DailyRow(w, c, date, true) }
@@ -508,9 +520,13 @@ private fun FitChips(priorities: List<Int>, gap: Dp, modifier: Modifier = Modifi
     }
 }
 
-/** [chips] false is the slim header: the chip row is dropped and Feels moves into the High/Low line. */
+/**
+ * [chips] false is the slim header: the chip row is dropped and Feels moves into the High/Low line. A US weather alert, when there is
+ * one, is a colored line under the temperature in both ([AlertLine]); on a very short tile it is left to the full forecast.
+ */
 @Composable
-private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tight: Boolean, short: Boolean, chips: Boolean, date: LocalDate) {
+private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tight: Boolean, short: Boolean, chips: Boolean, date: LocalDate,
+    alerts: List<WeatherAlert>) {
     val desc = w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second }
     val today = w.days.firstOrNull { it.date == date }
     val rainPct = WeatherRepository.rainChanceAhead(w)
@@ -533,11 +549,12 @@ private fun WeatherHeader(s: AppSettings, w: Weather, c: WeatherTileColors, tigh
                 if (!short && detailLine.isNotEmpty()) Text(detailLine, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        if (!short) alerts.firstOrNull()?.let { AlertLine(it, alerts.size, s.use24h) }
         if (chips && !short) {
-            // Feels, Rain (only when worth showing), Sunrise, Sunset. Sunrise and Sunset share the lighter chip color.
+            // Feels, Rain / Snow / Ice / Hail (only when worth showing), Sunrise, Sunset. Sunrise and Sunset share the lighter chip color.
             val list = buildList {
                 add(WeatherChip("Feels ${w.feelsLike.roundToInt()}\u00B0", c.panel, c.ink, 3))
-                if (showRain) add(WeatherChip("Rain $rainPct%", c.panel, c.rain, 1))
+                if (showRain) add(WeatherChip("${WeatherRepository.precipWordAhead(w)} $rainPct%", c.panel, c.rain, 1))
                 if (sunrise != null) add(WeatherChip("Sunrise ${hm(sunrise, s.use24h)}", c.selected, c.ink, 2))
                 if (sunset != null) add(WeatherChip("Sunset ${hm(sunset, s.use24h)}", c.selected, c.ink, 4))
             }
@@ -600,19 +617,28 @@ private fun HourlyRow(s: AppSettings, w: Weather, c: WeatherTileColors, now: Loc
     }
 }
 
-/** The titled version keeps the rain-chance line; the compact one leaves it to the Rain chip and the full forecast. */
+/**
+ * The titled version keeps the rain-chance line; the compact one leaves it to the Rain chip and the full forecast. A day with snow
+ * worth mentioning shows its depth there ("3 in") instead of the chance.
+ */
 @Composable
 private fun DailyRow(w: Weather, c: WeatherTileColors, today: LocalDate, titled: Boolean) {
     if (w.days.isEmpty()) return
-    val anyRain = titled && w.days.any { WeatherRepository.rainWorthShowing(it.precipPct, it.precipAmount, w.fahrenheit) }
+    val anyLine = titled && w.days.any {
+        WeatherRepository.rainWorthShowing(it.precipPct, it.precipAmount, w.fahrenheit) || WeatherRules.snowWorthShowing(it.snow, w.fahrenheit)
+    }
     val width = 62.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     ForecastBand(if (titled) "Daily" else null, c) {
         w.days.forEach { d ->
             val current = d.date == today
-            val rain = WeatherRepository.rainWorthShowing(d.precipPct, d.precipAmount, w.fahrenheit)
+            val line = when {
+                WeatherRules.snowWorthShowing(d.snow, w.fahrenheit) -> WeatherRules.snowText(d.snow, w.fahrenheit)
+                WeatherRepository.rainWorthShowing(d.precipPct, d.precipAmount, w.fahrenheit) -> "${d.precipPct}%"
+                else -> " "
+            }
             ForecastCell(if (current) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()),
                 d.code, true, "${d.max.roundToInt()}\u00B0", "${d.min.roundToInt()}\u00B0",
-                if (anyRain) if (rain) "${d.precipPct}%" else " " else null, current, width, c)
+                if (anyLine) line else null, current, width, c)
         }
     }
 }

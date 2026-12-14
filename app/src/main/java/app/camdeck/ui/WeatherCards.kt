@@ -28,6 +28,7 @@ import app.camdeck.info.HourForecast
 import app.camdeck.info.MoonPhase
 import app.camdeck.info.Weather
 import app.camdeck.info.WeatherRepository
+import app.camdeck.info.WeatherRules
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -65,7 +66,8 @@ private fun shortHour(t: LocalDateTime, use24h: Boolean): String = when {
 
 /**
  * The day's hours side by side, scrolling sideways: time, icon, temperature, and a small rain bar with its chance.
- * Sunrise and sunset sit between the hours at their own minute, like iOS.
+ * Sunrise and sunset sit between the hours at their own minute, like iOS. With [now], the first hour is labelled Now (the first
+ * hour, not the first item: a sunrise in the current hour sorts after it, but a sunset earlier in the hour... was taking the label).
  */
 @Composable
 internal fun HourlyStrip(hours: List<HourForecast>, d: DayForecast?, use24h: Boolean, now: Boolean) {
@@ -84,6 +86,7 @@ internal fun HourlyStrip(hours: List<HourForecast>, d: DayForecast?, use24h: Boo
             d?.sunset?.takeIf { !it.isBefore(first) && it.isBefore(last) }?.let { add(StripItem.Sun(it, false)) }
         }.sortedBy { it.time }
     }
+    val firstHour = items.indexOfFirst { it is StripItem.Hour }
     val hasRain = hours.any { it.precipPct > 0 }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         items.forEachIndexed { i, item ->
@@ -92,7 +95,7 @@ internal fun HourlyStrip(hours: List<HourForecast>, d: DayForecast?, use24h: Boo
                 when (item) {
                     is StripItem.Hour -> {
                         val h = item.h
-                        Text(if (now && i == 0) "Now" else shortHour(h.time, use24h), style = type.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(if (now && i == firstHour) "Now" else shortHour(h.time, use24h), style = type.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         WeatherGlyph(h.code, h.isDay, Modifier.size(26.dp), colors.onSurfaceVariant, celestial = sun, precipitation = rain)
                         Text("${h.temp.roundToInt()}\u00B0", style = type.titleMedium, maxLines = 1)
                         if (hasRain) {
@@ -312,11 +315,17 @@ internal fun WeatherTodayRow(w: Weather, use24h: Boolean, tiles: TileSize) {
         })
         if (d != null) add(RowCard(small) { m ->
             MiniCard("Precipitation", tiles, m) {
+                // Snow is shown as the snow itself (the amount below is the melted water, about a tenth of it).
+                val snow = if (WeatherRules.snowWorthShowing(d.snow, w.fahrenheit)) WeatherRules.snowText(d.snow, w.fahrenheit) else ""
                 val amt = WeatherRepository.amountText(d.precipAmount, w.fahrenheit)
-                MiniValue(if (amt.isNotEmpty()) amt else "${d.precipPct}%", tiles)
+                MiniValue(when {
+                    snow.isNotEmpty() -> "$snow snow"
+                    amt.isNotEmpty() -> amt
+                    else -> "${d.precipPct}%"
+                }, tiles)
                 val next = w.days.firstOrNull { it.date.isAfter(day) && WeatherRepository.rainWorthShowing(it.precipPct, it.precipAmount, w.fahrenheit) }
                 MiniNote(when {
-                    amt.isNotEmpty() -> "${d.precipPct}% chance today"
+                    snow.isNotEmpty() || amt.isNotEmpty() -> "${d.precipPct}% chance today"
                     next != null -> "Next: ${next.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())}"
                     else -> "None expected"
                 }, lines = 2)
@@ -342,7 +351,8 @@ internal fun WeatherTodayRow(w: Weather, use24h: Boolean, tiles: TileSize) {
         if (w.wind > 0 || (d != null && d.windMax > 0)) add(RowCard(small) { m ->
             MiniCard("Wind", tiles, m) {
                 MiniValue("${w.wind.roundToInt()} $speed", tiles)
-                if (d != null && d.windMax > 0) MiniNote("Gusts up to ${d.windMax.roundToInt()}", lines = 2)
+                // Open-Meteo gives the day's strongest wind, Google its strongest gust: "up to" fits both.
+                if (d != null && d.windMax > 0) MiniNote("Up to ${d.windMax.roundToInt()} $speed today", lines = 2)
             }
         })
     }
