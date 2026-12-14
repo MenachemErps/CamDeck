@@ -102,7 +102,7 @@ fun DetectionsSettings(s: AppSettings) {
         Hint(
             "This only does anything for a camera that has both on. If the one that is shown has no picture (a snapshot that didn't come) and the other one has, it shows the other one's picture. " +
                 "Detections of the same kind never hide each other here: UniFi's own detections of one visit are combined by the option above, and the tablet's have their quiet time. " +
-                "The detections are compared as they are shown, so they are kept as they were on the tablet; this only chooses what the strip shows."
+                "The hidden detection is still kept on the tablet; this only chooses what the strip shows."
         )
         if (unmatched.isNotEmpty()) {
             Text(
