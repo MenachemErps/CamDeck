@@ -26,13 +26,18 @@ import androidx.compose.ui.unit.dp
 import app.camdeck.AppState
 import app.camdeck.data.ExtraPrefs
 
-/** The colored parts of the home screen that have their own color and strength setting. */
+/**
+ * The colored parts of the home screen that have their own color and strength setting. The [key] of a slot is what is saved (in the
+ * extra settings: a color and a strength per key), so a key is never renamed or reused: a saved choice would then land on another part.
+ */
 enum class TintSlot(val key: String, val group: String, val title: String, val hint: String, val sample: String) {
     TIME("time", "Clock tile", "Time and date", "The block with the clock.", "2:20 pm"),
     HEBREW("hebrew", "Clock tile", "Hebrew date", "The block with the Hebrew date, parsha and holiday.", "Hebrew date"),
     EVENT("event", "Clock tile", "Events", "The block that shows your next event.", "7:30 pm Wedding"),
     CAL_TILE("calTile", "Month calendar tile", "Tile background", "The background of the month calendar. Automatic uses the theme's accent, like the Zmanim card. The text color adjusts so it stays readable.", "December 2026"),
-    CAL_DAYS("calDays", "Month calendar tile", "Holiday days", "Days with a holiday or Rosh Chodesh in the month grid.", "Chanukah"),
+    CAL_DAYS("calDays", "Month calendar tile", "Holiday days", "The tiles behind days with a holiday or Rosh Chodesh in the month grid. Days already past are shown a little softer.", "Chanukah"),
+    CAL_SHABBOS("calShabbos", "Month calendar tile", "Shabbos days", "The tile behind each Saturday in the month grid. Automatic is a soft shade of the text color; choose a color to make it stand out, and lower Strength to make it more see-through.", "Shabbos"),
+    CAL_TODAY("calToday", "Month calendar tile", "Today", "The tile behind today's date in the month grid.", "13"),
     ZMAN_TILE("zmanTile", "Zmanim card", "Card background", "The background of the Zmanim card.", "Zmanim"),
     ZMAN_CHIPS("zmanChips", "Zmanim card", "Time boxes", "The box around each zman.", "5:40 AM"),
     ZMAN_NEXT("zmanNext", "Zmanim card", "Next time", "The box of the next zman coming up.", "4:28 PM"),
@@ -57,6 +62,9 @@ private val TINT_CHOICES: List<Pair<String, Color>> = listOf(
 /**
  * The theme's own colors for a slot when nothing is chosen. The month calendar tile's background is the theme's secondary container (like the
  * Zmanim card), no longer the plain surface it used to be; choose Gray in Settings \u2192 Colors for a neutral tile.
+ *
+ * The Shabbos day tile is a shade of the text color over the tile (22%), made into one solid color: before, it was a 10% tint of the text color, which
+ * on the theme's accent was almost invisible. It is computed from the scheme it is drawn in, so inside the calendar tile it follows the tile's colors.
  */
 private fun TintSlot.auto(c: ColorScheme): Pair<Color, Color> = when (this) {
     TintSlot.TIME -> c.primaryContainer to c.onPrimaryContainer
@@ -64,6 +72,8 @@ private fun TintSlot.auto(c: ColorScheme): Pair<Color, Color> = when (this) {
     TintSlot.EVENT -> c.errorContainer to c.onErrorContainer
     TintSlot.CAL_TILE -> c.secondaryContainer to c.onSecondaryContainer
     TintSlot.CAL_DAYS -> c.tertiaryContainer to c.onTertiaryContainer
+    TintSlot.CAL_SHABBOS -> c.onSurface.copy(alpha = 0.22f).compositeOver(c.surfaceContainer.copy(alpha = 1f)) to c.onSurface
+    TintSlot.CAL_TODAY -> c.primaryContainer to c.onPrimaryContainer
     TintSlot.ZMAN_TILE -> c.secondaryContainer to c.onSecondaryContainer
     TintSlot.ZMAN_CHIPS -> c.surfaceContainerHigh to c.onSurface
     TintSlot.ZMAN_NEXT -> c.tertiaryContainer to c.onTertiaryContainer
@@ -107,7 +117,8 @@ internal fun blockColors(slot: TintSlot): BlockColors {
 /**
  * Wraps the month calendar tile. The tile always gets its own color scheme now: the tile surface (the color chosen for it, or the theme's accent
  * by default), the text colors that sit on it (dark text on a light tile and the other way round), the soft band behind the weekday names and
- * Shabbos, and, when a color is chosen for them, the holiday cells. Nothing outside the tile changes (its dialogs are drawn outside it).
+ * Shabbos, and, when a color is chosen for them, the holiday cells. Nothing outside the tile changes (its dialogs are drawn outside it). The
+ * Shabbos and today tiles take their colors themselves, in the day cell ([TintSlot.CAL_SHABBOS], [TintSlot.CAL_TODAY]).
  *
  * Tonal buttons (the previous / next month arrows, the scan button) get their background from the secondary container, which is also the tile's own
  * default color, so on the default they would have no visible shape. Inside the tile the secondary container is therefore a soft shade of the text

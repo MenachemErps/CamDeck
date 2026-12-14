@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +69,35 @@ private fun groupIcon(group: String): ImageVector = when (group) {
 private val placementOptions = Placement.entries.map { it to it.label }
 
 /**
+ * The search box at the top of the Settings list: one line, 40 dp tall, a small search icon, a one-line hint and a clear button once something
+ * is typed. The standard outlined field is at least 56 dp tall and its floating label wrapped onto two lines in the narrow list, which made it
+ * a big box at the top of a list of one-line pages.
+ */
+@Composable
+private fun SettingsSearchField(query: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier.height(40.dp).clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHigh),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Filled.Search, null, Modifier.padding(start = 12.dp).size(18.dp), tint = colors.onSurfaceVariant)
+        Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) Text("Search settings", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            BasicTextField(
+                value = query, onValueChange = onChange, singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                cursorBrush = SolidColor(colors.primary), modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) {
+            Box(Modifier.size(40.dp).clickable(onClickLabel = "Clear the search") { onChange("") }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, "Clear the search", Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/**
  * Settings: a list of pages on the left, grouped (Display, Cameras, Calendar & events, Zmanim & weather, Media & AI, Always on, Device &
  * maintenance), a search above it, and the chosen page on the right. The groups and pages are in [SettingsPage]; what the search knows is in
  * [SettingsIndex]. The names are the ones the rest of the app uses in texts like "Settings \u2192 Cameras \u2192 UniFi detections", so those stay true.
@@ -96,14 +127,10 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                     IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to display") }
                     Text("Settings", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
                 }
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it; AppState.touch() },
-                    singleLine = true,
-                    label = { Text("Search settings") },
-                    leadingIcon = { Icon(Icons.Filled.Search, null) },
-                    trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear the search") } },
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                SettingsSearchField(
+                    query = query,
+                    onChange = { query = it; AppState.touch() },
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
                 )
                 if (query.isNotBlank()) {
                     if (results.isEmpty()) {
@@ -473,7 +500,7 @@ private fun MonthCalendarSection(s: AppSettings) {
         SwitchRow("Hide the month title", "Only while the clock bar already shows today's date.", s.monthCompactHeader) { v -> Prefs.update { it.copy(monthCompactHeader = v) } }
         SwitchRow("List of upcoming days under the grid", "Holidays and Rosh Chodesh. The parsha is left out when the clock bar shows it.", s.monthShowList) { v -> Prefs.update { it.copy(monthShowList = v) } }
         if (s.monthShowList) SwitchRow("Include candle lighting & havdalah in that list", null, s.monthListCandles) { v -> Prefs.update { it.copy(monthListCandles = v) } }
-        Hint("Dots: purple holiday \u00B7 blue Rosh Chodesh \u00B7 green tablet-calendar event \u00B7 red your CamDeck event. The tile's background color is under Display \u2192 Colors \u2192 Month calendar tile.")
+        Hint("Dots: purple holiday \u00B7 blue Rosh Chodesh \u00B7 green tablet-calendar event \u00B7 red your CamDeck event. The tile's background color, and the color and strength of the holiday, Shabbos and today tiles, are under Display \u2192 Colors \u2192 Month calendar tile.")
     }
 }
 
