@@ -15,7 +15,7 @@ class BackupMoreTest {
     @Test
     fun theCacheCopyHoldsOnlyTheKnownKeysThatHaveAValue() {
         val store = mapOf(
-            "motion_ai" to "{\"tag\":true}", "tint_tweaks" to "t", "extras" to "SECRET", "zemer_cfg" to "PIN", "photo_source" to "content://folder",
+            "motion_ai" to "{\"tag\":true}", "tint_tweaks" to "t", "extras" to "SECRET", "zemer_cfg" to "PIN", "photo_source" to "a folder choice",
         )
         val o = BackupMore.cacheJson { store[it] }
         assertEquals(setOf("motion_ai", "tint_tweaks"), o.keys().asSequence().toSet())
@@ -65,7 +65,7 @@ class BackupMoreTest {
 
     private val withPin = ZemerConfig(
         enabled = true, pinSalt = "salt", pinHash = "hash", pinLength = 6,
-        approved = listOf(ZemerArtist("id1", "Artist One", "http://<scrubbed-url-domain>/1"), ZemerArtist("name:two", "Two")),
+        approved = listOf(ZemerArtist("id1", "Artist One", "thumb-one"), ZemerArtist("name:two", "Two")),
         relockMinutes = 15, guardAll = true,
     )
 
@@ -87,7 +87,7 @@ class BackupMoreTest {
         assertEquals(4, merged.pinLength)
         assertTrue(merged.enabled)
         assertEquals(listOf("id1", "name:two"), merged.approved.map { it.id })
-        assertEquals("http://<scrubbed-url-domain>/1", merged.approved.first().thumb)
+        assertEquals("thumb-one", merged.approved.first().thumb)
         assertEquals(15, merged.relockMinutes)
         assertTrue(merged.guardAll)
     }
