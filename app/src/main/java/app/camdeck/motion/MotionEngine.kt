@@ -51,6 +51,10 @@ import java.util.UUID
  * For a "Line crossed" detection the box (zoom and what ML Kit looks at) is the one around the thing that crossed
  * ([MotionResult.lineBox]), not the one around what moves inside the zones.
  *
+ * Timing: the quiet times, the preview picture and the pruning are timed with the uptime clock (SystemClock.elapsedRealtime), which
+ * never jumps. Before, they used the wall clock, so setting the tablet's clock back (or a network time correction) could hold every
+ * detection back until the clock caught up (review ME-1). A detection's own time, shown in the strip, is still the wall clock.
+ *
  * Staying safe:
  *  - everything runs in its own coroutine scope with a handler that only logs, so nothing here can crash the app;
  *  - every check is wrapped: an error is logged and counted, and five in a row stop detection for that camera (the
@@ -76,6 +80,9 @@ object MotionEngine {
     private const val MAX_WAIT_MS = 4_000L
     private const val BEAT_MS = 30_000L
     private const val LINE_LABEL = "Line crossed"
+
+    /** "Never" on the uptime clock: far enough back that any quiet time has passed, even right after the tablet started. */
+    private const val NEVER = Long.MIN_VALUE / 4
 
     /** After an ignored movement the next one may be looked at this long after it, not after the whole quiet time. */
     private const val IGNORED_RETRY_MS = 3_000L
@@ -134,10 +141,11 @@ object MotionEngine {
         var analyzer: MotionAnalyzer? = null
         var errors = 0
         var grabFails = 0
-        var lastZoneAt = 0L
-        var lastLineAt = 0L
-        var lastPreviewAt = 0L
-        var lastPruneAt = 0L
+        // On the uptime clock (ME-1).
+        var lastZoneAt = NEVER
+        var lastLineAt = NEVER
+        var lastPreviewAt = NEVER
+        var lastPruneAt = NEVER
         var lastEvent = ""
         var wait = 500L
         // For the optional detailed log: why checks are waiting, and a summary every 30 seconds.
@@ -213,9 +221,8 @@ object MotionEngine {
                 // The box around the movement costs one more pass over the grid, so it is only asked for when a detection could be
                 // reported this check and something will use it.
                 val ai = MotionAiPrefs.config.value
-                val before = System.currentTimeMillis()
-                val canZone = before - lastZoneAt >= cfg.cooldownSec * 1000L
-                val canLine = before - lastLineAt >= LINE_COOLDOWN_MS
+                val canZone = clockMs - lastZoneAt >= cfg.cooldownSec * 1000L
+                val canLine = clockMs - lastLineAt >= LINE_COOLDOWN_MS
                 val wantBox = (canZone || canLine) && (ai.crop || ai.tag)
                 val r = withContext(Dispatchers.Default) { a.step(luma, params, clockMs, wantBox) }
                 if (r.lightChange) {
@@ -224,11 +231,13 @@ object MotionEngine {
                     }
                 }
 
+                // The detection's own time (shown in the strip) is the wall clock; every wait is on the uptime clock (ME-1).
                 val wall = System.currentTimeMillis()
+                val mono = SystemClock.elapsedRealtime()
                 var label: String? = null
-                if (r.crossing != 0 && wall - lastLineAt >= LINE_COOLDOWN_MS) {
+                if (r.crossing != 0 && mono - lastLineAt >= LINE_COOLDOWN_MS) {
                     label = LINE_LABEL
-                } else if (r.zoneActive && wall - lastZoneAt >= cfg.cooldownSec * 1000L) {
+                } else if (r.zoneActive && mono - lastZoneAt >= cfg.cooldownSec * 1000L) {
                     label = "Motion"
                 }
                 if (label == null && (r.zoneActive || r.crossing != 0)) {
@@ -245,16 +254,16 @@ object MotionEngine {
                     // A detection that was added starts its quiet time. One that was ignored (only plants, shadows or objects, an animal
                     // while animals are off, or a vehicle while vehicles are off) does not: the next movement, after a short pause, may be a
                     // person and must not be held back.
-                    val stamp = if (added) wall else wall - quiet + IGNORED_RETRY_MS
+                    val stamp = if (added) mono else mono - quiet + IGNORED_RETRY_MS
                     if (line) lastLineAt = stamp else lastZoneAt = stamp
                     if (added) lastEvent = label + " " + clock(wall)
                 }
-                if (wall - lastPreviewAt >= PREVIEW_EVERY_MS) {
-                    lastPreviewAt = wall
+                if (mono - lastPreviewAt >= PREVIEW_EVERY_MS) {
+                    lastPreviewAt = mono
                     savePreview(app, session, cameraId)
                 }
-                if (wall - lastPruneAt >= PRUNE_EVERY_MS) {
-                    lastPruneAt = wall
+                if (mono - lastPruneAt >= PRUNE_EVERY_MS) {
+                    lastPruneAt = mono
                     LocalMotion.prune(ProtectPrefs.config.value.keepMinutes)
                 }
                 LocalMotion.setStatus(cameraId, if (lastEvent.isEmpty()) "Watching" else "Watching. Last: " + lastEvent)
