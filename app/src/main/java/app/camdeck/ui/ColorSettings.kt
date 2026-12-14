@@ -31,7 +31,7 @@ enum class TintSlot(val key: String, val group: String, val title: String, val h
     TIME("time", "Clock tile", "Time and date", "The block with the clock.", "2:20 pm"),
     HEBREW("hebrew", "Clock tile", "Hebrew date", "The block with the Hebrew date, parsha and holiday.", "Hebrew date"),
     EVENT("event", "Clock tile", "Events", "The block that shows your next event.", "7:30 pm Wedding"),
-    CAL_TILE("calTile", "Month calendar tile", "Tile background", "The background of the month calendar. The text color adjusts so it stays readable.", "December 2026"),
+    CAL_TILE("calTile", "Month calendar tile", "Tile background", "The background of the month calendar. Automatic uses the theme's accent, like the Zmanim card. The text color adjusts so it stays readable.", "December 2026"),
     CAL_DAYS("calDays", "Month calendar tile", "Holiday days", "Days with a holiday or Rosh Chodesh in the month grid.", "Chanukah"),
     ZMAN_TILE("zmanTile", "Zmanim card", "Card background", "The background of the Zmanim card.", "Zmanim"),
     ZMAN_CHIPS("zmanChips", "Zmanim card", "Time boxes", "The box around each zman.", "5:40 AM"),
@@ -54,12 +54,15 @@ private val TINT_CHOICES: List<Pair<String, Color>> = listOf(
     "Gray" to Color(0xFF8A8F98),
 )
 
-/** The theme's own colors for a slot when nothing is chosen. */
+/**
+ * The theme's own colors for a slot when nothing is chosen. The month calendar tile's background is the theme's secondary container (like the
+ * Zmanim card), no longer the plain surface it used to be; choose Gray in Settings \u2192 Colors for a neutral tile.
+ */
 private fun TintSlot.auto(c: ColorScheme): Pair<Color, Color> = when (this) {
     TintSlot.TIME -> c.primaryContainer to c.onPrimaryContainer
     TintSlot.HEBREW -> c.tertiaryContainer to c.onTertiaryContainer
     TintSlot.EVENT -> c.errorContainer to c.onErrorContainer
-    TintSlot.CAL_TILE -> c.surfaceContainer to c.onSurface
+    TintSlot.CAL_TILE -> c.secondaryContainer to c.onSecondaryContainer
     TintSlot.CAL_DAYS -> c.tertiaryContainer to c.onTertiaryContainer
     TintSlot.ZMAN_TILE -> c.secondaryContainer to c.onSecondaryContainer
     TintSlot.ZMAN_CHIPS -> c.surfaceContainerHigh to c.onSurface
@@ -102,25 +105,18 @@ internal fun blockColors(slot: TintSlot): BlockColors {
 }
 
 /**
- * Wraps the month calendar tile. When its background or holiday color is customized, the tile gets its own
- * color scheme: the tile surface, the text colors that sit on it (dark text on a light tile and the other way
- * round), the soft band behind the weekday names and Shabbos, and the holiday cells. Nothing outside the tile changes.
+ * Wraps the month calendar tile. The tile always gets its own color scheme now: the tile surface (the color chosen for it, or the theme's accent
+ * by default), the text colors that sit on it (dark text on a light tile and the other way round), the soft band behind the weekday names and
+ * Shabbos, and, when a color is chosen for them, the holiday cells. Nothing outside the tile changes (its dialogs are drawn outside it).
  */
 @Composable
 internal fun CalendarTint(content: @Composable () -> Unit) {
-    val tile = tintCustom(TintSlot.CAL_TILE)
-    val days = tintCustom(TintSlot.CAL_DAYS)
-    if (!tile && !days) {
-        content()
-        return
-    }
-    var scheme = MaterialTheme.colorScheme
-    if (tile) {
-        val c = blockColors(TintSlot.CAL_TILE)
-        scheme = scheme.copy(surfaceContainer = c.fill, onSurface = c.ink, onSurfaceVariant = c.ink.copy(alpha = 0.72f),
-            surfaceContainerHigh = c.ink.copy(alpha = 0.10f))
-    }
-    if (days) {
+    val tile = blockColors(TintSlot.CAL_TILE)
+    var scheme = MaterialTheme.colorScheme.copy(
+        surfaceContainer = tile.fill, onSurface = tile.ink, onSurfaceVariant = tile.ink.copy(alpha = 0.72f),
+        surfaceContainerHigh = tile.ink.copy(alpha = 0.10f)
+    )
+    if (tintCustom(TintSlot.CAL_DAYS)) {
         val c = blockColors(TintSlot.CAL_DAYS)
         scheme = scheme.copy(tertiaryContainer = c.fill, onTertiaryContainer = c.ink)
     }

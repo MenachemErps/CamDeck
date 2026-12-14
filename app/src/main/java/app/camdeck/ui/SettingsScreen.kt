@@ -53,38 +53,33 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class Section(val title: String, val icon: ImageVector) {
-    CAMERAS("Cameras", Icons.Filled.PlayArrow),
-    LAYOUT("Screen layout", Icons.Filled.Home),
-    CLOCK("Clock & Hebrew date", Icons.Filled.DateRange),
-    COLORS("Colors", Icons.Filled.Edit),
-    ZMANIM("Zmanim", Icons.Filled.Star),
-    CALENDAR("Calendar & events", Icons.Filled.DateRange),
-    AI("AI & API keys", Icons.Filled.Build),
-    WEATHER("Weather", Icons.Filled.LocationOn),
-    MUSIC("Music", Icons.Filled.PlayArrow),
-    PHOTOS("Photos", Icons.Filled.FavoriteBorder),
-    WIDGETS("Widgets", Icons.Filled.List),
-    KIOSK("Always on", Icons.Filled.Lock),
-    UPDATES("Updates", Icons.Filled.Refresh),
-    DIAGNOSTICS("Diagnostics", Icons.Filled.Warning),
-    BACKUP("Backup", Icons.Filled.Share),
-    // Unfinished features (Rip CDs for now), hidden everywhere else until switched on here. See PausedFeatures.kt.
-    PAUSED("Paused features", Icons.Filled.Settings),
-    ABOUT("About", Icons.Filled.Info),
+/** The icon of a group of pages in the list on the left. */
+private fun groupIcon(group: String): ImageVector = when (group) {
+    "Display" -> Icons.Filled.Home
+    "Cameras" -> Icons.Filled.PlayArrow
+    "Calendar & events" -> Icons.Filled.DateRange
+    "Zmanim & weather" -> Icons.Filled.Star
+    "Media & AI" -> Icons.Filled.FavoriteBorder
+    "Always on" -> Icons.Filled.Lock
+    else -> Icons.Filled.Settings
 }
 
-private val sectionGroups = listOf(
-    "Display" to listOf(Section.LAYOUT, Section.CAMERAS, Section.CLOCK, Section.COLORS, Section.WIDGETS),
-    "Daily information" to listOf(Section.CALENDAR, Section.ZMANIM, Section.WEATHER),
-    "Media & AI" to listOf(Section.MUSIC, Section.PHOTOS, Section.AI),
-    "Device & maintenance" to listOf(Section.KIOSK, Section.UPDATES, Section.BACKUP, Section.DIAGNOSTICS, Section.PAUSED, Section.ABOUT),
-)
 private val placementOptions = Placement.entries.map { it to it.label }
 
+/**
+ * Settings: a list of pages on the left, grouped (Display, Cameras, Calendar & events, Zmanim & weather, Media & AI, Always on, Device &
+ * maintenance), a search above it, and the chosen page on the right. The groups and pages are in [SettingsPage]; what the search knows is in
+ * [SettingsIndex]. The names are the ones the rest of the app uses in texts like "Settings \u2192 Cameras \u2192 UniFi detections", so those stay true.
+ *
+ * A page is one of the composables below. A page that was part of a longer one (the Cameras, Calendar, Weather and Always on pages) was cut out
+ * of it without changing what it shows or does.
+ */
 @Composable
 fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () -> Unit) {
-    var section by rememberSaveable { mutableStateOf(Section.LAYOUT) }
+    var pageKey by rememberSaveable { mutableStateOf(SettingsPage.LAYOUT.key) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val page = SettingsPage.of(pageKey) ?: SettingsPage.LAYOUT
+    val results = remember(query) { SettingsSearch.search(query, SettingsIndex.all) }
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
         val narrow = maxWidth < 760.dp
@@ -99,51 +94,88 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                     IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to display") }
                     Text("Settings", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
                 }
-                sectionGroups.forEach { (group, sections) ->
-                    Text(group, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 3.dp))
-                    sections.forEach { item ->
-                        val selected = item == section
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it; AppState.touch() },
+                    singleLine = true,
+                    label = { Text("Search settings") },
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear the search") } },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                )
+                if (query.isNotBlank()) {
+                    if (results.isEmpty()) {
+                        Text("Nothing found for \"" + query.trim() + "\".", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                    }
+                    results.forEach { e ->
                         Surface(
-                            selected = selected, onClick = { section = item }, shape = MaterialTheme.shapes.large,
-                            color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
-                            contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
-                            modifier = Modifier.fillMaxWidth()
+                            onClick = { pageKey = e.page.key; query = ""; AppState.touch() }, shape = MaterialTheme.shapes.large,
+                            color = colors.surfaceContainerLow, contentColor = colors.onSurface, modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(Modifier.padding(horizontal = 10.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                Icon(item.icon, null, Modifier.size(19.dp))
-                                Text(item.title, style = MaterialTheme.typography.bodyMedium)
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Text(e.label, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                                Text(e.page.path, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 2)
+                            }
+                        }
+                    }
+                } else {
+                    SettingsPage.groups().forEach { (group, pages) ->
+                        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(groupIcon(group), null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+                            Text(group, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        }
+                        pages.forEach { item ->
+                            val selected = item == page
+                            Surface(
+                                selected = selected, onClick = { pageKey = item.key }, shape = MaterialTheme.shapes.large,
+                                color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
+                                contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(item.title, style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
                             }
                         }
                     }
                 }
                 Spacer(Modifier.height(16.dp))
             }
-            key(section) {
+            key(page) {
                 Column(
                     Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())
                         .padding(horizontal = if (narrow) 14.dp else 24.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    when (section) {
-                        Section.CAMERAS -> CamerasSection(settings)
-                        Section.LAYOUT -> LayoutSection(settings)
-                        Section.CLOCK -> ClockSection(settings)
-                        Section.COLORS -> ColorSettings()
-                        Section.ZMANIM -> ZmanimSettings(settings)
-                        Section.CALENDAR -> CalendarSection(activity, settings)
-                        Section.AI -> AiSettingsSection(settings)
-                        Section.WEATHER -> WeatherSection(activity, settings)
-                        Section.MUSIC -> MusicSettings()
-                        Section.PHOTOS -> ImmichSettings()
-                        Section.WIDGETS -> WidgetsSection(activity, settings)
-                        Section.KIOSK -> KioskSection(activity, settings)
-                        Section.UPDATES -> UpdatesSection(activity, settings)
-                        Section.DIAGNOSTICS -> DiagnosticsSection(activity)
-                        Section.BACKUP -> BackupSection(activity, settings)
-                        Section.PAUSED -> PausedFeaturesSection()
-                        Section.ABOUT -> AboutContent(activity)
+                    Text(page.path, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    when (page) {
+                        SettingsPage.LAYOUT -> LayoutSection(settings)
+                        SettingsPage.CLOCK -> ClockSection(settings)
+                        SettingsPage.COLORS -> ColorSettings()
+                        SettingsPage.WIDGETS -> WidgetsSection(activity, settings)
+                        SettingsPage.CAMERAS -> CamerasSection(settings)
+                        SettingsPage.UNIFI -> ProtectEventsSettings(settings)
+                        SettingsPage.MOTION -> MotionDetectionSettings(settings)
+                        SettingsPage.PIP -> PipSettings(settings)
+                        SettingsPage.MONTH -> MonthCalendarSection(settings)
+                        SettingsPage.EVENTS -> EventsSection(settings)
+                        SettingsPage.INVITES -> InviteScannerOptions(settings)
+                        SettingsPage.TABLET_CAL -> TabletCalendarSection(activity, settings)
+                        SettingsPage.ZMANIM -> ZmanimSettings(settings)
+                        SettingsPage.WEATHER -> WeatherSection(settings)
+                        SettingsPage.LOCATION -> LocationSection(activity, settings)
+                        SettingsPage.MUSIC -> MusicSettings()
+                        SettingsPage.PHOTOS -> ImmichSettings()
+                        SettingsPage.AI -> AiSettingsSection(settings)
+                        SettingsPage.STAY -> StaySection(activity, settings)
+                        SettingsPage.PINS -> PinSection(activity, settings)
+                        SettingsPage.OWNER -> OwnerSection(activity, settings)
+                        SettingsPage.UPDATES -> UpdatesSection(activity, settings)
+                        SettingsPage.BACKUP -> BackupSection(activity, settings)
+                        SettingsPage.DIAGNOSTICS -> DiagnosticsSection(activity)
+                        SettingsPage.PAUSED -> PausedFeaturesSection()
+                        SettingsPage.ABOUT -> AboutContent(activity)
                     }
                     Spacer(Modifier.height(40.dp))
                 }
@@ -152,6 +184,7 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
     }
 }
 
+/** Cameras \u2192 Your cameras: the list of cameras, adding and editing one, and how a frozen stream is handled. */
 @Composable
 private fun CamerasSection(s: AppSettings) {
     var editing by remember { mutableStateOf<CameraConfig?>(null) }
@@ -195,7 +228,7 @@ private fun CamerasSection(s: AppSettings) {
         ThinDivider()
         SwitchRow("Show camera name and LIVE badge", null, s.showCameraLabels) { v -> Prefs.update { it.copy(showCameraLabels = v) } }
     }
-    ProtectEventsSettings(s)
+    Hint("UniFi Protect detections, movement detection on this tablet and the small second camera each have their own page under Cameras.")
     editing?.let { cam ->
         CameraEditDialog(cam, s.cameras.none { it.id == cam.id }, onSave = { updated ->
             Prefs.update { st ->
@@ -361,13 +394,10 @@ private fun ClockSection(s: AppSettings) {
     Hint("To add zmanim or events to the clock, see Zmanim or Calendar & events. To change the colors of the blocks, see Colors.")
 }
 
+/** Zmanim & weather \u2192 Weather: where the weather card is, the source and the units. Your town is on the Location page. */
 @Composable
-private fun WeatherSection(activity: MainActivity, s: AppSettings) {
-    val scope = rememberCoroutineScope()
+private fun WeatherSection(s: AppSettings) {
     val grid = ExtraPrefs.current.homeGrid
-    var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<Place>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
     SectionHeader("Weather", "Tap the weather card for the full forecast.")
     WeatherSourceSettings(s)
     SettingsCard {
@@ -377,6 +407,16 @@ private fun WeatherSection(activity: MainActivity, s: AppSettings) {
         } else Hint("Add, move or resize Weather in Edit home screen.")
         ChoiceRow("Units", listOf(true to "\u00B0F, mph, inches", false to "\u00B0C, km/h, mm"), s.fahrenheit) { v -> Prefs.update { it.copy(fahrenheit = v) } }
     }
+    Hint("Your town (for the weather, holidays, candle lighting, zmanim and the Shabbos music lock) is set under Zmanim & weather \u2192 Location.")
+}
+
+/** Zmanim & weather \u2192 Location: the town used by the weather, holidays, parsha, candle lighting, Hebcal zmanim and the Shabbos music lock. */
+@Composable
+private fun LocationSection(activity: MainActivity, s: AppSettings) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Place>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
     SectionHeader("Location", "Also used for holidays, parsha, candle lighting, Hebcal zmanim and the Shabbos music lock.")
     SettingsCard {
         Text(if (s.weatherPlace.isBlank()) "Location: not set" else "Location: ${s.weatherPlace}", color = Palette.Text, fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
@@ -404,25 +444,10 @@ private fun WeatherSection(activity: MainActivity, s: AppSettings) {
     }
 }
 
+/** Calendar & events \u2192 Month calendar: where the calendar and the upcoming list are, and what the month tile shows. */
 @Composable
-private fun CalendarSection(activity: MainActivity, s: AppSettings) {
+private fun MonthCalendarSection(s: AppSettings) {
     val grid = ExtraPrefs.current.homeGrid
-    var calendars by remember { mutableStateOf<List<CalInfo>>(emptyList()) }
-    var writable by remember { mutableStateOf<List<CalInfo>>(emptyList()) }
-    val tick by AppState.resumeTick.collectAsState()
-    var permTick by remember { mutableIntStateOf(0) }
-    val canRead = remember(tick, permTick) { CalendarRepository.hasPermission(activity) }
-    val canWrite = remember(tick, permTick) { EventStore.canWrite(activity) }
-    val backup by EventStore.status.collectAsState()
-    val calPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        permTick++
-        if (EventStore.canWrite(activity)) EventStore.backupAll(activity)
-    }
-    LaunchedEffect(canRead, canWrite) {
-        if (canRead) calendars = CalendarRepository.calendars(activity)
-        if (canWrite) writable = withContext(Dispatchers.IO) { EventStore.writableCalendars(activity) }
-    }
-    var editing by remember { mutableStateOf<Pair<CustomEvent?, LocalDate>?>(null) }
     SectionHeader("Calendar & events", "Tap the month card to open the full calendar, add an event or scan an invitation.")
     SettingsCard {
         if (!grid) {
@@ -439,8 +464,14 @@ private fun CalendarSection(activity: MainActivity, s: AppSettings) {
         SwitchRow("Hide the month title", "Only while the clock bar already shows today's date.", s.monthCompactHeader) { v -> Prefs.update { it.copy(monthCompactHeader = v) } }
         SwitchRow("List of upcoming days under the grid", "Holidays and Rosh Chodesh. The parsha is left out when the clock bar shows it.", s.monthShowList) { v -> Prefs.update { it.copy(monthShowList = v) } }
         if (s.monthShowList) SwitchRow("Include candle lighting & havdalah in that list", null, s.monthListCandles) { v -> Prefs.update { it.copy(monthListCandles = v) } }
-        Hint("Dots: purple holiday \u00B7 blue Rosh Chodesh \u00B7 green tablet-calendar event \u00B7 red your CamDeck event.")
+        Hint("Dots: purple holiday \u00B7 blue Rosh Chodesh \u00B7 green tablet-calendar event \u00B7 red your CamDeck event. The tile's background color is under Display \u2192 Colors \u2192 Month calendar tile.")
     }
+}
+
+/** Calendar & events \u2192 Your events: the events saved in CamDeck, adding and editing them. */
+@Composable
+private fun EventsSection(s: AppSettings) {
+    var editing by remember { mutableStateOf<Pair<CustomEvent?, LocalDate>?>(null) }
     SectionHeader("Your events", "Saved in CamDeck, with a backup copy in the tablet's calendar if permitted.")
     SettingsCard {
         SwitchRow("Show events in red next to the time", "Each event has its own on/off and how many days early to start.", s.eventsInClock) { v -> Prefs.update { it.copy(eventsInClock = v) } }
@@ -465,9 +496,29 @@ private fun CalendarSection(activity: MainActivity, s: AppSettings) {
         Button(onClick = { editing = null to LocalDate.now() }, modifier = Modifier.padding(vertical = 6.dp)) {
             Icon(Icons.Filled.Add, null); Spacer(Modifier.width(8.dp)); Text("Add event")
         }
-        if (!AiKeys.hasAny(s)) Hint("To scan an invitation, add an AI key in Settings \u2192 AI & API keys.")
+        if (!AiKeys.hasAny(s)) Hint("To scan an invitation, add an AI key under Media & AI \u2192 AI & API keys.")
     }
-    InviteScannerOptions(s)
+    editing?.let { (ev, day) -> EventEditorDialog(ev, day, { editing = null }) }
+}
+
+/** Calendar & events \u2192 Tablet calendar: reading the tablet's calendars, which one CamDeck's events are copied to, and the sync. */
+@Composable
+private fun TabletCalendarSection(activity: MainActivity, s: AppSettings) {
+    var calendars by remember { mutableStateOf<List<CalInfo>>(emptyList()) }
+    var writable by remember { mutableStateOf<List<CalInfo>>(emptyList()) }
+    val tick by AppState.resumeTick.collectAsState()
+    var permTick by remember { mutableIntStateOf(0) }
+    val canRead = remember(tick, permTick) { CalendarRepository.hasPermission(activity) }
+    val canWrite = remember(tick, permTick) { EventStore.canWrite(activity) }
+    val backup by EventStore.status.collectAsState()
+    val calPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permTick++
+        if (EventStore.canWrite(activity)) EventStore.backupAll(activity)
+    }
+    LaunchedEffect(canRead, canWrite) {
+        if (canRead) calendars = CalendarRepository.calendars(activity)
+        if (canWrite) writable = withContext(Dispatchers.IO) { EventStore.writableCalendars(activity) }
+    }
     SectionHeader("Tablet calendar", "Shows the tablet's calendars and stores backup copies.")
     SettingsCard {
         CheckRow("Calendar access", when {
@@ -504,7 +555,6 @@ private fun CalendarSection(activity: MainActivity, s: AppSettings) {
         }
     }
     CalendarSyncSettings(activity)
-    editing?.let { (ev, day) -> EventEditorDialog(ev, day, { editing = null }) }
 }
 
 @Composable
@@ -552,8 +602,9 @@ private fun WidgetsSection(activity: MainActivity, s: AppSettings) {
     }
 }
 
+/** Always on \u2192 Stay on screen: going back to the display, starting on boot, and the Android permissions that keep CamDeck in front. */
 @Composable
-private fun KioskSection(activity: MainActivity, s: AppSettings) {
+private fun StaySection(activity: MainActivity, s: AppSettings) {
     val tick by AppState.resumeTick.collectAsState()
     var refresh by remember { mutableIntStateOf(0) }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
@@ -562,11 +613,7 @@ private fun KioskSection(activity: MainActivity, s: AppSettings) {
     val battery = remember(tick, refresh) { KioskHelper.ignoresBatteryOptimizations(activity) }
     val hibernation = remember(tick, refresh) { KioskHelper.exemptFromHibernation(activity) }
     val notifs = remember(tick, refresh) { KioskHelper.notificationsAllowed(activity) }
-    val owner = remember(tick, refresh) { KioskHelper.isDeviceOwner(activity) }
     val bucket = remember(tick, refresh) { KioskHelper.standbyBucket(activity) }
-    var showRemoveOwner by remember { mutableStateOf(false) }
-    var pinDraft by remember { mutableStateOf("") }
-    var pinAgain by remember { mutableStateOf("") }
     SectionHeader("Always on", "Keep CamDeck on screen and return to the display after inactivity.")
     SettingsCard {
         SliderRow("Go back to the main screen after no touch for", s.homeReturnSec, 0..600, 15,
@@ -601,6 +648,13 @@ private fun KioskSection(activity: MainActivity, s: AppSettings) {
         ThinDivider()
         Hint("Android standby status: $bucket.")
     }
+}
+
+/** Always on \u2192 Pin & lock: pinning the display, the Settings PIN and the lighting PIN. */
+@Composable
+private fun PinSection(activity: MainActivity, s: AppSettings) {
+    var pinDraft by remember { mutableStateOf("") }
+    var pinAgain by remember { mutableStateOf("") }
     SectionHeader("Pin & lock")
     SettingsCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -637,6 +691,15 @@ private fun KioskSection(activity: MainActivity, s: AppSettings) {
         // Its own PIN for the lights, kept by the lights code (lights/LightPin.kt); this is only its settings card.
         LightPinSettings()
     }
+}
+
+/** Always on \u2192 Device owner: the optional kiosk mode that survives a reboot. */
+@Composable
+private fun OwnerSection(activity: MainActivity, s: AppSettings) {
+    val tick by AppState.resumeTick.collectAsState()
+    var refresh by remember { mutableIntStateOf(0) }
+    val owner = remember(tick, refresh) { KioskHelper.isDeviceOwner(activity) }
+    var showRemoveOwner by remember { mutableStateOf(false) }
     SectionHeader("Device-owner kiosk (advanced)")
     SettingsCard {
         CheckRow("Device owner", if (owner) "Active. CamDeck re-pins after boot, stays the Home app, keeps the screen on while charging and can install updates without a prompt."
