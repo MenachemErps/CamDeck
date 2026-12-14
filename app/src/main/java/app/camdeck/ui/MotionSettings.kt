@@ -64,17 +64,19 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-private enum class Draw { NONE, ZONE, LINE }
+private enum class Draw { NONE, ZONE, LINE, LOOK }
 
 private val ZONE_COLOR = Color(0xFF4DD0E1)
 private val LINE_COLOR = Color(0xFFFFB74D)
+private val LOOK_COLOR = Color(0xFF81C784)
 
 /**
  * Settings \u2192 Cameras \u2192 Movement detection on this tablet: for cameras that aren't UniFi Protect. Off for every
  * camera until switched on here. Zones and a trip line are drawn on a picture of the camera: "Get a picture now" opens the camera
  * for a few seconds and takes one ([MotionPictureGrab]); the detector also saves one by itself, once a minute, while the camera is
- * on the home screen. Below the cameras, "What moved" holds the ML Kit switches ([MotionAiCard]): name what moved, zoom, ignore plants and
- * shadows, and show animals (off by default) with how sure it must be.
+ * on the home screen. While "Tell what moved" is on, a **look area** (green) can be drawn too: the only part of the picture ML Kit is
+ * shown (app.camdeck.motion.LookArea). Below the cameras, "What moved" holds the ML Kit switches ([MotionAiCard]): name what moved, zoom,
+ * ignore plants and shadows, show animals (off by default) with how sure it must be, and show vehicles (on by default).
  * What the detection strip does with what is found (the side, how long it is kept, how many show, the close time, UniFi against this tablet) is on the
  * Detections page ([DetectionsSettings]), the same for both sources: it used to be repeated here only while UniFi was off.
  */
@@ -101,8 +103,10 @@ fun MotionDetectionSettings(s: AppSettings) {
 
 /**
  * The ML Kit switches for movement the tablet finds itself: name what moved, zoom the small picture onto the movement, ignore movement that is only
- * plants, shadows or objects, and show animals. All off by default (animals too: a movement that turns out to be an animal is left out unless
- * "Show animals" is on). How sure ML Kit must be to call something an animal is the slider under it. See docs/motion.md and docs/animals-control.md.
+ * plants, shadows or objects, show animals and show vehicles. All off by default except Show vehicles (a movement that turns out to be an animal is
+ * left out unless "Show animals" is on; a vehicle is shown unless "Show vehicles" is turned off). How sure ML Kit must be to call something an
+ * animal is the slider under it. What ML Kit is shown is each camera's look area, drawn on the camera's card. See docs/motion.md,
+ * docs/animals-control.md and docs/look-area.md.
  */
 @Composable
 private fun MotionAiCard() {
@@ -122,6 +126,15 @@ private fun MotionAiCard() {
             MotionAiPrefs.update { it.copy(crop = v) }
         }
         if (ai.tag) {
+            Hint(
+                "ML Kit only sees each camera's look area (green, drawn on the camera's card above), or its zones when there is no look area. " +
+                    "Leave the road and the sidewalk out of it so passing cars and people outside your area aren't what it looks at."
+            )
+            SwitchRow(
+                "Show vehicles",
+                "On: a movement that turns out to be a car, truck or bike is shown as Vehicle. Off: it is not shown at all. A movement with a person in it is always kept.",
+                ai.vehicles
+            ) { v -> MotionAiPrefs.update { it.copy(vehicles = v) } }
             SwitchRow(
                 "Show animals",
                 "Off: a movement that turns out to be an animal is not shown at all. On: it is shown as Animal.",
@@ -143,11 +156,11 @@ private fun MotionAiCard() {
         }
         Hint(
             "Each look loads the model, looks once at one small picture and unloads it, at most one at a time, so the cameras are not affected. " +
-                "If a look fails or takes too long the detection is kept as plain Motion. While Show animals is off, or plants and shadows are ignored, a detection " +
-                "waits for its look (a second or two) before it appears. Google gives no speed figures for this, so the time of the " +
-                "latest look is shown above and the first few are written to Diagnostics. The word lists that decide Person, Animal or Vehicle are " +
-                "guesses, so check what it says about your cameras before using the plants and shadows switch; infrared night pictures may be labeled poorly. " +
-                "Not tried on a tablet yet."
+                "If a look fails, takes too long, or the movement is outside the look area, the detection is kept as plain Motion. While Show animals or " +
+                "Show vehicles is off, or plants and shadows are ignored, a detection waits for its look (a second or two) before it appears. Google gives no " +
+                "speed figures for this, so the time of the latest look is shown above and the first few are written to Diagnostics. The word lists that decide " +
+                "Person, Animal or Vehicle are guesses, so check what it says about your cameras before using the plants and shadows switch; infrared night " +
+                "pictures may be labeled poorly. Not tried on a tablet yet."
         )
     }
 }
@@ -185,6 +198,10 @@ private fun frac(o: Offset, box: IntSize): Offset =
 @Composable
 private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSettings) {
     val context = LocalContext.current
+    remember { MotionAiPrefs.load(); true }
+    val ai by MotionAiPrefs.config.collectAsState()
+    // The look area only matters while ML Kit names what moved, so it is drawn and edited only then (a saved one is kept either way).
+    val lookOn = ai.tag
     var tick by remember { mutableIntStateOf(0) }
     var picture by remember { mutableStateOf<ImageBitmap?>(null) }
     var grabbing by remember(cam.id) { mutableStateOf(false) }
@@ -248,14 +265,17 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
                         val d = drag
                         if (d != null) {
                             val (a, b) = d
-                            if (mode == Draw.ZONE) {
+                            if (mode == Draw.ZONE || mode == Draw.LOOK) {
                                 val x1 = min(a.x, b.x)
                                 val y1 = min(a.y, b.y)
                                 val x2 = max(a.x, b.x)
                                 val y2 = max(a.y, b.y)
                                 if (x2 - x1 >= 0.04f && y2 - y1 >= 0.04f) {
-                                    LocalMotionPrefs.update(cam.id) {
-                                        it.copy(zones = (it.zones + MotionZone(x1, y1, x2, y2)).take(MOTION_MAX_ZONES))
+                                    val z = MotionZone(x1, y1, x2, y2)
+                                    if (mode == Draw.ZONE) {
+                                        LocalMotionPrefs.update(cam.id) { it.copy(zones = (it.zones + z).take(MOTION_MAX_ZONES)) }
+                                    } else {
+                                        LocalMotionPrefs.update(cam.id) { it.copy(lookZones = (it.lookZones + z).take(MOTION_MAX_ZONES)) }
                                     }
                                 }
                             } else if (mode == Draw.LINE) {
@@ -273,19 +293,27 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
                 )
             }
             Canvas(Modifier.fillMaxSize().then(input)) {
+                if (lookOn) cfg.lookZones.forEach { z -> drawZone(z.x1, z.y1, z.x2, z.y2, LOOK_COLOR) }
                 cfg.zones.forEach { z -> drawZone(z.x1, z.y1, z.x2, z.y2) }
                 cfg.line?.let { drawTrip(it) }
                 val d = drag
                 if (d != null) {
                     val (a, b) = d
                     if (mode == Draw.ZONE) drawZone(min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y))
+                    if (mode == Draw.LOOK) drawZone(min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y), LOOK_COLOR)
                     if (mode == Draw.LINE) drawTrip(MotionLine(a.x, a.y, b.x, b.y, 0))
                 }
             }
         }
     }
     if (mode != Draw.NONE) {
-        Hint(if (mode == Draw.ZONE) "Drag on the picture to draw the zone." else "Drag on the picture from one end of the line to the other.")
+        Hint(
+            when (mode) {
+                Draw.ZONE -> "Drag on the picture to draw the zone."
+                Draw.LOOK -> "Drag on the picture to draw a part ML Kit may look at: the door, the steps, the walkway. Leave the road out."
+                else -> "Drag on the picture from one end of the line to the other."
+            }
+        )
     }
     // Only one camera is opened at a time, from any card in Settings.
     val startGrab: () -> Unit = {
@@ -311,6 +339,13 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
             OutlinedButton(onClick = { mode = Draw.NONE; drag = null }) { Text("Cancel") }
         }
     }
+    if (lookOn && mode == Draw.NONE) {
+        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { mode = Draw.LOOK }, enabled = pic != null && !grabbing && cfg.lookZones.size < MOTION_MAX_ZONES) {
+                Text("Add to the look area")
+            }
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (cfg.zones.isNotEmpty()) {
             TextButton(onClick = { LocalMotionPrefs.update(cam.id) { it.copy(zones = emptyList()) } }) { Text("Clear zones") }
@@ -318,6 +353,19 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
         if (cfg.line != null) {
             TextButton(onClick = { LocalMotionPrefs.update(cam.id) { it.copy(line = null) } }) { Text("Remove the line") }
         }
+        if (lookOn && cfg.lookZones.isNotEmpty()) {
+            TextButton(onClick = { LocalMotionPrefs.update(cam.id) { it.copy(lookZones = emptyList()) } }) { Text("Clear the look area") }
+        }
+    }
+    if (lookOn) {
+        Hint(
+            "Look area (green, up to $MOTION_MAX_ZONES boxes): the only part of the picture ML Kit is shown when it names what moved; everything else is " +
+                "painted grey first. The zones still decide whether something moved. " + when {
+                    cfg.lookZones.isNotEmpty() -> "Now: ML Kit sees only the green boxes."
+                    cfg.zones.isNotEmpty() -> "Now: no look area is drawn, so ML Kit sees only the zones."
+                    else -> "Now: no look area and no zones, so ML Kit sees the whole picture, road included."
+                }
+        )
     }
     val line = cfg.line
     if (line != null) {
@@ -327,11 +375,11 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
     }
 }
 
-private fun DrawScope.drawZone(x1: Float, y1: Float, x2: Float, y2: Float) {
+private fun DrawScope.drawZone(x1: Float, y1: Float, x2: Float, y2: Float, color: Color = ZONE_COLOR) {
     val topLeft = Offset(x1 * size.width, y1 * size.height)
     val box = Size((x2 - x1) * size.width, (y2 - y1) * size.height)
-    drawRect(ZONE_COLOR.copy(alpha = 0.22f), topLeft, box)
-    drawRect(ZONE_COLOR, topLeft, box, style = Stroke(width = 3f))
+    drawRect(color.copy(alpha = 0.22f), topLeft, box)
+    drawRect(color, topLeft, box, style = Stroke(width = 3f))
 }
 
 /** The line, with an arrow for each way it counts. Direction 1 is from the "+" side to the "-" side: along (dy, -dx). */
