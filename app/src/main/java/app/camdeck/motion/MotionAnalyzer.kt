@@ -57,7 +57,11 @@ class MotionParams(
  *
  * [box]: x1, y1, x2, y2 as fractions of the picture (0..1) around the biggest moving blob (inside the zones, when zones are used),
  * only when the caller asked for it ([MotionAnalyzer.step]'s wantBox) and something is being reported; null otherwise, and null
- * when the biggest blob is too small to be the thing that moved.
+ * when the biggest blob is too small to be the thing that moved. With no zone movement but a crossing, it is [lineBox].
+ *
+ * [lineBox]: the same, around the blob that crossed the line, when there is a crossing and the box was asked for. A crossing is decided
+ * on the blob followed over the whole picture, which can be outside every zone, so a "Line crossed" detection uses this box and not the
+ * zone one (before, it zoomed onto, and showed ML Kit, whatever was moving inside the zones instead of what crossed).
  */
 class MotionResult(
     val zoneActive: Boolean,
@@ -66,6 +70,7 @@ class MotionResult(
     val lightChange: Boolean,
     val changedRatio: Float,
     val box: FloatArray? = null,
+    val lineBox: FloatArray? = null,
 ) {
     companion object {
         val NONE = MotionResult(false, 0f, 0, false, 0f)
@@ -94,7 +99,8 @@ object Luma {
  *     in a row.
  *  4. Line: the biggest changed blob is followed; when its centre goes from one side of the line to the other, between
  *     the line's two ends, in a direction that counts, that is a crossing.
- *  5. Box (only when asked): the bounding box of the biggest changed blob, for zooming a thumbnail onto the movement.
+ *  5. Box (only when asked): the bounding box of the biggest changed blob, for zooming a thumbnail onto the movement; for a crossing, the
+ *     box of the blob that crossed.
  *
  * Pure arithmetic on arrays: no Android, so it is unit tested. The work per check is a few passes over
  * w * h numbers (14,400 for the 160 x 90 grid CamDeck uses), allocation-free after construction. The blob search (also a
@@ -121,6 +127,11 @@ class MotionAnalyzer(val w: Int, val h: Int) {
     private var blobMinY = 0
     private var blobMaxX = 0
     private var blobMaxY = 0
+    // The box of the blob the line follows, from this check (kept apart: the zone box search reuses the blob fields).
+    private var lineMinX = 0
+    private var lineMinY = 0
+    private var lineMaxX = 0
+    private var lineMaxY = 0
 
     /** Forget the background and any followed movement (a camera restart, a changed setting). */
     fun reset() {
@@ -132,7 +143,8 @@ class MotionAnalyzer(val w: Int, val h: Int) {
 
     /**
      * [luma]: brightness 0..255 of every grid pixel, row by row. [nowMs]: any steadily increasing clock. [wantBox]: also work out
-     * [MotionResult.box] when something is being reported (it costs one more pass over the grid, so ask only when it will be used).
+     * [MotionResult.box] (and [MotionResult.lineBox]) when something is being reported (it costs one more pass over the grid, so ask only
+     * when it will be used).
      */
     fun step(luma: IntArray, p: MotionParams, nowMs: Long, wantBox: Boolean = false): MotionResult {
         if (n <= 0 || luma.size != n) return MotionResult.NONE
@@ -200,8 +212,22 @@ class MotionAnalyzer(val w: Int, val h: Int) {
         val line = p.line
         if (line != null) crossing = trackLine(line, p.minBlob, nowMs) else hasPrev = false
         val active = zoneStreak >= p.minFrames
-        val box = if (wantBox && (active || crossing != 0)) motionBox(p) else null
-        return MotionResult(active, bestRatio, crossing, false, ratio, box)
+        // The crossing blob's box first: the zone box search below reuses the blob fields.
+        val lineBox = if (wantBox && crossing != 0) {
+            floatArrayOf(
+                lineMinX.toFloat() / w, lineMinY.toFloat() / h,
+                (lineMaxX + 1).toFloat() / w, (lineMaxY + 1).toFloat() / h,
+            )
+        } else {
+            null
+        }
+        val box = when {
+            !wantBox -> null
+            active -> motionBox(p)
+            crossing != 0 -> lineBox
+            else -> null
+        }
+        return MotionResult(active, bestRatio, crossing, false, ratio, box, lineBox)
     }
 
     /**
@@ -245,6 +271,10 @@ class MotionAnalyzer(val w: Int, val h: Int) {
             hasPrev = false
             return 0
         }
+        lineMinX = blobMinX
+        lineMinY = blobMinY
+        lineMaxX = blobMaxX
+        lineMaxY = blobMaxY
         val cx = blobX
         val cy = blobY
         var result = 0
