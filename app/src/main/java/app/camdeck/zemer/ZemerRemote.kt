@@ -15,6 +15,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.camdeck.data.Prefs
 import app.camdeck.music.ShabbosGuard
+import app.camdeck.util.DebugArea
+import app.camdeck.util.DebugLog
 import app.camdeck.util.EventLog
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
@@ -99,6 +101,11 @@ object ZemerLock {
  * pressed on its last song, or when its remaining songs can't play. Repeat All during a Play all loops the whole list of albums;
  * Zemer's own repeat would loop only the album it is playing, so it is kept off then and CamDeck does the looping.
  *
+ * Starting a song can take Zemer a while (it has to find the song, sometimes on the internet), and during that time its player may
+ * report nothing playing. So a song that was asked for in the last minute ([ZemerQuiet.RECENT_MS]) counts as starting: the gate and the
+ * trim of the album's queue are kept (they used to be forgotten if a check came while the song was still loading), CamDeck does not borrow
+ * Zemer's queue to read albums, and the library is not read from Zemer ([waitQuiet]) until the song has started.
+ *
  * Everything here runs on the main thread: Media3 controllers may only be used from the thread they were built on, and throw
  * IllegalStateException anywhere else. Code that runs on another thread (the library sync) must go through the suspend functions below,
  * which switch to the main thread themselves.
@@ -106,6 +113,9 @@ object ZemerLock {
  * Stability: the player callback and the five-second check run on the main thread, where an uncaught error closes the app. Both are
  * wrapped and log the error instead. The Shabbos / Yom Tov lock comes from [ShabbosGuard.blockedNow], which never throws and falls
  * back to the plain Shabbos times itself when its full calculation fails, so it is safe to ask from every control button.
+ *
+ * With "Zemer music" switched on in Settings > Diagnostics > More logging ([DebugLog]) it also writes when a song was asked for and how many
+ * milliseconds it took to start, and why a read of Zemer waited or an album read was refused. Off, that costs nothing.
  */
 object ZemerRemote {
     const val PACKAGE = "com.jtech.zemer"
@@ -119,6 +129,9 @@ object ZemerRemote {
 
     /** The result code of a library call that worked (Media3's RESULT_SUCCESS). */
     private const val OK = 0
+
+    /** The albums of the queue are read at most this often: Zemer fills a queue in a song at a time, and every step is an event. */
+    private const val HARVEST_EVERY_MS = 1_000L
 
     enum class Link { OFF, NOT_INSTALLED, CONNECTING, CONNECTED, FAILED }
 
@@ -170,6 +183,15 @@ object ZemerRemote {
 
     /** Logged once per run: whether Zemer's queue carries track numbers (they would give the order of albums learned from search). */
     private var trackNumbersLogged = false
+
+    /** When a song was last asked for (SystemClock.elapsedRealtime), 0 = never. */
+    @Volatile private var lastRequestAt = 0L
+
+    /** True from asking for a song until it is heard playing, for the detailed log. Main thread. */
+    private var awaitingStart = false
+
+    /** True while an album read of the queue is waiting for its turn (see [scheduleHarvest]). Main thread. */
+    private var harvestPending = false
 
     fun installed(context: Context): Boolean = try {
         context.packageManager.getPackageInfo(PACKAGE, 0)
@@ -256,6 +278,10 @@ object ZemerRemote {
     private fun release() {
         clearChain()
         main.removeCallbacks(trimStep)
+        main.removeCallbacks(harvestStep)
+        harvestPending = false
+        awaitingStart = false
+        lastRequestAt = 0L
         trimAllowed = null
         keepAllowed = null
         probing = false
@@ -295,9 +321,11 @@ object ZemerRemote {
             try {
                 if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
                 // The albums are read whenever the queue, the song or the song's details change: Zemer fills in the details of the
-                // songs a little after it builds the queue, and a read taken only when the queue first changed missed them.
+                // songs a little after it builds the queue, and a read taken only when the queue first changed missed them. Zemer
+                // fills a queue in a song at a time, so these events come in dozens; the read (which looks at up to 800 songs) is
+                // limited to once a second.
                 if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) {
-                    harvest()
+                    scheduleHarvest()
                 }
                 if (events.contains(Player.EVENT_TIMELINE_CHANGED)) retrim()
                 publish()
@@ -328,6 +356,67 @@ object ZemerRemote {
         main.postDelayed(poll, 5_000L)
     }
 
+    // ------------------------------------------------------------ a song being started, and leaving Zemer alone meanwhile
+
+    /** Notes that a song was asked for (play, next, previous, a song of Up next): Zemer may need a while to start it. */
+    private fun markRequest(what: String) {
+        lastRequestAt = SystemClock.elapsedRealtime()
+        awaitingStart = true
+        DebugLog.d(DebugArea.ZEMER) { "A song was asked for (" + what + ")" }
+    }
+
+    /** Milliseconds since a song was last asked for, or null when none was. */
+    private fun sinceRequest(): Long? = lastRequestAt.takeIf { it != 0L }?.let { SystemClock.elapsedRealtime() - it }
+
+    /** For the detailed log: says how long the song took to start once it is playing. */
+    private fun noteStarted(b: MediaBrowser?) {
+        if (!awaitingStart || b == null) return
+        if (b.playWhenReady && b.playbackState == Player.STATE_READY) {
+            awaitingStart = false
+            val ms = sinceRequest() ?: return
+            DebugLog.d(DebugArea.ZEMER) { "The song is playing, " + ms + " ms after it was asked for" }
+        }
+    }
+
+    /** True while Zemer's player is waiting for the data of a song that is meant to play. */
+    private fun bufferingNow(b: MediaBrowser): Boolean = b.playWhenReady && b.playbackState == Player.STATE_BUFFERING
+
+    /** Main thread: whether reading Zemer has to wait now (see [ZemerQuiet.mustWait]). */
+    private fun mustWaitHere(force: Boolean): Boolean = try {
+        val b = browser
+        if (b == null || !b.isConnected) {
+            false
+        } else {
+            ZemerQuiet.mustWait(force, bufferingNow(b), b.playWhenReady && b.playbackState == Player.STATE_READY, sinceRequest())
+        }
+    } catch (_: IllegalStateException) {
+        true
+    }
+
+    /**
+     * Waits, from any thread, until Zemer can be asked something without disturbing a song that is starting (and, when [force] is false,
+     * without disturbing music that plays). Returns true when it can, false when it still can't after [maxMs]: the caller then puts its
+     * work off and changes nothing. Checks every two seconds.
+     */
+    suspend fun waitQuiet(force: Boolean, maxMs: Long = ZemerSyncPlan.WAIT_MAX_MS): Boolean = withContext(Dispatchers.Main.immediate) {
+        var waited = 0L
+        var told = false
+        while (mustWaitHere(force)) {
+            if (waited >= maxMs) {
+                DebugLog.d(DebugArea.ZEMER) { "Reading Zemer gave up waiting after " + waited / 1000 + " s: a song is starting or music is playing" }
+                return@withContext false
+            }
+            if (!told) {
+                told = true
+                DebugLog.d(DebugArea.ZEMER) { "Reading Zemer waits: a song is starting" + (if (force) "" else " or music is playing") }
+            }
+            delay(2_000L)
+            waited += 2_000L
+        }
+        if (told) DebugLog.d(DebugArea.ZEMER) { "Reading Zemer goes on after waiting " + waited / 1000 + " s" }
+        true
+    }
+
     // ------------------------------------------------------------ what is playing, and the gate
 
     private fun isActive(b: MediaBrowser): Boolean {
@@ -355,6 +444,7 @@ object ZemerRemote {
                 notice = if (playing && it.notice.isNotEmpty() && now - noticeAt > 8_000L) "" else it.notice,
             )
         }
+        noteStarted(b)
         enforce()
     }
 
@@ -403,7 +493,9 @@ object ZemerRemote {
         if (!isActive(b)) {
             // Playback is over: what was started here and what the PIN allowed end with it. Not while albums are still queued to follow
             // (Play all): the end of one album is not the end of the playback, and forgetting here would let the next album play unchecked.
-            if ((st == Player.STATE_IDLE || st == Player.STATE_ENDED) && !chainPending()) {
+            // And not while a song that was just asked for is still loading: Zemer can report nothing playing for a while then, and
+            // forgetting here dropped the gate, the trim of the album's queue and the Play all that were set up for that song.
+            if ((st == Player.STATE_IDLE || st == Player.STATE_ENDED) && !chainPending() && !ZemerQuiet.recent(sinceRequest())) {
                 authorized = false
                 startedHere = false
                 keepAllowed = null
@@ -458,11 +550,16 @@ object ZemerRemote {
         return "Not connected to Zemer yet. Connecting now: try again in a moment."
     }
 
-    /** Pressing next, previous or a song of Up next without the PIN in ends what the PIN allowed: every song is checked again from here. */
+    /**
+     * Pressing next, previous or a song of Up next without the PIN in ends what the PIN allowed: every song is checked again from here.
+     * It also ends any borrowing of the queue to read albums (the person has taken over) and counts as asking for a song.
+     */
     private fun navigated() {
         if (!ZemerLock.isUnlocked()) authorized = false
         skips = 0
         startedHere = true
+        probing = false
+        markRequest("next, previous or a song of Up next")
     }
 
     /**
@@ -481,6 +578,7 @@ object ZemerRemote {
         probing = false
         authorized = if (keepAuth) authorized else ZemerLock.isUnlocked()
         startedHere = true
+        markRequest("play")
         skips = 0
         clearChain()
         _state.update { it.copy(notice = "") }
@@ -571,6 +669,7 @@ object ZemerRemote {
         }
         probing = false
         startedHere = true
+        markRequest("play / pause")
         _state.update { it.copy(notice = "") }
         if (b.playbackState == Player.STATE_ENDED) b.seekToDefaultPosition(0)
         if (b.playbackState == Player.STATE_IDLE) b.prepare()
@@ -708,6 +807,23 @@ object ZemerRemote {
         }
     }
 
+    private val harvestStep = Runnable {
+        harvestPending = false
+        harvest()
+    }
+
+    /**
+     * Reads the albums of the queue soon, and at most once a second. Zemer fills a queue in a song at a time and every step is an event, so
+     * reading all of it (up to 800 songs, on the main thread, with the list of learned albums touched for each) at every event was
+     * quadratic work in the very seconds a song is starting. The read that runs sees the queue as it is then, so nothing is missed:
+     * an event after it schedules the next one.
+     */
+    private fun scheduleHarvest() {
+        if (harvestPending) return
+        harvestPending = true
+        main.postDelayed(harvestStep, HARVEST_EVERY_MS)
+    }
+
     private val trimStep = Runnable {
         try {
             trim()
@@ -794,12 +910,23 @@ object ZemerRemote {
         }
     }
 
-    /** True when nothing is playing and nothing is queued that somebody might want back, so the queue can be borrowed to read albums. Main thread only. */
+    /**
+     * True when nothing is playing, no song is being started and nothing is queued that somebody might want back, so the queue can be
+     * borrowed to read albums. A song that was asked for in the last minute, or whose data Zemer is waiting for, is being started: borrowing
+     * the queue then replaced the song that was about to play with the borrowed one, left not playing. Main thread only.
+     */
     private fun canProbeHere(): Boolean = try {
         val b = browser
-        if (b == null || !b.isConnected || probing || chainPending()) false
-        else if (isActive(b)) false
-        else b.mediaItemCount == 0 || b.playbackState == Player.STATE_IDLE || b.playbackState == Player.STATE_ENDED
+        if (b == null || !b.isConnected || probing || chainPending()) {
+            false
+        } else if (isActive(b)) {
+            false
+        } else if (ZemerQuiet.starting(bufferingNow(b), sinceRequest())) {
+            DebugLog.d(DebugArea.ZEMER) { "An album read was refused: a song is starting" }
+            false
+        } else {
+            b.mediaItemCount == 0 || b.playbackState == Player.STATE_IDLE || b.playbackState == Player.STATE_ENDED
+        }
     } catch (_: IllegalStateException) {
         false
     }
