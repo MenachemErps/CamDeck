@@ -185,12 +185,20 @@ class SecretFieldsTest {
         assertEquals(0, f.openSettings(settings()))
     }
 
+    /**
+     * Review SC-1: a key store that can't lock leaves no key readable in the saved text (before, they were saved plain), and the
+     * failures are counted so Settings can say so.
+     */
     @Test
-    fun aKeyStoreThatFailsLeavesTheKeysSavedAsTheyWereAndSaysSo() {
+    fun aKeyStoreThatFailsSavesNoKeyReadableAndSaysSo() {
         val f = SecretFields(FakeCipher(failEncrypt = true))
         val o = f.sealSettings(settings())
-        assertEquals("sk-abc123", o.getString("visionKey"))
-        assertTrue(f.hasPlain(o))
+        assertEquals("", o.getString("visionKey"))
+        assertFalse(f.hasPlain(o))
+        for (secret in listOf("sk-abc123", "gw-999999", "ghp_token1", "hunter22")) assertFalse(o.toString().contains(secret))
+        assertTrue(f.sealFailures.value >= 4)
+        // Settings that aren't secrets are saved as usual.
+        assertEquals("a/b", o.getString("updateRepo"))
     }
 
     @Test
