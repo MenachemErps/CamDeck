@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalTime
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** How the last sync of the approved artists' songs went. [at] is when it finished (0 = never). */
@@ -63,11 +64,13 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  * How often Zemer is asked ([ZemerSyncPlan]): reading the library is a burst of requests (every album of Zemer's library, every artist's
  * folder, a search for each artist and for some albums) that Zemer answers in the same process that has to start the song somebody just
  * tapped, and its searches go to the internet. Before, the whole burst ran at every connect (every app start, update and reboot), every
- * 15 minutes after that, and on every Sync button, so a song tapped at the wrong moment took a long time to start. Now:
- *  - the saved list is trusted for six hours. It is read again when that has passed, when the approved artists changed (the saved copy
- *    remembers which ones it was read for), when a Sync button is pressed, or half an hour after a read that had a problem. The 15-minute
- *    check only decides; it asks Zemer nothing while the list is fresh. How old the list is is saved with it, so an app update or a
- *    reboot doesn't make it start over;
+ * 15 minutes after that, and on every Sync button, so a song tapped at the wrong moment took a long time to start. Then (Dec 13) the saved list
+ * was trusted for six hours, but a read could still begin in the daytime, for instance minutes after an update. Now:
+ *  - an automatic read only runs in the quiet hours, 2 to 6 AM, about once a night (the saved list is older than six hours), or half an hour
+ *    after a read that had a problem. It runs at once, at any hour, when the approved artists changed (the saved copy remembers which ones it
+ *    was read for), when a Sync button is pressed, or when nothing was ever read. How old the list is is saved with it, so an app update or
+ *    a reboot doesn't make it start over;
+ *  - the 15-minute check only decides; with a list that doesn't need reading it asks Zemer nothing;
  *  - the first automatic read after the app started waits until the app has run for a minute and a half;
  *  - before each request to Zemer the read waits while a song is being started, and an automatic read also while music plays, for at most
  *    three minutes ([ZemerRemote.waitQuiet]); then it is put off and nothing is changed (what it had read is thrown away rather than
@@ -153,7 +156,7 @@ object ZemerLibrary {
         return list.filter { t -> prefixes.any { t.folder == it || t.folder.startsWith("$it/") } }
     }
 
-    /** Syncs again now (the Sync buttons): the list is read from Zemer whatever its age. */
+    /** Syncs again now (the Sync buttons): the list is read from Zemer whatever its age and the hour. */
     fun refreshNow() {
         forceNext.set(true)
         kick.update { it + 1 }
@@ -213,13 +216,14 @@ object ZemerLibrary {
                             val force = forceNext.get()
                             val key = ZemerSyncPlan.approvedKey(approved.map { it.name })
                             val now = System.currentTimeMillis()
-                            if (!ZemerSyncPlan.due(now, okAt, _sync.value.at, force, key != syncedKey)) {
-                                // The saved list is fresh: Zemer is asked nothing. This is every connect after the first read and every
-                                // 15-minute check until the list is six hours old.
+                            val quiet = ZemerSyncPlan.quietHour(LocalTime.now().hour)
+                            if (!ZemerSyncPlan.due(now, okAt, _sync.value.at, force, key != syncedKey, quiet, _sync.value.at > 0L)) {
+                                // Zemer is asked nothing: the saved list is fresh, or it is not one of the quiet hours. This is every connect after
+                                // the first read and every 15-minute check outside the night.
                                 _sync.update { it.copy(syncing = false, problem = _status.value) }
                                 DebugLog.d(DebugArea.ZEMER) {
-                                    "The list isn't read from Zemer: it was read " + (now - okAt) / 60_000L + " min ago (it is trusted for " +
-                                        ZemerSyncPlan.FULL_EVERY_MS / 3_600_000L + " h)"
+                                    "The list isn't read from Zemer now: last good read " + (if (okAt > 0L) ((now - okAt) / 60_000L).toString() + " min ago" else "none") +
+                                        (if (!quiet) "; automatic reads only run between " + ZemerSyncPlan.QUIET_FROM_HOUR + " and " + ZemerSyncPlan.QUIET_UNTIL_HOUR + " AM" else "")
                                 }
                             } else {
                                 if (!force) {
@@ -578,7 +582,7 @@ object ZemerLibrary {
         _status.value = problem
         _sync.value = ZemerSync(false, now, list.size, problem)
         // The list has replaced the old one: remember when, for which artists, and the album searches it contains. After a read with a
-        // problem okAt is 0, so the next automatic read comes after half an hour, not at the next 15-minute check.
+        // problem okAt is 0, so the next automatic read comes after half an hour at the earliest, and only in the quiet hours.
         okAt = if (failed == 0) now else 0L
         syncedKey = key
         forceNext.set(false)
@@ -591,7 +595,7 @@ object ZemerLibrary {
             "Zemer",
             "Synced: " + list.size + " songs by " + approved.size + " approved artist(s) (" + fromAlbums + " from Zemer albums, " +
                 hiddenForGuest + " hidden for a guest artist, " + albumSearches + " album search(es)), " + unsorted + " without an album" +
-                if (failed > 0) ", $failed part(s) failed" else ""
+                (if (failed > 0) ", $failed part(s) failed" else "") + ", took " + (now - began) / 1000 + " s"
         )
         DebugLog.d(DebugArea.ZEMER) { "The read of Zemer took " + (System.currentTimeMillis() - began) / 1000 + " s; " + probed + " album read(s)" }
     }
