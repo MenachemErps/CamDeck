@@ -10,8 +10,14 @@ import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import app.camdeck.BuildConfig
 import app.camdeck.info.EventStore
+import app.camdeck.motion.LocalMotionPrefs
+import app.camdeck.motion.MotionJson
 import app.camdeck.music.ShabbosGuard
+import app.camdeck.protect.DetectionLimits
+import app.camdeck.protect.ProtectPrefs
+import app.camdeck.protect.StripSide
 import app.camdeck.util.EventLog
+import app.camdeck.zemer.ZemerPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,10 +36,15 @@ import java.util.UUID
 
 /**
  * App settings and events are backed up separately from app-private storage. Backups also hold the
- * newer settings (music tile, Shabbos music lock, Shabbos zmanim, vort test mode) under "extras".
+ * newer settings (music tile, Shabbos music lock, Shabbos zmanim, vort test mode) under "extras", and, since Dec 14, the settings that live in
+ * their own stores under "more" ([BackupMore]): the UniFi detections settings, each camera's movement detection, the Zemer approved artists,
+ * and the detection, color-shade and photo-search choices. The home layout is in the extras.
  *
  * Backup files sit in Download/CamDeck, where any file manager can open them, so they never hold
- * the Settings PIN or keys. Restoring keeps the tablet's current PIN and update settings.
+ * the Settings PIN, the Zemer PIN or keys. Restoring keeps the tablet's current PINs and update settings.
+ *
+ * A change is in a backup file within [CHECK_MS] (5 minutes; it was 15, so a change made just before the file was copied to another tablet could
+ * be missing from it). The check itself only builds the text and compares it with the last one; a file is written only when something changed.
  *
  * No automatic backup while the saved settings couldn't be read ([Prefs.loadFailed]): the app is then running on the
  * defaults, and backing those up every day would, after [KEEP] days, have pruned every good backup, exactly the ones
@@ -44,7 +55,7 @@ object AutoBackup {
     private const val PREFIX = "CamDeck-backup-"
     /** Days kept: the newest backup of each of the last [KEEP] days that have one. */
     private const val KEEP = 7
-    private const val CHECK_MS = 15 * 60_000L
+    private const val CHECK_MS = 5 * 60_000L
     /** A backup file is a few tens of KB; anything bigger than this is not one and is refused while it is being read. */
     private const val MAX_RESTORE_BYTES = 10_000_000
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -114,22 +125,59 @@ object AutoBackup {
 
     private fun extrasJson(): JSONObject = ExtraPrefs.current.toJson()
 
-    private fun backupJson(): String = JSONObject()
+    /**
+     * The "more" part ([BackupMore]): UniFi detections settings (never the key), movement detection per camera, the Zemer settings (never the PIN)
+     * and the small cache settings. Each piece is built on its own and left out, never replaced by defaults, when it can't be read.
+     */
+    private fun moreJson(context: Context): JSONObject {
+        val more = JSONObject()
+        try {
+            ProtectPrefs.init(context)
+            val c = ProtectPrefs.config.value
+            more.put(
+                "unifi",
+                UnifiBackup(
+                    enabled = c.enabled, host = c.host, peopleOnly = c.peopleOnly, sideRight = c.side == StripSide.RIGHT,
+                    keepMinutes = c.keepMinutes, maxShown = c.maxShown, trustSelfSigned = c.trustSelfSigned,
+                    closeSeconds = c.closeSeconds, links = c.links,
+                ).toJson()
+            )
+        } catch (_: Throwable) {
+        }
+        try {
+            LocalMotionPrefs.init(context)
+            more.put("motion", JSONObject(MotionJson.encode(LocalMotionPrefs.config.value)))
+        } catch (_: Throwable) {
+        }
+        try {
+            more.put("zemer", BackupMore.zemerJson(ZemerPrefs.current()))
+        } catch (_: Throwable) {
+        }
+        try {
+            more.put("cache", BackupMore.cacheJson { Prefs.getCache(it) })
+        } catch (_: Throwable) {
+        }
+        return more
+    }
+
+    private fun backupJson(more: JSONObject): String = JSONObject()
         .put("app", "CamDeck")
         .put("schema", 3)
         .put("version", BuildConfig.VERSION_NAME)
         .put("createdAt", System.currentTimeMillis())
         .put("settings", safeSettings())
         .put("extras", extrasJson())
+        .put("more", more)
         .toString(2)
 
     private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
 
     suspend fun backupNow(context: Context, force: Boolean = true): String = lock.withLock {
-        val bytes = backupJson().toByteArray(Charsets.UTF_8)
-        // Includes the extras, so changing only music / lock settings also makes a new backup.
-        val checksum = digest((safeSettings().toString() + extrasJson().toString()).toByteArray(Charsets.UTF_8))
+        val more = moreJson(context)
+        val bytes = backupJson(more).toByteArray(Charsets.UTF_8)
+        // Includes the extras and the more part, so changing only the layout, music, UniFi or movement settings also makes a new backup.
+        val checksum = digest((safeSettings().toString() + extrasJson().toString() + more.toString()).toByteArray(Charsets.UTF_8))
         val today = LocalDate.now().toString()
         val name = "$PREFIX$today.json"
         if (!force && Prefs.getCache("autobackup_hash") == checksum &&
@@ -233,6 +281,73 @@ object AutoBackup {
         }
     }
 
+    /**
+     * Puts the "more" part of a backup back ([BackupMore]) and says what it put back (an empty text when nothing). Each piece is applied and caught on its
+     * own: one that can't be applied is logged and doesn't stop the others or the rest of the restore. [cameraIds] are the cameras of the restored
+     * settings: movement settings and UniFi camera links of any other id are left out. Keys and PINs are never in this part; the tablet keeps its own.
+     * The cache choices are saved at once but the screens read them when the app starts, so the text says to restart.
+     */
+    private fun applyMore(context: Context, more: JSONObject, cameraIds: Set<String>): String {
+        val done = ArrayList<String>()
+        var restart = false
+        try {
+            UnifiBackup.fromJson(more.optJSONObject("unifi"))?.let { u ->
+                ProtectPrefs.init(context)
+                ProtectPrefs.update { c ->
+                    c.copy(
+                        enabled = u.enabled ?: c.enabled,
+                        host = u.host ?: c.host,
+                        peopleOnly = u.peopleOnly ?: c.peopleOnly,
+                        side = when (u.sideRight) {
+                            true -> StripSide.RIGHT
+                            false -> StripSide.LEFT
+                            null -> c.side
+                        },
+                        keepMinutes = u.keepMinutes?.let { DetectionLimits.clampKeep(it) } ?: c.keepMinutes,
+                        maxShown = u.maxShown?.let { DetectionLimits.clampShown(it) } ?: c.maxShown,
+                        trustSelfSigned = u.trustSelfSigned ?: c.trustSelfSigned,
+                        closeSeconds = u.closeSeconds?.coerceIn(5, 300) ?: c.closeSeconds,
+                        links = u.links?.filterKeys { it in cameraIds } ?: c.links,
+                    )
+                }
+                done += "UniFi detections settings (type the API key again)"
+            }
+        } catch (e: Exception) {
+            EventLog.log("Backup", "The UniFi settings couldn't be restored: ${e.javaClass.simpleName}")
+        }
+        try {
+            more.optJSONObject("motion")?.let { m ->
+                val cams = MotionJson.decode(m.toString()).filterKeys { it in cameraIds }
+                if (cams.isNotEmpty()) {
+                    LocalMotionPrefs.init(context)
+                    cams.forEach { (id, cam) -> LocalMotionPrefs.update(id) { cam } }
+                    done += "movement detection"
+                }
+            }
+        } catch (e: Exception) {
+            EventLog.log("Backup", "The movement detection settings couldn't be restored: ${e.javaClass.simpleName}")
+        }
+        try {
+            more.optJSONObject("zemer")?.let { z ->
+                if (ZemerPrefs.update { cur -> BackupMore.zemerMerged(cur, z) }) done += "Zemer approved artists (the Zemer PIN stays as it is here)"
+            }
+        } catch (e: Exception) {
+            EventLog.log("Backup", "The Zemer settings couldn't be restored: ${e.javaClass.simpleName}")
+        }
+        try {
+            val entries = BackupMore.cacheEntries(more.optJSONObject("cache"))
+            if (entries.isNotEmpty()) {
+                entries.forEach { (k, v) -> Prefs.putCache(k, v) }
+                done += "detection, color and photo choices"
+                restart = true
+            }
+        } catch (e: Exception) {
+            EventLog.log("Backup", "The detection and color choices couldn't be restored: ${e.javaClass.simpleName}")
+        }
+        if (done.isEmpty()) return ""
+        return " Also restored: " + done.joinToString(", ") + "." + if (restart) " Restart CamDeck to apply the detection, color and photo choices." else ""
+    }
+
     /** Validate before touching current settings; preserve existing calendar mirror IDs on matching events. */
     fun restore(context: Context, uri: Uri): String {
         val text = readBackup(context, uri)
@@ -266,8 +381,9 @@ object AutoBackup {
         Prefs.clearLoadFailed()
         // Newer settings (older backups don't have them; then nothing changes).
         var extrasNote = ""
-        root.optJSONObject("extras")?.let { ex ->
-            val restored = Extras.fromJson(ex)
+        val extrasPart = root.optJSONObject("extras")
+        if (extrasPart != null) {
+            val restored = Extras.fromJson(extrasPart)
             // Restoring during Shabbos / Yom Tov must not switch the music lock off or shorten it.
             val locked = ShabbosGuard.blockedNow() != null
             ExtraPrefs.update { cur ->
@@ -277,10 +393,16 @@ object AutoBackup {
                     musicBlockAfterMin = cur.musicBlockAfterMin,
                 ) else restored
             }
-            extrasNote = if (locked) " Music lock settings were kept until Shabbos / Yom Tov ends." else ""
+            extrasNote = (if (locked) " Music lock settings were kept until Shabbos / Yom Tov ends." else "") +
+                // Says whether the file carried the home layout, so a layout that didn't come across can be told from one that wasn't in the file.
+                (if (restored.homeTiles.isNotEmpty()) " Home layout: ${restored.homeTiles.size} tile(s)."
+                else " This backup has no saved home layout, so the screen is laid out from the classic settings.")
+        } else {
+            extrasNote = " This backup has no home layout or newer settings: it was made by an older version."
         }
+        val moreNote = root.optJSONObject("more")?.let { applyMore(context, it, parsed.cameras.map { c -> c.id }.toSet()) }.orEmpty()
         EventLog.log("Backup", "Backup restored: ${parsed.cameras.size} cameras, ${parsed.customEvents.size} events")
         // Do not automatically insert restored events. User can review then press Sync now.
-        return "Restored ${parsed.cameras.size} camera(s) and ${parsed.customEvents.size} event(s). Review events before syncing.$extrasNote"
+        return "Restored ${parsed.cameras.size} camera(s) and ${parsed.customEvents.size} event(s). Review events before syncing.$extrasNote$moreNote"
     }
 }

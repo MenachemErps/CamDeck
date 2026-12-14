@@ -214,6 +214,21 @@ object HomeLayout {
         return out
     }
 
+    /**
+     * The home screen a new install starts with: the owner's own screen (Dec 14). The clock and its events across the top of the left two
+     * thirds, the camera under it, the music player and the Zmanim card side by side along the bottom, and on the right the weather above the
+     * month calendar. The six tiles fill the 24 x 16 grid exactly. The Zmanim card shows the four times chosen for it by [STARTER_ZFIELDS].
+     * Used only when nothing has been saved yet and no camera has been added (see [ExtraPrefs]); a tablet that already has a layout keeps it.
+     */
+    fun starter(): List<HomeTile> = listOf(
+        HomeTile("clock", 0, 0, 16, 3),
+        HomeTile("camera", 0, 3, 16, 10),
+        HomeTile("music", 0, 13, 8, 3),
+        HomeTile("zmanim", 8, 13, 8, 3),
+        HomeTile("weather", 16, 0, 8, 8),
+        HomeTile("month", 16, 8, 8, 8),
+    )
+
     enum class Preset(val label: String, val blurb: String) {
         CLASSIC("Classic", "Like the old screen: clock and camera, cards in a column"),
         CAMERA_FOCUS("Camera focus", "A big camera with a slim column of cards"),
