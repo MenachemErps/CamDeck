@@ -10,6 +10,7 @@ on:
 permissions:
   contents: write
   issues: write
+  pull-requests: write
 
 # A newer push to the same branch cancels the older run. Never on main: every merge there must finish and publish its release.
 concurrency:
@@ -168,7 +169,7 @@ jobs:
             gh issue close "$N" --comment "The build passes again: run ${{ github.run_number }} on main." || true
           fi
 
-      - name: Report failure (run summary + one rolling issue)
+      - name: Report failure (run summary + PR comment or one rolling issue)
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,7 +193,9 @@ jobs:
             echo
             echo "### Compiler and test errors"
             echo '```'
-            grep -E "^e: |^w: .*error|error:|ERROR:|Could not (find|resolve)| FAILED|tests completed" build.log | head -n 120 || true
+            grep -E "^e: |^w: .*error|error:|ERROR:|Could not (find|resolve)|tests completed" build.log | head -n 80 || true
+            # A failed test: its name and the first lines of why (the assertion message).
+            grep -A4 " FAILED$" build.log | head -n 80 || true
             echo '```'
             echo
             echo "### What went wrong"
@@ -201,8 +204,11 @@ jobs:
             echo '```'
           } > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
-          # Pull requests only get the run summary; the issue is for branch and main builds.
-          if [ "$EVENT" = "pull_request" ]; then exit 0; fi
+          # A pull request gets the report as a comment on it (readable without opening the run); the issue is for branch and main builds.
+          if [ "$EVENT" = "pull_request" ]; then
+            gh pr comment "${{ github.event.pull_request.number }}" --body-file report.md || true
+            exit 0
+          fi
           N=$(gh issue list --state open --search "Build failing in:title" --json number,title --jq '[.[] | select(.title == "Build failing")][0].number // empty' || true)
           if [ -n "$N" ]; then
             gh issue comment "$N" --body-file report.md || true
