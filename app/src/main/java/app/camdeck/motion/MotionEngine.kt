@@ -41,11 +41,15 @@ import java.util.UUID
  *
  * Optional, each with its own switch (Settings \u2192 Cameras \u2192 What moved, [MotionAiConfig], all off by default): the detection can be
  * named (Person, Animal, Vehicle: [DetectionLabeler]), its small picture can zoom onto the movement ([CropMath]), a movement that
- * is only plants, shadows or objects can be ignored, and animals are hidden unless "Show animals" is on (an animal guess also has to be sure
- * enough, [MotionAiConfig.animalPercent]). Every one of them fails open: if naming can't be done the detection is added as
- * plain "Motion", exactly as without the switches. An ignored movement does not start the quiet time (only a detection that was added
- * does), so a person arriving right after a shadow or an animal is still reported; it only waits [IGNORED_RETRY_MS] so the same moving
- * branch isn't looked at on every check.
+ * is only plants, shadows or objects can be ignored, animals are hidden unless "Show animals" is on (an animal guess also has to be sure
+ * enough, [MotionAiConfig.animalPercent]), and vehicles can be hidden ("Show vehicles", on by default). ML Kit is shown only the camera's
+ * look area ([MotionCamera.lookArea], [LookArea]): the boxes drawn for it, else the zones, else the whole picture. Every one of them fails
+ * open: if naming can't be done the detection is added as plain "Motion", exactly as without the switches. An ignored movement does not
+ * start the quiet time (only a detection that was added does), so a person arriving right after a shadow, an animal or a car is still
+ * reported; it only waits [IGNORED_RETRY_MS] so the same moving branch isn't looked at on every check.
+ *
+ * For a "Line crossed" detection the box (zoom and what ML Kit looks at) is the one around the thing that crossed
+ * ([MotionResult.lineBox]), not the one around what moves inside the zones.
  *
  * Staying safe:
  *  - everything runs in its own coroutine scope with a handler that only logs, so nothing here can crash the app;
@@ -71,6 +75,7 @@ object MotionEngine {
     private const val SLOW_WAIT_MS = 30_000L
     private const val MAX_WAIT_MS = 4_000L
     private const val BEAT_MS = 30_000L
+    private const val LINE_LABEL = "Line crossed"
 
     /** After an ignored movement the next one may be looked at this long after it, not after the whole quiet time. */
     private const val IGNORED_RETRY_MS = 3_000L
@@ -87,6 +92,9 @@ object MotionEngine {
 
     /** The same for animals that were left out because "Show animals" is off. Main thread only. */
     private var animalsIgnored = 0
+
+    /** The same for vehicles that were left out because "Show vehicles" is off. Main thread only. */
+    private var vehiclesIgnored = 0
 
     /**
      * Starts watching [cameraId] (once, however many tiles ask) and returns the function that stops asking. The last one
@@ -219,7 +227,7 @@ object MotionEngine {
                 val wall = System.currentTimeMillis()
                 var label: String? = null
                 if (r.crossing != 0 && wall - lastLineAt >= LINE_COOLDOWN_MS) {
-                    label = "Line crossed"
+                    label = LINE_LABEL
                 } else if (r.zoneActive && wall - lastZoneAt >= cfg.cooldownSec * 1000L) {
                     label = "Motion"
                 }
@@ -229,11 +237,14 @@ object MotionEngine {
                     }
                 }
                 if (label != null) {
-                    val added = report(app, session, cameraId, label, wall, r.box)
-                    val line = label == "Line crossed"
+                    val line = label == LINE_LABEL
+                    // A crossing zooms onto (and shows ML Kit) what crossed; zone movement onto what moved inside the zones.
+                    val box = if (line) r.lineBox ?: r.box else r.box
+                    val added = report(app, session, cameraId, label, wall, box, cfg.lookArea())
                     val quiet = if (line) LINE_COOLDOWN_MS else cfg.cooldownSec * 1000L
-                    // A detection that was added starts its quiet time. One that was ignored (only plants, shadows or objects, or an animal
-                    // while animals are off) does not: the next movement, after a short pause, may be a person and must not be held back.
+                    // A detection that was added starts its quiet time. One that was ignored (only plants, shadows or objects, an animal
+                    // while animals are off, or a vehicle while vehicles are off) does not: the next movement, after a short pause, may be a
+                    // person and must not be held back.
                     val stamp = if (added) wall else wall - quiet + IGNORED_RETRY_MS
                     if (line) lastLineAt = stamp else lastZoneAt = stamp
                     if (added) lastEvent = label + " " + clock(wall)
@@ -283,40 +294,49 @@ object MotionEngine {
         }
     }
 
+    /** Logs a left-out movement once and then every 25th time in the event log, and every time in the detailed log. Returns the new count. */
+    private fun noteLeftOut(camera: String, count: Int, why: String): Int {
+        val next = count + 1
+        if (next == 1 || next % 25 == 0) EventLog.log(TAG, camera + ": movement left out (" + why + "); " + next + " so far")
+        DebugLog.d(DebugArea.MOTION) { camera + ": movement left out (" + why + "); " + next + " so far" }
+        return next
+    }
+
     /**
      * Adds the detection to the strip with a bigger picture of the moment and returns true. With "What moved" on, it is also named, and
-     * its thumbnail can zoom onto the movement ([box] is the analyzer's box around it). Naming never stops a detection by itself: a look that
-     * can't be done leaves it as plain "Motion". The detection waits for the look (at most a few seconds) only when the look can drop it
-     * ([MotionAiConfig.waitsForLook]): a movement that is only plants, shadows or objects ("ignore ..." on), or an animal while "Show animals" is
-     * off. Only a clear answer drops it, returning false. An animal guess counts only when it is at least as sure as the percentage chosen.
+     * its thumbnail can zoom onto the movement ([box] is the analyzer's box around it). ML Kit is shown only [look], the camera's look area
+     * ([LookArea]; empty = the whole picture). Naming never stops a detection by itself: a look that can't be done leaves it as plain
+     * "Motion". The detection waits for the look (at most a few seconds) only when the look can drop it ([MotionAiConfig.waitsForLook]): a
+     * movement that is only plants, shadows or objects ("ignore ..." on), an animal while "Show animals" is off, or a vehicle while "Show
+     * vehicles" is off. Only a clear answer drops it, returning false. An animal guess counts only when it is at least as sure as the
+     * percentage chosen.
      */
-    private suspend fun report(app: Context, session: CameraSession, cameraId: String, label: String, at: Long, box: FloatArray?): Boolean {
+    private suspend fun report(
+        app: Context, session: CameraSession, cameraId: String, label: String, at: Long, box: FloatArray?, look: List<MotionZone>,
+    ): Boolean {
         val ai = MotionAiPrefs.config.value
         val pic: Bitmap? = FrameGrabber.grab(session.player.view, PICTURE_W).bitmap
         val focus: Focus? = if (pic != null) CropMath.focus(box, pic.width, pic.height) else null
         val id = "local-" + UUID.randomUUID()
         DebugLog.d(DebugArea.MOTION) {
             session.camera.name + ": reporting '" + label + "'; box " + (box?.joinToString(",") { "%.2f".format(it) } ?: "none") +
-                "; zoom " + (if (focus != null) "yes" else "no") + "; picture " + (if (pic != null) pic.width.toString() + "x" + pic.height else "none")
+                "; zoom " + (if (focus != null) "yes" else "no") + "; picture " + (if (pic != null) pic.width.toString() + "x" + pic.height else "none") +
+                "; look area " + (if (look.isEmpty()) "the whole picture" else look.size.toString() + " box(es)")
         }
         var title = label
         var person = false
         if (ai.waitsForLook && pic != null) {
-            val kind = DetectionLabeler.kindOf(app, pic, focus, ai.animalMin)
+            val kind = DetectionLabeler.kindOf(app, pic, focus, ai.animalMin, look)
             if (ai.keepOnlyAlive && kind == DetectionKinds.Kind.OTHER) {
-                ignoredCount++
-                if (ignoredCount == 1 || ignoredCount % 25 == 0) {
-                    EventLog.log(TAG, session.camera.name + ": movement ignored (only plants, shadows or objects in it); " + ignoredCount + " so far")
-                }
-                DebugLog.d(DebugArea.MOTION) { session.camera.name + ": movement ignored (only plants, shadows or objects); " + ignoredCount + " so far" }
+                ignoredCount = noteLeftOut(session.camera.name, ignoredCount, "only plants, shadows or objects in it")
                 return false
             }
             if (!ai.animals && kind == DetectionKinds.Kind.ANIMAL) {
-                animalsIgnored++
-                if (animalsIgnored == 1 || animalsIgnored % 25 == 0) {
-                    EventLog.log(TAG, session.camera.name + ": movement left out (an animal, and Show animals is off); " + animalsIgnored + " so far")
-                }
-                DebugLog.d(DebugArea.MOTION) { session.camera.name + ": movement left out (an animal at " + (ai.animalPercent) + "% or more; Show animals is off); " + animalsIgnored + " so far" }
+                animalsIgnored = noteLeftOut(session.camera.name, animalsIgnored, "an animal at " + ai.animalPercent + "% or more, and Show animals is off")
+                return false
+            }
+            if (!ai.vehicles && kind == DetectionKinds.Kind.VEHICLE) {
+                vehiclesIgnored = noteLeftOut(session.camera.name, vehiclesIgnored, "a vehicle, and Show vehicles is off")
                 return false
             }
             title = DetectionKinds.title(label, kind)
@@ -335,15 +355,15 @@ object MotionEngine {
         )
         LocalMotion.add(d, ProtectPrefs.config.value.keepMinutes)
         EventLog.log(TAG, session.camera.name + ": " + title)
-        if (ai.tag && !ai.waitsForLook && pic != null) nameLater(app, id, label, pic, focus, ai.animalMin)
+        if (ai.tag && !ai.waitsForLook && pic != null) nameLater(app, id, label, pic, focus, ai.animalMin, look)
         return true
     }
 
     /** Names an already shown detection a moment later, so the strip never waits for it. A look that can't be done changes nothing. */
-    private fun nameLater(app: Context, id: String, label: String, pic: Bitmap, focus: Focus?, animalMin: Float) {
+    private fun nameLater(app: Context, id: String, label: String, pic: Bitmap, focus: Focus?, animalMin: Float, look: List<MotionZone>) {
         scope.launch {
             try {
-                val kind = DetectionLabeler.kindOf(app, pic, focus, animalMin) ?: return@launch
+                val kind = DetectionLabeler.kindOf(app, pic, focus, animalMin, look) ?: return@launch
                 val title = DetectionKinds.title(label, kind)
                 if (title == label) return@launch
                 LocalMotion.update(id) { it.copy(label = title, person = kind == DetectionKinds.Kind.PERSON) }
