@@ -110,6 +110,12 @@ object ZemerLock {
  * after [SLOW_START_MS] the player says "Zemer is still finding this song", after [STUCK_START_MS] it says what to do, and once a line in
  * Settings -> Diagnostics says what Zemer's player was doing ([watchStart]). A song that took [SLOW_START_MS] or more is also written down.
  *
+ * Zemer queues the whole container behind a tapped song and keeps adding to it, so to play an album as that album CamDeck removes the songs
+ * that aren't the album's ([removeOutside]). That is done gently, because it is done to a player that may still be working out the song that was
+ * tapped: only once Zemer has answered for the song (it has a title), at most twice a second however many songs Zemer adds ([scheduleRetrim]),
+ * and as a few ranges of songs ([QueueRuns]) instead of one call for every song. The Dec 13 evening log shows 211, 352 and 347 songs removed in
+ * one go; that used to be as many separate calls.
+ *
  * Everything here runs on the main thread: Media3 controllers may only be used from the thread they were built on, and throw
  * IllegalStateException anywhere else. Code that runs on another thread (the library sync) must go through the suspend functions below,
  * which switch to the main thread themselves.
@@ -136,6 +142,9 @@ object ZemerRemote {
 
     /** The albums of the queue are read at most this often: Zemer fills a queue in a song at a time, and every step is an event. */
     private const val HARVEST_EVERY_MS = 1_000L
+
+    /** The queue is trimmed to the album at most this often, for the same reason. */
+    private const val RETRIM_EVERY_MS = 500L
 
     /** A song that hasn't started this long after it was asked for gets a "still finding it" note, and a start that took this long is logged. */
     private const val SLOW_START_MS = 10_000L
@@ -211,6 +220,9 @@ object ZemerRemote {
 
     /** True while an album read of the queue is waiting for its turn (see [scheduleHarvest]). Main thread. */
     private var harvestPending = false
+
+    /** True while a trim of the queue is waiting for its turn (see [scheduleRetrim]). Main thread. */
+    private var retrimPending = false
 
     fun installed(context: Context): Boolean = try {
         context.packageManager.getPackageInfo(PACKAGE, 0)
@@ -298,7 +310,9 @@ object ZemerRemote {
         clearChain()
         main.removeCallbacks(trimStep)
         main.removeCallbacks(harvestStep)
+        main.removeCallbacks(retrimStep)
         harvestPending = false
+        retrimPending = false
         awaitingStart = false
         stuckLogged = false
         waitNoteShown = false
@@ -341,14 +355,14 @@ object ZemerRemote {
         override fun onEvents(player: Player, events: Player.Events) {
             try {
                 if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) nextInChain()
-                // The albums are read whenever the queue, the song or the song's details change: Zemer fills in the details of the
-                // songs a little after it builds the queue, and a read taken only when the queue first changed missed them. Zemer
-                // fills a queue in a song at a time, so these events come in dozens; the read (which looks at up to 800 songs) is
-                // limited to once a second.
+                // The albums are read, and the queue is trimmed to the album, whenever the queue, the song or the song's details change: Zemer
+                // fills in the details of the songs a little after it builds the queue, and a read taken only when the queue first changed
+                // missed them. Zemer fills a queue in a song at a time, so these events come in dozens; the read (which looks at up to 800
+                // songs) and the trim are each limited to a few times a second.
                 if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) {
                     scheduleHarvest()
+                    scheduleRetrim()
                 }
-                if (events.contains(Player.EVENT_TIMELINE_CHANGED)) retrim()
                 publish()
             } catch (e: Exception) {
                 EventLog.log("Zemer", "Player update failed: " + e.javaClass.simpleName + ": " + e.message)
@@ -889,6 +903,23 @@ object ZemerRemote {
         main.postDelayed(harvestStep, HARVEST_EVERY_MS)
     }
 
+    private val retrimStep = Runnable {
+        retrimPending = false
+        retrim()
+    }
+
+    /**
+     * Trims the queue to the album soon, and at most twice a second. Zemer adds the container behind a tapped song a song at a time, and every
+     * addition is an event; trimming at every event meant removing each song as it arrived (hundreds of calls to Zemer's player while it was
+     * still starting the song). The trim that runs sees the queue as it is then, so nothing is missed. Only scheduled while there is something
+     * to keep the queue to.
+     */
+    private fun scheduleRetrim() {
+        if (retrimPending || keepAllowed == null) return
+        retrimPending = true
+        main.postDelayed(retrimStep, RETRIM_EVERY_MS)
+    }
+
     private val trimStep = Runnable {
         try {
             trim()
@@ -907,17 +938,17 @@ object ZemerRemote {
         if (trimAllowed != null) main.postDelayed(trimStep, 600L)
     }
 
-    /** Removes every song of the queue that isn't in [allowed], except the one playing. Returns how many were removed. */
+    /**
+     * Removes every song of the queue that isn't in [allowed], except the one playing. Returns how many were removed. The songs to remove
+     * are found first and removed as a few ranges, highest first ([QueueRuns]): one call per range, not one per song.
+     */
     private fun removeOutside(b: MediaBrowser, allowed: Set<String>): Int {
-        val n = b.mediaItemCount
         val keep = b.currentMediaItemIndex
+        val runs = QueueRuns.toRemove(b.mediaItemCount, keep) { i -> ZemerPlan.songId(b.getMediaItemAt(i).mediaId) in allowed }
         var removed = 0
-        for (i in n - 1 downTo 0) {
-            if (i == keep) continue
-            if (ZemerPlan.songId(b.getMediaItemAt(i).mediaId) !in allowed) {
-                b.removeMediaItem(i)
-                removed++
-            }
+        for (r in runs) {
+            b.removeMediaItems(r.first, r.last + 1)
+            removed += r.last - r.first + 1
         }
         return removed
     }
@@ -955,13 +986,17 @@ object ZemerRemote {
     /**
      * The queue changed after the first trim (Zemer added songs, or loaded more of the container): remove what doesn't belong to the
      * album that was picked. If the playing song itself isn't part of it, somebody started something else (in the Zemer app, for
-     * example), and that queue is left alone.
+     * example), and that queue is left alone. The queue is also left alone until Zemer has answered for the song that was tapped (it has
+     * a title): before, the trim ran while the song was still being found, which is when the queue is full of songs that are not even
+     * described yet.
      */
     private fun retrim() {
         val allowed = keepAllowed ?: return
         if (probing || trimAllowed != null || !startedHere) return
         val b = browser ?: return
         try {
+            val md = b.currentMediaItem?.mediaMetadata
+            if (((md?.title ?: md?.displayTitle)?.toString().orEmpty()).isBlank()) return
             val current = b.currentMediaItem?.mediaId?.let { ZemerPlan.songId(it) }
             if (current == null || current !in allowed) {
                 keepAllowed = null
