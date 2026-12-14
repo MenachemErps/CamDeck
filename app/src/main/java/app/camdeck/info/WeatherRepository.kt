@@ -661,27 +661,31 @@ object WeatherRepository {
 
     // ---------------------------------------------------------------- saved copy (any source)
 
-    /** JSON can't hold NaN (a missing temperature); store 0 instead of failing the whole save. */
+    /** JSON can't hold NaN; amounts, wind and UV that are missing are stored as 0 instead of failing the whole save. */
     private fun num(v: Double): Double = if (v.isNaN() || v.isInfinite()) 0.0 else v
 
+    /**
+     * Temperatures go through [WeatherCacheNum]: a missing one is saved as null and read back as NaN, so the clean-up fills it from the
+     * hours after a restart instead of showing 0° (review WX-1). A forecast saved by an older version still reads as before.
+     */
     private fun toJson(w: Weather): JSONObject {
         val hours = JSONArray()
         w.hours.forEach { h ->
             hours.put(
-                JSONObject().put("t", h.time.toString()).put("c", h.code).put("tp", num(h.temp))
+                JSONObject().put("t", h.time.toString()).put("c", h.code).put("tp", WeatherCacheNum.temp(h.temp))
                     .put("p", h.precipPct).put("d", h.isDay).put("a", num(h.precipAmount))
             )
         }
         val days = JSONArray()
         w.days.forEach { d ->
             days.put(
-                JSONObject().put("dt", d.date.toString()).put("c", d.code).put("mx", num(d.max)).put("mn", num(d.min))
+                JSONObject().put("dt", d.date.toString()).put("c", d.code).put("mx", WeatherCacheNum.temp(d.max)).put("mn", WeatherCacheNum.temp(d.min))
                     .put("p", d.precipPct).put("a", num(d.precipAmount)).put("uv", num(d.uvMax)).put("w", num(d.windMax))
                     .put("sr", d.sunrise?.toString() ?: "").put("ss", d.sunset?.toString() ?: "").put("sn", if (d.snow.isFinite()) d.snow else -1.0)
             )
         }
         return JSONObject()
-            .put("temp", num(w.temp)).put("feels", num(w.feelsLike)).put("code", w.code).put("isDay", w.isDay)
+            .put("temp", WeatherCacheNum.temp(w.temp)).put("feels", WeatherCacheNum.temp(w.feelsLike)).put("code", w.code).put("isDay", w.isDay)
             .put("wind", num(w.wind)).put("hum", w.humidity)
             .put("sr", w.sunrise?.toString() ?: "").put("ss", w.sunset?.toString() ?: "")
             .put("f", w.fahrenheit).put("at", w.fetchedAt).put("cond", w.condText).put("src", w.source)
@@ -693,21 +697,21 @@ object WeatherRepository {
         val hours = (0 until ha.length()).mapNotNull { i ->
             val h = ha.optJSONObject(i) ?: return@mapNotNull null
             val t = parseTime(h.optString("t")) ?: return@mapNotNull null
-            HourForecast(t, h.optInt("c"), h.optDouble("tp", 0.0), h.optInt("p"), h.optBoolean("d", true), h.optDouble("a", 0.0))
+            HourForecast(t, h.optInt("c"), WeatherCacheNum.read(h, "tp"), h.optInt("p"), h.optBoolean("d", true), h.optDouble("a", 0.0))
         }
         val da = o.optJSONArray("days") ?: JSONArray()
         val days = (0 until da.length()).mapNotNull { i ->
             val d = da.optJSONObject(i) ?: return@mapNotNull null
             val date = try { LocalDate.parse(d.optString("dt")) } catch (_: Exception) { null } ?: return@mapNotNull null
             DayForecast(
-                date, d.optInt("c"), d.optDouble("mx", 0.0), d.optDouble("mn", 0.0), d.optInt("p"),
+                date, d.optInt("c"), WeatherCacheNum.read(d, "mx"), WeatherCacheNum.read(d, "mn"), d.optInt("p"),
                 d.optDouble("a", 0.0), d.optDouble("uv", 0.0), d.optDouble("w", 0.0),
                 parseTime(d.optString("sr")), parseTime(d.optString("ss")), d.optDouble("sn", -1.0),
             )
         }
         return Weather(
-            temp = o.optDouble("temp", 0.0),
-            feelsLike = o.optDouble("feels", 0.0),
+            temp = WeatherCacheNum.read(o, "temp"),
+            feelsLike = WeatherCacheNum.read(o, "feels"),
             code = o.optInt("code", 3),
             isDay = o.optBoolean("isDay", true),
             wind = o.optDouble("wind", 0.0),
