@@ -4,7 +4,9 @@ package app.camdeck.ui
  * How Settings is organised: groups of pages, as the list on the left shows them. Pure (no Compose), so it is unit tested.
  *
  * The names matter: many texts in the app say "Settings \u2192 Cameras \u2192 UniFi detections" or "Settings \u2192 Always on \u2192 Pin & lock". A group is the
- * first name and a page the second, so those texts stay true. Before changing a title or a group, search the app for the old path.
+ * first name and a page the second, so those texts stay true. Before changing a title or a group, search the app for the old path. A setting that
+ * a text sends people to must be on the page the text names: the town is chosen on the Weather page (the weather tile and the lighting screens say
+ * "Settings \u2192 Weather") and also on the Location page.
  */
 enum class SettingsPage(val key: String, val group: String, val title: String) {
     LAYOUT("layout", "Display", "Screen layout"),
@@ -14,7 +16,7 @@ enum class SettingsPage(val key: String, val group: String, val title: String) {
 
     CAMERAS("cameras", "Cameras", "Your cameras"),
     UNIFI("unifi", "Cameras", "UniFi detections"),
-    MOTION("motion", "Cameras", "Movement detection"),
+    MOTION("motion", "Cameras", "Movement detection on this tablet"),
     PIP("pip", "Cameras", "Small second camera"),
 
     MONTH("month", "Calendar & events", "Month calendar"),
@@ -130,6 +132,7 @@ object SettingsIndex {
         e(SettingsPage.MOTION, "Quiet time after a detection", "cooldown"),
         e(SettingsPage.MOTION, "Where to watch", "zone line crossing draw"),
         e(SettingsPage.MOTION, "Get a picture now", "zone editor draw"),
+        e(SettingsPage.MOTION, "What moved", "ml kit person animal vehicle plants shadows"),
         e(SettingsPage.MOTION, "Tell what moved", "person animal vehicle ml kit"),
         e(SettingsPage.MOTION, "Zoom the small picture onto the movement", "crop"),
         e(SettingsPage.MOTION, "Ignore movement that is only plants, shadows or objects", "filter"),
@@ -165,6 +168,7 @@ object SettingsIndex {
         e(SettingsPage.WEATHER, "Weather source", "national weather service google open-meteo key"),
         e(SettingsPage.WEATHER, "Weather card", "placement forecast"),
         e(SettingsPage.WEATHER, "Units", "fahrenheit celsius mph kmh inches"),
+        e(SettingsPage.WEATHER, "Search town or city", "location town weather holidays candle lighting"),
         e(SettingsPage.LOCATION, "Search town or city", "weather zmanim holidays candle lighting"),
         e(SettingsPage.LOCATION, "Town or city", "place latitude longitude"),
 
