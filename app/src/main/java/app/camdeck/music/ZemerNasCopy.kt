@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.MediaStore
 import app.camdeck.data.Prefs
 import app.camdeck.music.ZemerNasPlan.LocalSong
+import app.camdeck.music.ZemerNasSchedule.Outcome
 import app.camdeck.rip.RipNas
 import app.camdeck.rip.RipPrefs
 import app.camdeck.util.EventLog
@@ -31,6 +32,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -70,17 +73,25 @@ data class ZemerNasConfig(
  *  - a file already on the NAS under that name is compared, never overwritten: the same file is adopted, a different one gets "(2)";
  *  - one file at a time, paced by [NetBudget.bulk] like the CD ripper, so the cameras keep their Wi-Fi; nothing runs during
  *    Shabbos / Yom Tov; switching it off stops the copy at the next piece;
- *  - every error is caught and shown on the card; a failed file is retried on the next run; the app is never brought down;
+ *  - only one copy runs at a time ([runLock]): before, Copy now and the automatic run could both copy the same song at once, and the
+ *    one that failed deleted the other's half-written file;
+ *  - every error is caught and shown on the card; a failed file is retried on a later run; the app is never brought down;
  *  - nothing is ever deleted by this job. Removing songs from the tablet is a separate step ([deletable]) that only offers songs whose
  *    NAS copy was checked, is unchanged on the tablet, and is still on the NAS at the right size, and Android itself asks to confirm.
  *
- * Runs by itself every 6 hours (first a few minutes after the app starts) while switched on, and when Copy now is tapped.
+ * In the background: it runs inside CamDeck's own process, which the keep-alive service keeps running, so it goes on with the screen
+ * off. After an update or a reboot Android starts CamDeck again (BootReceiver, MY_PACKAGE_REPLACED), the app starts this loop, and the
+ * first look is a few minutes later. Each song is recorded as soon as it is checked, so a copy cut off by an update carries on with the
+ * next song; a half-written `.part` file is simply written again.
+ *
+ * How often ([ZemerNasSchedule]): every 6 hours once everything is copied (one look at the tablet's music list, no NAS connection).
+ * While songs are waiting it looks sooner: hourly during Shabbos (clock only) and after a run that made progress, and 2, 4, then 6
+ * hours after runs that copied nothing (NAS off). Copy now runs at once.
  */
 object ZemerNasCopy {
     private const val TAG = "ZemerNAS"
     private const val CFG = "zemer_nas"
     private const val LEDGER = "zemer_nas_ledger"
-    private const val EVERY_MS = 6 * 3_600_000L
     private const val FIRST_MS = 5 * 60_000L
     private const val BUF = 64 * 1024
 
@@ -104,6 +115,8 @@ object ZemerNasCopy {
     @Volatile private var job: Job? = null
     @Volatile private var loop: Job? = null
     private val lock = Any()
+    /** One copy at a time, whether it was started by the loop or by Copy now. */
+    private val runLock = Mutex()
 
     fun load() {
         if (loaded || !Prefs.ready) return
@@ -121,34 +134,38 @@ object ZemerNasCopy {
         try { Prefs.putCache(CFG, next.toJson()) } catch (_: Exception) {}
     }
 
-    /** Starts the 6-hourly copy (does nothing while switched off). Safe to call more than once. */
+    /** Starts the background copy (does nothing while switched off). Safe to call more than once. */
     fun start(context: Context) {
         val app = context.applicationContext
         synchronized(lock) {
             if (loop?.isActive == true) return
             loop = scope.launch {
                 delay(FIRST_MS)
+                var streak = 0
                 while (isActive) {
+                    var outcome = Outcome(left = 0)
                     try {
                         load()
-                        if (_config.value.on) runOnce(app, "automatic")
+                        if (_config.value.on) outcome = runLock.withLock { runOnce(app, "automatic") }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
                         EventLog.log(TAG, "Copy failed: " + e.javaClass.simpleName)
+                        outcome = Outcome(left = 1)
                     }
-                    delay(EVERY_MS)
+                    streak = ZemerNasSchedule.nextStreak(outcome, streak)
+                    delay(ZemerNasSchedule.nextDelay(outcome, streak))
                 }
             }
         }
     }
 
-    /** Copy now. Returns the job, or null when one is already running. */
+    /** Copy now. Returns the job, or null when a copy is already running. */
     fun runNow(context: Context): Job? {
         val app = context.applicationContext
         synchronized(lock) {
-            if (job?.isActive == true) return null
-            val j = scope.launch { runOnce(app, "Copy now") }
+            if (job?.isActive == true || runLock.isLocked) return null
+            val j = scope.launch { runLock.withLock { runOnce(app, "Copy now") } }
             job = j
             return j
         }
@@ -224,13 +241,15 @@ object ZemerNasCopy {
 
     // ------------------------------------------------------------ copying
 
-    private suspend fun runOnce(context: Context, why: String) {
+    /** One run. Returns how many songs are still not on the NAS, for [ZemerNasSchedule]. Call only while holding [runLock]. */
+    private suspend fun runOnce(context: Context, why: String): Outcome {
         load()
         val cfg = _config.value
-        if (!cfg.on) return
-        if (shabbos()) { set("Waiting: Shabbos / Yom Tov."); return }
+        if (!cfg.on) return Outcome(left = 0)
+        if (shabbos()) { set("Waiting: Shabbos / Yom Tov."); return Outcome(left = 1, waiting = true) }
         val dest = RipPrefs.current()
-        if (!dest.ready) { set("Set the NAS login on this card first."); return }
+        // Nothing can be copied until the login is set; checked again at the normal 6-hour pace.
+        if (!dest.ready) { set("Set the NAS login on this card first."); return Outcome(left = 0) }
         val songs = localSongs(context)
         val l = ledger()
         l.prune(songs.map { it.id }.toSet())
@@ -239,9 +258,9 @@ object ZemerNasCopy {
         if (todo.isEmpty()) {
             saveLedger(l)
             _status.value = _status.value.copy(text = if (songs.isEmpty()) "No Zemer downloads on the tablet." else "Everything is on the NAS.", lastRun = System.currentTimeMillis())
-            return
+            return Outcome(left = 0)
         }
-        val pw = RipPrefs.password() ?: run { set("The saved NAS password can't be read. Type it again on this card."); return }
+        val pw = RipPrefs.password() ?: run { set("The saved NAS password can't be read. Type it again on this card."); return Outcome(left = 0) }
         set("Connecting\u2026", running = true)
         EventLog.log(TAG, "Copy started ($why): ${todo.size} song(s)")
         var done = 0
@@ -250,13 +269,18 @@ object ZemerNasCopy {
         val cancelled = { !_config.value.on || MusicPlayer.state.value.lockUntil != null }
         // Checked once per file too, so a copy that runs into Shabbos stops there.
         val stopNow = { cancelled() || shabbos() }
+        var stoppedForShabbos = false
         try {
             RipNas.connect(dest, pw).use { link ->
                 val disk = link.disk
                 val plan = ZemerNasPlan.plan(todo, root)
                 val folders = LinkedHashSet<String>()
                 for ((i, c) in plan.withIndex()) {
-                    if (stopNow()) { set("Stopped."); break }
+                    if (stopNow()) {
+                        stoppedForShabbos = _config.value.on
+                        set("Stopped.")
+                        break
+                    }
                     set("Copying ${i + 1} of ${plan.size}: ${c.song.title}")
                     try {
                         RipNas.ensureDir(disk, c.folder)
@@ -283,7 +307,7 @@ object ZemerNasCopy {
         } catch (e: Throwable) {
             set("Couldn't reach the NAS: " + RipNas.friendly(e), running = false)
             EventLog.log(TAG, "Copy stopped: " + RipNas.friendly(e))
-            return
+            return Outcome(left = todo.size - done, copied = done)
         } finally {
             pw.fill('\u0000')
             if (_status.value.running) _status.value = _status.value.copy(running = false)
@@ -291,11 +315,12 @@ object ZemerNasCopy {
         val copied = songs.count { l.mayDelete(it) }
         _status.value = Status(
             running = false,
-            text = "Copied $done" + (if (failed > 0) ", $failed failed (tried again next time)" else "") + ".",
+            text = "Copied $done" + (if (failed > 0) ", $failed failed (tried again later)" else "") + ".",
             copied = copied, onTablet = songs.size, lastRun = System.currentTimeMillis(),
         )
         EventLog.log(TAG, "Copy done: $done copied, $failed failed")
         if (done > 0) try { MusicPlayer.loadLibrary(context, force = true) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+        return Outcome(left = (todo.size - done).coerceAtLeast(0), copied = done, waiting = stoppedForShabbos)
     }
 
     /** Copies one song and checks it; returns where it is on the NAS. Throws when it couldn't be copied or didn't match. */
