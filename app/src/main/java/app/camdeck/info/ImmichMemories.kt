@@ -28,6 +28,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
@@ -77,9 +78,11 @@ import javax.crypto.spec.GCMParameterSpec
  * it is left out of every later list. [unhideAll] brings them all back at the next refresh.
  *
  * Private album: one Immich album can be chosen ([setPrivateAlbum]) whose pictures are never shown, for family-only
- * pictures such as swimming or bath time. Only that album's list of picture ids is read (GET /api/albums/{id}, needs
- * album.read), each time the photo list is updated. It fails closed: while the album's ids have never been read, no
- * photos are shown at all (the list and the saved pictures are cleared), so a picture from it can't slip through.
+ * pictures such as swimming or bath time. Only that album's list of picture ids is read ([PrivateAlbumIds]: the album's
+ * details, then its ids page by page with the read-only search, or the album's full list when the search isn't allowed; needs
+ * album.read), each time the photo list is updated. It fails closed: an answer that doesn't clearly list the album's pictures is
+ * an error, never an empty album (review IM-1), and while the album's ids have never been read, no photos are shown at all (the
+ * list and the saved pictures are cleared), so a picture from it can't slip through.
  * Once read, the saved ids are used if a later read fails, and the problem is shown in Settings ([privateProblem]):
  * "no longer exists" when Immich says the album is gone (deleted, or this key can no longer see it), otherwise the
  * reason. The pictures that were in it stay off the dashboard until you choose again or stop using it.
@@ -99,7 +102,8 @@ import javax.crypto.spec.GCMParameterSpec
  * tap Refresh). Hebrew-date mode asks one small question per earlier year (and, when the week is used, one more per
  * year, a little bigger), only when the Hebrew date changes (at midnight) or after 24 hours, paced with a short pause
  * between questions, and it skips years before your oldest picture (checked once a week). If the server is down, the last
- * list and the saved pictures keep showing. Every picture download is paced by [NetBudget.bulk].
+ * list and the saved pictures keep showing. Every picture download is paced by [NetBudget.bulk]. Every text answer is read with
+ * a size cap ([MAX_TEXT]), so a huge answer fails instead of running the tablet out of memory (review IM-2).
  *
  * Overnight preload: the small thumbnails are saved as soon as a list is built. The full-size
  * pictures (what the card slideshow and the viewer show) are downloaded between [NIGHT_START] and
@@ -183,6 +187,10 @@ object ImmichMemories {
     private const val MAX_CHECKED = 4000
     private const val MAX_PHOTOS = 80
     private const val MAX_DISK = 300L * 1024 * 1024
+    /** Largest text answer read from Immich (characters) unless a call says otherwise. Past it the call fails. */
+    private const val MAX_TEXT = 8 * 1024 * 1024
+    /** Largest error answer kept (characters). */
+    private const val MAX_ERROR_TEXT = 4000
     private const val REFRESH_MS = 6 * 3600_000L
     private const val HEB_REFRESH_MS = 24 * 3600_000L
     /** A folder source's daily set is made again after this long (and at midnight, because the date is part of its signature). */
@@ -557,12 +565,28 @@ object ImmichMemories {
         return privateIdsAlbum != a.id
     }
 
-    /** Reads the private album's picture ids from Immich and saves them. Throws on failure. */
+    /**
+     * Reads the private album's picture ids from Immich ([PrivateAlbumIds]) and saves them. Throws on failure, including an answer
+     * that doesn't clearly list the album's pictures (review IM-1), so the caller's fail-closed path runs.
+     *
+     * The album's details come first, so an album that is gone answers 400 or 404 as before ([albumMissing]). The search is only a
+     * faster way to the ids: when the key may not search (403, no asset.read) or this Immich doesn't know the album filter (400),
+     * the album's full list is read instead, as before this change.
+     */
     private fun fetchPrivateIds(base: String, key: String, album: Album) {
-        val o = JSONObject(getText("$base/api/albums/${album.id}?withoutAssets=false", key))
-        val a = o.optJSONArray("assets") ?: JSONArray()
-        val ids = (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("id")?.takeIf { s -> s.isNotBlank() } }.toSet()
-        val name = o.optString("albumName").ifBlank { album.name }
+        val r = PrivateAlbumIds.read(
+            info = { JSONObject(getText("$base/api/albums/${album.id}?withoutAssets=true", key)) },
+            search = { page ->
+                try {
+                    JSONObject(postText("$base/api/search/metadata", key, PrivateAlbumIds.searchBody(album.id, page).toString(), PrivateAlbumIds.MAX_PAGE_CHARS))
+                } catch (e: HttpException) {
+                    if (e.code == 400 || e.code == 403) null else throw e
+                }
+            },
+            full = { JSONObject(getText("$base/api/albums/${album.id}?withoutAssets=false", key, PrivateAlbumIds.MAX_ALBUM_CHARS)) },
+        )
+        val ids = r.ids
+        val name = r.name.ifBlank { album.name }
         synchronized(privateLock) {
             if (_privateAlbum.value?.id != album.id) return   // changed meanwhile
             privateIds = ids
@@ -582,6 +606,7 @@ object ImmichMemories {
     private fun albumError(e: Throwable): String = when {
         albumMissing(e) -> NO_ALBUM
         e is HttpException && (e.code == 401 || e.code == 403) -> NEEDS_ALBUM
+        e is PrivateAlbumIds.Unclear -> (e.message ?: "Immich's answer didn't list the album's pictures.") + " Update Immich or CamDeck if this keeps happening."
         else -> friendly(e)
     }
 
@@ -658,6 +683,7 @@ object ImmichMemories {
             e is HttpException && e.code == 401 -> "The API key was refused. Create a new one in Immich (Account settings \u2192 API keys)."
             e is HttpException && e.code == 403 -> "The API key isn't allowed to read memories. Give it the memory.read and asset.view permissions."
             e is HttpException && e.code == 404 -> "That address answered, but it doesn't look like an Immich server (or it's too old for memories)."
+            "too large" in m -> "Immich's answer was too large for this tablet."
             "cleartext" in m -> "This tablet blocks plain http for this address. Use the https address of your Immich server."
             "timed out" in m || "timeout" in m -> "The Immich server didn't answer. Check the address and that it's switched on."
             "unable to resolve" in m || "unknownhost" in m || "no address" in m -> "Server name not found. Try its IP address, e.g. 192.168.1.5:2283."
@@ -696,27 +722,50 @@ object ImmichMemories {
         return c
     }
 
-    private fun readText(c: HttpURLConnection): String {
+    /**
+     * Reads [input] as UTF-8 text, at most [max] characters. Past that it throws (review IM-2: an answer was read whole, with no
+     * limit, so a huge album could run the tablet out of memory). [cut] = true keeps the first [max] characters instead.
+     */
+    private fun readCapped(input: InputStream, max: Int, cut: Boolean = false): String =
+        input.bufferedReader(Charsets.UTF_8).use { r ->
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            while (true) {
+                val n = r.read(buf)
+                if (n < 0) break
+                if (sb.length + n > max) {
+                    if (cut) {
+                        sb.append(buf, 0, max - sb.length)
+                        break
+                    }
+                    throw IOException("Immich's answer is too large")
+                }
+                sb.append(buf, 0, n)
+            }
+            sb.toString()
+        }
+
+    private fun readText(c: HttpURLConnection, max: Int): String {
         val code = c.responseCode
         if (code !in 200..299) {
-            val body = try { c.errorStream?.bufferedReader()?.use { it.readText() } } catch (_: Exception) { null }
+            val body = try { c.errorStream?.let { readCapped(it, MAX_ERROR_TEXT, cut = true) } } catch (_: Exception) { null }
             val reason = body?.let { Regex("\"message\"\\s*:\\s*\"([^\"]+)").find(it)?.groupValues?.get(1) }.orEmpty().take(200)
-            throw HttpException(code, reason, body.orEmpty().take(4000))
+            throw HttpException(code, reason, body.orEmpty())
         }
-        return c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return readCapped(c.inputStream, max)
     }
 
-    private fun getText(url: String, key: String): String {
+    private fun getText(url: String, key: String, max: Int = MAX_TEXT): String {
         val c = open(url, key, 20_000)
         c.setRequestProperty("Accept", "application/json")
         try {
-            return readText(c)
+            return readText(c, max)
         } finally {
             c.disconnect()
         }
     }
 
-    private fun postText(url: String, key: String, json: String): String {
+    private fun postText(url: String, key: String, json: String, max: Int = MAX_TEXT): String {
         val c = open(url, key, 30_000)
         c.requestMethod = "POST"
         c.doOutput = true
@@ -724,7 +773,7 @@ object ImmichMemories {
         c.setRequestProperty("Accept", "application/json")
         try {
             c.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-            return readText(c)
+            return readText(c, max)
         } finally {
             c.disconnect()
         }
