@@ -49,8 +49,9 @@ import org.json.JSONObject
 import java.io.InputStream
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -393,7 +394,8 @@ object ProtectParse {
  * can't be handled is logged and the connection goes on. A picture that fails leaves a placeholder thumbnail. The camera video
  * never waits on any of this, and with the feature off CamDeck doesn't connect to Protect at all. Picture work runs in its own scope
  * (with a handler that only logs), so a slow or waiting picture never holds up a reconnect, and a picture answer is never read
- * beyond [MAX_PICTURE_BYTES].
+ * beyond [MAX_PICTURE_BYTES]. Every client made here is released when its work ends ([release]), including Test connection's
+ * (review BUG-3: before, each tap left a client's threads and connections behind).
  *
  * Not collected: events that happen while the home screen isn't showing (Settings open, another app in front, the tablet off), because the
  * feed only runs while the dashboard is on screen and the integration API sends new events only.
@@ -426,6 +428,9 @@ object ProtectEvents {
 
     /** The live snapshot of a new detection: at once, then after these waits if it didn't come. */
     private val SNAPSHOT_TRIES = longArrayOf(0L, 1_500L, 4_000L)
+
+    /** "3:45 PM" for the status line. Made once and safe on any thread (review BUG-6: a new formatter was made for every message). */
+    private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
     private val _detections = MutableStateFlow<List<Detection>>(emptyList())
     val detections: StateFlow<List<Detection>> = _detections
@@ -509,7 +514,10 @@ object ProtectEvents {
     /** The status line while connected: what has arrived so far, so Settings can say why something doesn't show. */
     private fun publishStatus() {
         val last = tally.lastAt
-        val lastText = if (last > 0L) " Last: " + SimpleDateFormat("h:mm a", Locale.US).format(Date(last)) + "." else ""
+        val lastText = if (last > 0L) {
+            val t = try { TIME_FMT.format(Instant.ofEpochMilli(last).atZone(ZoneId.systemDefault())) } catch (_: Exception) { "" }
+            if (t.isEmpty()) "" else " Last: $t."
+        } else ""
         _status.value = "Connected. " + tally.summary() + "." + lastText
     }
 
@@ -534,6 +542,16 @@ object ProtectEvents {
             b.sslSocketFactory(ssl.socketFactory, tm).hostnameVerifier { _, _ -> true }
         }
         return b.build()
+    }
+
+    /** Lets go of a client made by [client]: its threads stop and its idle connections close. Never throws. */
+    private fun release(c: OkHttpClient?) {
+        if (c == null) return
+        try {
+            c.dispatcher.executorService.shutdown()
+            c.connectionPool.evictAll()
+        } catch (_: Exception) {
+        }
     }
 
     private fun request(cfg: ProtectConfig, url: String, accept: String = "application/json"): Request =
@@ -572,18 +590,26 @@ object ProtectEvents {
         else -> "Couldn't connect (${e.javaClass.simpleName})."
     }
 
-    /** Settings \u2192 Test connection. Also loads the Protect camera names. Never throws. */
-    suspend fun test(cfg: ProtectConfig): String = try {
-        if (cfg.host.isBlank() || cfg.apiKey.isBlank()) "Enter the console address and API key first."
-        else {
-            val cams = fetchCameras(client(cfg), cfg)
+    /**
+     * Settings \u2192 Test connection. Also loads the Protect camera names. Never throws. The client made for the test is released
+     * afterwards, success or not (review BUG-3).
+     */
+    suspend fun test(cfg: ProtectConfig): String {
+        if (cfg.host.isBlank() || cfg.apiKey.isBlank()) return "Enter the console address and API key first."
+        var made: OkHttpClient? = null
+        return try {
+            val c = client(cfg)
+            made = c
+            val cams = fetchCameras(c, cfg)
             _cameras.value = cams
             "Connected. Protect has ${cams.size} camera${if (cams.size == 1) "" else "s"}."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            describe(e)
+        } finally {
+            release(made)
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Throwable) {
-        describe(e)
     }
 
     /**
@@ -623,13 +649,7 @@ object ProtectEvents {
         } catch (e: Throwable) {
             StreamLookup(StreamUrls(), describe(e))
         } finally {
-            try {
-                made?.let {
-                    it.dispatcher.executorService.shutdown()
-                    it.connectionPool.evictAll()
-                }
-            } catch (_: Exception) {
-            }
+            release(made)
         }
     }
 
@@ -776,11 +796,7 @@ object ProtectEvents {
             }
         } finally {
             pictures.cancel()
-            try {
-                client.dispatcher.executorService.shutdown()
-                client.connectionPool.evictAll()
-            } catch (_: Exception) {
-            }
+            release(client)
         }
     }
 
