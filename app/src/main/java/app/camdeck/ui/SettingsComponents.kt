@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
@@ -20,37 +21,53 @@ import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Placement
 import kotlin.math.roundToInt
 
+/*
+ * The parts every Settings page is built from, in the style of Material 3 and of the Pixel's Settings app (see docs/settings-material.md):
+ * grouped content sits in rounded containers (24 dp, the same big corner as the page list, [SettingsLook.OUTER_DP]) on the plain background; a section
+ * title is small and in the primary color; a switch shows a check in its thumb while it is on; a slider shows its value in a small pill. The names and
+ * parameters of these functions are what every page calls, so they did not change: only how they look.
+ */
+
+/** A section title, as in a Material 3 list: small, in the primary color, with an optional line of explanation under it. */
 @Composable
 fun SectionHeader(title: String, subtitle: String? = null) {
-    Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) {
-        Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface,
+    Column(Modifier.padding(start = 8.dp, top = 16.dp, bottom = 4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.semantics { heading() })
         if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
+/** A group of settings in one rounded container (a filled card with no shadow), like a block of rows in the Pixel's Settings. */
 @Composable
 fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(SettingsLook.OUTER_DP.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface)) {
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), content = content)
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), content = content)
     }
 }
 
+/** A switch row: the name, an optional explanation, and a Material 3 switch that shows a check while it is on. The whole row toggles it. */
 @Composable
 fun SwitchRow(title: String, subtitle: String? = null, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
-        .heightIn(min = 48.dp).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        .heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = null)
+        Spacer(Modifier.width(16.dp))
+        Switch(
+            checked = checked, onCheckedChange = null,
+            thumbContent = if (checked) {
+                { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(SwitchDefaults.IconSize)) }
+            } else null
+        )
     }
 }
 
+/** A slider row: the name, the chosen value in a small pill (the secondary container), and the slider. The value is saved when the finger is lifted. */
 @Composable
 fun SliderRow(title: String, value: Int, range: IntRange, step: Int = 1,
     format: (Int) -> String = { it.toString() }, onChange: (Int) -> Unit) {
@@ -58,7 +75,11 @@ fun SliderRow(title: String, value: Int, range: IntRange, step: Int = 1,
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-            Text(format(v.roundToInt()), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
+                Text(format(v.roundToInt()), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+            }
         }
         val steps = ((range.last - range.first) / step - 1).coerceAtLeast(0)
         Slider(value = v,
@@ -122,7 +143,7 @@ fun FlowRowSimple(items: List<@Composable () -> Unit>) {
 
 @Composable
 fun CheckRow(title: String, detail: String, ok: Boolean?, button: String?, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         val color = when (ok) {
             true -> Palette.Good
             false -> MaterialTheme.colorScheme.error
@@ -141,8 +162,9 @@ fun CheckRow(title: String, detail: String, ok: Boolean?, button: String?, onCli
     }
 }
 
+/** A thin line between rows of one container, softer than before so it doesn't cut the rounded block into pieces. */
 @Composable
-fun ThinDivider() { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) }
+fun ThinDivider() { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)) }
 
 @Composable
 fun Hint(text: String) {
