@@ -41,6 +41,8 @@ private const val MAX_FILE_BYTES = 1_000_000
  * Settings \u2192 Backup \u2192 API key backup: the keys in one file locked with a passphrase, so they survive an uninstall or a
  * new tablet (the tablet's own lock on them doesn't). The file goes wherever the Android file picker is pointed: Downloads,
  * Drive, a USB stick. What is in it and how it is locked: docs/secrets.md.
+ *
+ * A warning line appears only when the tablet's key store couldn't lock a key (review SC-1); otherwise this card looks as before.
  */
 @Composable
 fun KeyVaultSettings() {
@@ -48,6 +50,7 @@ fun KeyVaultSettings() {
     remember { ProtectPrefs.init(context); true }
     val scope = rememberCoroutineScope()
     val locked by SecretStatus.unreadable.collectAsState()
+    val notSaved by SecretStatus.notSaved.collectAsState()
     var pass by remember { mutableStateOf("") }
     var again by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -93,6 +96,13 @@ fun KeyVaultSettings() {
         "Your API keys are kept locked on this tablet. That lock goes when the app is uninstalled, so keep a backup file to put them back."
     )
     SettingsCard {
+        if (notSaved > 0) {
+            Text(
+                "The tablet's key store couldn't lock a key just now, so it wasn't saved (it is never saved unlocked). It still works until " +
+                    "the app restarts, and every change in Settings tries again. If this stays, restart the tablet, then save a key backup below.",
+                color = Palette.Warn, fontSize = 14.sp, modifier = Modifier.padding(bottom = 4.dp)
+            )
+        }
         if (locked > 0) {
             Text(
                 "$locked saved key(s) couldn't be unlocked on this tablet. They are kept as they are, in case this was only a hiccup: a restart tries again. " +
