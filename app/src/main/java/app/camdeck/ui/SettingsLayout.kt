@@ -145,6 +145,8 @@ object SettingsIndex {
         e(SettingsPage.MOTION, "Get a picture now", "zone editor draw"),
         e(SettingsPage.MOTION, "What moved", "ml kit person animal vehicle plants shadows"),
         e(SettingsPage.MOTION, "Tell what moved", "person animal vehicle ml kit"),
+        e(SettingsPage.MOTION, "Show animals", "animal animals pets dog cat wildlife hide false"),
+        e(SettingsPage.MOTION, "Call it an animal only when at least", "how sure percent percentage confidence animal threshold"),
         e(SettingsPage.MOTION, "Zoom the small picture onto the movement", "crop"),
         e(SettingsPage.MOTION, "Ignore movement that is only plants, shadows or objects", "filter"),
         e(SettingsPage.PIP, "Corner and size", "picture in picture second camera"),

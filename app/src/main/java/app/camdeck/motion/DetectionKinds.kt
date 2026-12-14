@@ -14,9 +14,15 @@ package app.camdeck.motion
  *  3. otherwise a weak person word means [Kind.PERSON];
  *  4. otherwise a vehicle word means [Kind.VEHICLE].
  *
+ * An **animal label has to be sure enough** ([classify]'s animalMin, Settings \u2192 Cameras \u2192 What moved): the detector accepts any label at 45%
+ * or more, and a long list of animal words (fur, tail, pet, mammal, carnivore ...) at 45% turned shadows and night pictures into "Animal". A
+ * label from the animal list that is under the chosen percentage is left out as if ML Kit had not given it, so it can neither make the movement an
+ * animal nor beat a weak person word; what else is in the picture decides, and with nothing else the movement is [Kind.NONE] (kept as plain Motion).
+ *
  * [Kind.OTHER] means things were recognised and none was a person, animal or vehicle (plants, sky, objects); [Kind.NONE] means nothing
  * was recognised, or only words that say nothing about what is there (Darkness, Night, Black, Monochrome ...: what an infrared
- * night picture of a person can come back as). Only OTHER is ever a reason to ignore a movement.
+ * night picture of a person can come back as). Only OTHER is ever a reason to ignore a movement for being plants, shadows or objects; an
+ * [Kind.ANIMAL] is ignored only when animals are switched off.
  */
 object DetectionKinds {
     enum class Kind(val word: String) {
@@ -49,10 +55,17 @@ object DetectionKinds {
         "light", "lighting", "atmosphere",
     )
 
-    /** [labels] are (text, confidence) as ML Kit gave them, already above its own confidence floor. */
-    fun classify(labels: List<Pair<String, Float>>): Kind {
+    /**
+     * [labels] are (text, confidence 0 to 1) as ML Kit gave them, already above its own confidence floor. A label from the animal list whose
+     * confidence is under [animalMin] is not counted at all (0 counts every one, which is how it worked before this setting existed).
+     */
+    fun classify(labels: List<Pair<String, Float>>, animalMin: Float = 0f): Kind {
         if (labels.isEmpty()) return Kind.NONE
-        val names = labels.map { it.first.trim().lowercase() }
+        val names = labels
+            .filter { (text, confidence) -> !(text.trim().lowercase() in ANIMAL_WORDS && confidence < animalMin) }
+            .map { it.first.trim().lowercase() }
+        // Only weak animal guesses were given: nothing sure was recognised, so it is kept as plain Motion.
+        if (names.isEmpty()) return Kind.NONE
         return when {
             names.any { it in STRONG_PERSON_WORDS } -> Kind.PERSON
             names.any { it in ANIMAL_WORDS } -> Kind.ANIMAL
