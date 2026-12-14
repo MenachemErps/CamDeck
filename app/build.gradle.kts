@@ -54,9 +54,17 @@ android {
         buildConfig = true
     }
 
+    // Review CI-2: lint runs in CI as its own step (`:app:lintRelease`). Problems that were already in the code are listed in
+    // lint-baseline.xml and don't fail the build; a new lint error does. Lint still doesn't run inside assembleRelease
+    // (checkReleaseBuilds = false), so a local build is never held up by it.
     lint {
-        abortOnError = false
+        baseline = file("lint-baseline.xml")
+        abortOnError = true
         checkReleaseBuilds = false
+        xmlReport = true
+        xmlOutput = file("build/reports/lint/lint-release.xml")
+        htmlReport = true
+        htmlOutput = file("build/reports/lint/lint-release.html")
     }
 
     packaging {
