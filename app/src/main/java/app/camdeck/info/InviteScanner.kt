@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.exifinterface.media.ExifInterface
 import app.camdeck.data.AiKeys
@@ -73,6 +74,17 @@ object InviteScanner {
     private const val TIMEOUT_MS = 120_000
 
     fun imageDir(context: Context): File = File(context.filesDir, "invites").apply { mkdirs() }
+
+    /** Photos of drafts made by recent scans (path -> when), kept by [cleanupOrphans] while the draft may still be open (IS-3). */
+    private val drafts = LinkedHashMap<String, Long>()
+
+    private fun rememberDraft(path: String) {
+        synchronized(drafts) {
+            drafts[path] = System.currentTimeMillis()
+            val live = InvitePhotoRules.liveDrafts(drafts, System.currentTimeMillis())
+            drafts.keys.retainAll(live)
+        }
+    }
 
     // ------------------------------------------------------------ logging
 
@@ -206,6 +218,8 @@ object InviteScanner {
                     }
                     AiKeys.markOk(r)
                     val result = resolve(json, s, defaultDay, id, stored)
+                    // The draft is open in the editor now; its photo must survive the next scan's clean-up (IS-3).
+                    rememberDraft(stored.absolutePath)
                     step("Done via ${r.name}: \u201C${result.draft.title}\u201D on ${result.draft.date}, ${result.review.size} item(s) to check")
                     return result
                 }
@@ -300,13 +314,35 @@ object InviteScanner {
 
     // ------------------------------------------------------------ image
 
+    /** The size the picker reports for [uri], or null when it doesn't say. */
+    private fun declaredSize(context: Context, uri: Uri): Long? = try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     /**
      * Reads the photo once (the picker's permission can be short-lived), turns it upright from
      * EXIF (rotations and mirror flips), stores a 2048 px copy in app-private storage and returns
      * a 1600 px JPEG for the model. Works for camera JPEGs and gallery HEIC/PNG/WebP.
+     *
+     * A file over 40 MB is refused before it is read: its size is asked first, and when the picker doesn't say, reading stops at the
+     * limit (review IS-2). Before, the whole file was read into memory first.
      */
     private fun prepareImage(context: Context, uri: Uri, id: String): Pair<File, ByteArray> {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw ScanException("The photo couldn't be opened.")
+        val declared = declaredSize(context, uri)
+        if (InvitePhotoRules.tooBig(declared)) {
+            step("Picked file is ${declared!! / (1024 * 1024)} MB: refused before reading")
+            throw ScanException(InvitePhotoRules.TOO_BIG)
+        }
+        val read = context.contentResolver.openInputStream(uri)?.use { InvitePhotoRules.readAtMost(it) }
+            ?: run {
+                // null from use{} means too big; null from openInputStream means it can't be opened.
+                throw ScanException(if (declared == null) InvitePhotoRules.TOO_BIG else "The photo couldn't be opened.")
+            }
+        val bytes = read
         if (bytes.isEmpty()) throw ScanException("The photo is empty.")
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -367,13 +403,17 @@ object InviteScanner {
         return Bitmap.createScaledBitmap(b, (b.width * f).toInt().coerceAtLeast(1), (b.height * f).toInt().coerceAtLeast(1), true)
     }
 
-    /** Deletes stored invitation photos that no event uses any more (older than an hour). */
+    /**
+     * Deletes stored invitation photos that no event uses any more (older than an hour). The photo of a draft from a recent scan is
+     * kept even if it hasn't been saved yet, since it may still be open in the editor (review IS-3).
+     */
     fun cleanupOrphans(context: Context) {
         try {
             val used = Prefs.current.customEvents.map { it.imagePath }.filter { it.isNotBlank() }.toSet()
-            val cutoff = System.currentTimeMillis() - 3600_000L
+            val now = System.currentTimeMillis()
+            val open = synchronized(drafts) { InvitePhotoRules.liveDrafts(drafts, now) }
             imageDir(context).listFiles()?.forEach { f ->
-                if (f.absolutePath !in used && f.lastModified() < cutoff) f.delete()
+                if (InvitePhotoRules.shouldDelete(f.absolutePath, f.lastModified(), now, used, open)) f.delete()
             }
         } catch (_: Exception) {
         }
