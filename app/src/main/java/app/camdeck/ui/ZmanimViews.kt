@@ -8,6 +8,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -270,6 +273,11 @@ private fun <T> balanced(items: List<T>, rowCount: Int): List<List<T>> {
  * owner preferred it to the plain box with a white outline tried on Dec 12. On the Zmanim card with its default color
  * ([onDefaultCard]) the card itself is that same color, so there they get a deeper shade of it: still colored, still a
  * box, no outline.
+ *
+ * Material 3 hierarchy (Dec 14): inside a chip the name is the small label (a dimmer shade of the chip's text color, regular weight) and the time
+ * is the title (full strength, semibold; bold for the next one), as in a Material 3 list item; the chip's corner is the theme's medium shape. The type
+ * roles are used for their weights and families, but the sizes stay the ones [planGrid] worked out and the letter spacing is left at zero, so the
+ * grid's fit calculation is exactly what it was.
  */
 @Composable
 private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now: LocalDateTime, twoLine: Boolean, size: Int, onVideo: Boolean,
@@ -297,20 +305,26 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
         past -> colors.onSurfaceVariant
         else -> colors.onSurface
     }
+    // The name is a shade dimmer than the time, so the time reads first.
+    val labelInk = ink.copy(alpha = ink.alpha * 0.82f)
     val cd = if (isNext && showCountdown) countdown(now, r.time) else ""
     val time = full(r.time, use24h)
-    val shape = RoundedCornerShape(14.dp)
+    val shape = MaterialTheme.shapes.medium
+    val labelStyle = MaterialTheme.typography.labelMedium
+    val timeStyle = MaterialTheme.typography.titleMedium.merge(ZDigits)
     if (twoLine) {
         val box = if (fill) modifier else Modifier.widthIn(min = 70.dp, max = 180.dp)
         val pad = if (fill) Modifier.padding(horizontal = 4.dp, vertical = 3.dp) else Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         Column(box.clip(shape).background(bg).then(pad),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text(r.label, fontSize = (size - 1).sp, lineHeight = ((size - 1) * 1.2f).sp, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            Text(r.label, style = labelStyle, fontSize = (size - 1).sp, lineHeight = ((size - 1) * 1.2f).sp, letterSpacing = 0.sp, color = labelInk,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Text(time, fontSize = (size + 3).sp, lineHeight = ((size + 3) * 1.2f).sp, color = ink, style = ZDigits,
-                    fontWeight = if (isNext) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(time, style = timeStyle, fontSize = (size + 3).sp, lineHeight = ((size + 3) * 1.2f).sp, letterSpacing = 0.sp, color = ink,
+                    fontWeight = if (isNext) FontWeight.Bold else if (past) FontWeight.Medium else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (cd.isNotBlank()) Text("in $cd", fontSize = (size - 2).sp, lineHeight = ((size - 2) * 1.2f).sp, color = ink, maxLines = 1)
+            if (cd.isNotBlank()) Text("in $cd", style = labelStyle, fontSize = (size - 2).sp, lineHeight = ((size - 2) * 1.2f).sp, letterSpacing = 0.sp,
+                color = ink, maxLines = 1)
         }
     } else {
         Text(Bidi.ltrLine("${r.label}  $time" + if (cd.isBlank()) "" else " ($cd)"), color = ink,
@@ -431,8 +445,8 @@ fun ZmanimSettings(s: AppSettings) {
     var note by remember { mutableStateOf("") }
     val hebrew = s.zNames == ZNames.HEBREW
     SectionHeader("Zmanim", "Pick which times you want and where each one shows.")
+    SectionHeader("1. Where the times come from")
     SettingsCard {
-        Text("1. Where the times come from", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         ChoiceRow("Source", ZSource.entries.map { it to it.label }, s.zSource) { v -> Prefs.update { it.copy(zSource = v) } }
         Hint("Chabad.org uses a US ZIP code or city ID. If it stops answering, CamDeck falls back to Hebcal and shows a note. Hebcal uses the location in Settings \u2192 Weather.")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -461,8 +475,8 @@ fun ZmanimSettings(s: AppSettings) {
             extras.zMotzeiMin) { v -> ExtraPrefs.update { it.copy(zMotzeiMin = v) } }
         Hint("Pick your community's custom (72 is Rabbeinu Tam). \"Source\" keeps the zmanim source's own time. Applies to Yom Tov endings too.")
     }
+    SectionHeader("2. How they look")
     SettingsCard {
-        Text("2. How they look", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         ChoiceRow("Names", ZNames.entries.map { it to it.label }, s.zNames) { v -> Prefs.update { it.copy(zNames = v) } }
         SliderRow("Text size", s.zFeedTextSp, 11..26, 1, { "$it" }) { v -> Prefs.update { it.copy(zFeedTextSp = v) } }
         SwitchRow("Dim times that passed; highlight the next one with a countdown", null, s.zDimPast) { v -> Prefs.update { it.copy(zDimPast = v) } }
@@ -470,8 +484,8 @@ fun ZmanimSettings(s: AppSettings) {
             extras.zShabbosDays) { v -> ExtraPrefs.update { it.copy(zShabbosDays = v) } }
         Hint("Shabbos ends shows the coming Shabbos; a Yom Tov's end shows only during that Yom Tov, and is highlighted until it ends. The card's colors are in Settings \u2192 Colors.")
     }
+    SectionHeader("3. Where they show")
     SettingsCard {
-        Text("3. Where they show", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Hint("Each zman goes in one place: next to the time, under the camera, or in a Zmanim card.")
         val allIn: ZSpot? = s.zFields.map { it.spot }.distinct().singleOrNull()
         ChoiceRow("Move all chosen zmanim to", listOf<Pair<ZSpot?, String>>(ZSpot.CLOCK to "Next to the time", ZSpot.UNDER_FEED to "Under the camera", ZSpot.CARD to "Zmanim card"), allIn) { v ->
@@ -503,17 +517,18 @@ fun ZmanimSettings(s: AppSettings) {
             Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(Bidi.ltrLine(DailyZmanim.label(key, hebrew, e)), color = Palette.Text, fontSize = 15.sp)
+                        Text(Bidi.ltrLine(DailyZmanim.label(key, hebrew, e)), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                         val timeText = when {
                             time == null -> "not in today's data"
                             time.toLocalDate() != LocalDate.now() -> time.format(DateTimeFormatter.ofPattern("EEE ", Locale.getDefault())) + full(time, s.use24h)
                             else -> full(time, s.use24h)
                         }
-                        Text(listOf(timeText, DailyZmanim.DESCRIPTIONS[key].orEmpty()).filter { it.isNotBlank() }.joinToString("  \u00B7  "), color = Palette.TextDim, fontSize = 12.sp)
+                        Text(listOf(timeText, DailyZmanim.DESCRIPTIONS[key].orEmpty()).filter { it.isNotBlank() }.joinToString("  \u00B7  "),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (idx >= 0) {
-                        TextButton(enabled = idx > 0, onClick = { move(-1) }) { Text("\u25B2") }
-                        TextButton(enabled = idx < chosen.lastIndex, onClick = { move(1) }) { Text("\u25BC") }
+                        IconButton(enabled = idx > 0, onClick = { move(-1) }) { Icon(Icons.Filled.KeyboardArrowUp, "Move up") }
+                        IconButton(enabled = idx < chosen.lastIndex, onClick = { move(1) }) { Icon(Icons.Filled.KeyboardArrowDown, "Move down") }
                     }
                 }
                 FlowRowSimple(listOf(ZSpot.CLOCK, ZSpot.UNDER_FEED, ZSpot.CARD, ZSpot.OFF).map { spot ->
