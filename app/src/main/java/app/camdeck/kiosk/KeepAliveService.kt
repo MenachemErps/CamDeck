@@ -15,13 +15,24 @@ import app.camdeck.AppState
 import app.camdeck.data.Prefs
 import app.camdeck.util.EventLog
 
-/** Keeps the process active, holds a Wi-Fi lock and returns the display after it leaves the screen. */
+/**
+ * Keeps the process active, holds a Wi-Fi lock and returns the display after it leaves the screen.
+ *
+ * A failed start (review KS-1): the service is started with startForegroundService, so Android requires startForeground within a few
+ * seconds. When that call fails (Android refused it, for example while the app is in the background on newer versions), the failure
+ * used to be logged and the service went on running as a background service; Android then ended the app with "did not start in time",
+ * which counted as a crash. Now the service stops itself cleanly. Nothing is lost: the watchdog alarm ([Watchdog.ensureService]), the
+ * app opening and a reboot all start it again, and auto-return comes back with it.
+ */
 class KeepAliveService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var wifiLock: WifiManager.WifiLock? = null
 
     /** What the notification says is wrong right now (null = nothing), so it is only redrawn when that changes. */
     private var shownProblem: String? = null
+
+    /** True once startForeground has worked in this run of the service. */
+    private var foreground = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -34,31 +45,50 @@ class KeepAliveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        goForeground()
+        if (!goForeground()) {
+            giveUp()
+            return
+        }
         acquireWifiLock()
         EventLog.log("KeepAlive", "Service started")
         handler.postDelayed(tick, 5_000)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        goForeground()
+        // Every start must reach startForeground again (Android checks each startForegroundService call).
+        if (!goForeground()) {
+            giveUp()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun goForeground() {
-        try {
+    /** Shows the notification and makes this a foreground service. Returns false when Android refused. Never throws. */
+    private fun goForeground(): Boolean {
+        return try {
             val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
             ServiceCompat.startForeground(this, Notifications.KEEPALIVE_ID, Notifications.keepAlive(this, shownProblem), type)
+            foreground = true
+            true
         } catch (e: Exception) {
-            EventLog.log("KeepAlive", "startForeground failed: ${e.message}")
+            EventLog.log("KeepAlive", "startForeground failed: ${e.javaClass.simpleName} ${e.message}")
+            false
         }
+    }
+
+    /** A start that couldn't become a foreground service: stop cleanly; the watchdog alarm starts it again later. */
+    private fun giveUp() {
+        EventLog.log("KeepAlive", "Couldn't run in the foreground; stopping and trying again at the next watchdog check")
+        handler.removeCallbacks(tick)
+        try { stopSelf() } catch (_: Exception) {}
     }
 
     /**
      * Says in the notification (and the log) when CamDeck can't open itself again after another app, e.g. Tapo, was in front: without
      * "Display over other apps" Android quietly refuses, and the tablet would stay in Tapo.
+     * Redrawing the notification of a service that is already in the foreground can fail without harm, so a failure here doesn't stop it.
      */
     private fun updateProblem() {
         val p = KioskHelper.returnProblem(this)
@@ -108,7 +138,7 @@ class KeepAliveService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(tick)
         try { wifiLock?.release() } catch (_: Exception) {}
-        EventLog.log("KeepAlive", "Service stopped")
+        if (foreground) EventLog.log("KeepAlive", "Service stopped")
         super.onDestroy()
     }
 }
