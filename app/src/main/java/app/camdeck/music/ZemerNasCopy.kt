@@ -1,0 +1,472 @@
+package app.camdeck.music
+
+import android.content.ContentUris
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import app.camdeck.data.Prefs
+import app.camdeck.music.ZemerNasPlan.LocalSong
+import app.camdeck.rip.RipNas
+import app.camdeck.rip.RipPrefs
+import app.camdeck.util.EventLog
+import app.camdeck.util.NetBudget
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2CreateOptions
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.smbj.share.DiskShare
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.time.LocalDateTime
+import java.util.EnumSet
+
+/** Settings → Music → Zemer downloads to the NAS. Everything off by default. Saved in the small cache store. */
+data class ZemerNasConfig(
+    val on: Boolean = false,
+    /** Folder under the write share's folder (Settings → Rip CDs, or the login on this card) that gets Artist\Album folders. */
+    val folder: String = "Zemer",
+    /** Offer to remove songs from the tablet once their NAS copy has been checked. Android asks to confirm every time. */
+    val deleteAfter: Boolean = false,
+) {
+    fun toJson(): String = JSONObject().put("on", on).put("folder", folder).put("del", deleteAfter).toString()
+
+    companion object {
+        fun fromJson(t: String?): ZemerNasConfig = try {
+            if (t.isNullOrBlank()) ZemerNasConfig() else JSONObject(t).let {
+                ZemerNasConfig(it.optBoolean("on", false), it.optString("folder", "Zemer").ifBlank { "Zemer" }, it.optBoolean("del", false))
+            }
+        } catch (_: Exception) {
+            ZemerNasConfig()
+        }
+    }
+}
+
+/**
+ * Copies the songs Zemer has downloaded on this tablet (its `Music/Zemer` folder, Android's shared music storage) to the NAS, as
+ * `<folder>\<album artist>\<album>\NN Title.ext` with a `cover.jpg` in each album folder ([ZemerNasPlan]). Off until switched on.
+ *
+ * Safe by design:
+ *  - every file is written by [RipNas.write] (a `.part` file, the server's size checked, then renamed), then read back from the NAS
+ *    and compared byte for byte (SHA-256) with the tablet's file; only a match is recorded as checked ([ZemerNasPlan.Ledger]);
+ *  - a file already on the NAS under that name is compared, never overwritten: the same file is adopted, a different one gets "(2)";
+ *  - one file at a time, paced by [NetBudget.bulk] like the CD ripper, so the cameras keep their Wi-Fi; nothing runs during
+ *    Shabbos / Yom Tov; switching it off stops the copy at the next piece;
+ *  - every error is caught and shown on the card; a failed file is retried on the next run; the app is never brought down;
+ *  - nothing is ever deleted by this job. Removing songs from the tablet is a separate step ([deletable]) that only offers songs whose
+ *    NAS copy was checked, is unchanged on the tablet, and is still on the NAS at the right size, and Android itself asks to confirm.
+ *
+ * Runs by itself every 6 hours (first a few minutes after the app starts) while switched on, and when Copy now is tapped.
+ */
+object ZemerNasCopy {
+    private const val TAG = "ZemerNAS"
+    private const val CFG = "zemer_nas"
+    private const val LEDGER = "zemer_nas_ledger"
+    private const val EVERY_MS = 6 * 3_600_000L
+    private const val FIRST_MS = 5 * 60_000L
+    private const val BUF = 64 * 1024
+
+    data class Status(
+        val running: Boolean = false,
+        val text: String = "",
+        /** Songs whose NAS copy is checked. */
+        val copied: Int = 0,
+        /** Songs Zemer has on the tablet right now. */
+        val onTablet: Int = 0,
+        val lastRun: Long = 0L,
+    )
+
+    private val handler = CoroutineExceptionHandler { _, e -> EventLog.log(TAG, "Unexpected error: " + e.javaClass.simpleName) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + handler)
+    private val _status = MutableStateFlow(Status())
+    val status: StateFlow<Status> = _status
+    private val _config = MutableStateFlow(ZemerNasConfig())
+    val config: StateFlow<ZemerNasConfig> = _config
+    @Volatile private var loaded = false
+    @Volatile private var job: Job? = null
+    @Volatile private var loop: Job? = null
+    private val lock = Any()
+
+    fun load() {
+        if (loaded || !Prefs.ready) return
+        synchronized(lock) {
+            if (loaded) return
+            loaded = true
+            _config.value = ZemerNasConfig.fromJson(try { Prefs.getCache(CFG) } catch (_: Exception) { null })
+        }
+    }
+
+    fun update(change: (ZemerNasConfig) -> ZemerNasConfig) {
+        load()
+        val next = change(_config.value)
+        _config.value = next
+        try { Prefs.putCache(CFG, next.toJson()) } catch (_: Exception) {}
+    }
+
+    /** Starts the 6-hourly copy (does nothing while switched off). Safe to call more than once. */
+    fun start(context: Context) {
+        val app = context.applicationContext
+        synchronized(lock) {
+            if (loop?.isActive == true) return
+            loop = scope.launch {
+                delay(FIRST_MS)
+                while (isActive) {
+                    try {
+                        load()
+                        if (_config.value.on) runOnce(app, "automatic")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        EventLog.log(TAG, "Copy failed: " + e.javaClass.simpleName)
+                    }
+                    delay(EVERY_MS)
+                }
+            }
+        }
+    }
+
+    /** Copy now. Returns the job, or null when one is already running. */
+    fun runNow(context: Context): Job? {
+        val app = context.applicationContext
+        synchronized(lock) {
+            if (job?.isActive == true) return null
+            val j = scope.launch { runOnce(app, "Copy now") }
+            job = j
+            return j
+        }
+    }
+
+    /**
+     * True during Shabbos and Yom Tov: the player's lock, or (when the music screen hasn't been opened since the app started, so the
+     * player hasn't worked it out) the next lock window from [ShabbosGuard] when it has already begun.
+     */
+    private fun shabbos(): Boolean {
+        if (MusicPlayer.state.value.lockUntil != null) return true
+        return try {
+            val w = ShabbosGuard.nextWindow() ?: return false
+            val now = LocalDateTime.now()
+            !now.isBefore(w.start) && now.isBefore(w.end)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun set(text: String, running: Boolean? = null) {
+        _status.value = _status.value.copy(text = text, running = running ?: _status.value.running)
+    }
+
+    private fun ledger(): ZemerNasPlan.Ledger = ZemerNasPlan.Ledger.fromJson(try { Prefs.getCache(LEDGER) } catch (_: Exception) { null })
+
+    private fun saveLedger(l: ZemerNasPlan.Ledger) {
+        try { Prefs.putCache(LEDGER, l.toJson()) } catch (_: Exception) {}
+    }
+
+    // ------------------------------------------------------------ the songs Zemer saved on the tablet
+
+    /** Zemer's downloads, from Android's music list. Empty when there is no permission or nothing there. Never throws. */
+    fun localSongs(context: Context): List<LocalSong> {
+        if (!MusicPlayer.hasAudioPermission(context)) return emptyList()
+        val out = ArrayList<LocalSong>()
+        try {
+            val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val proj = arrayOf(
+                MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, "album_artist",
+                MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED,
+            )
+            val (sel, args) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0" to arrayOf("Music/Zemer/%")
+            } else {
+                "${MediaStore.MediaColumns.DATA} LIKE ?" to arrayOf("%/Music/Zemer/%")
+            }
+            context.contentResolver.query(uri, proj, sel, args, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val size = c.getLong(7)
+                    if (size <= 0) continue
+                    out += LocalSong(
+                        id = c.getLong(0),
+                        title = c.getString(1).orEmpty(),
+                        artist = c.getString(2).orEmpty().let { if (it == "<unknown>") "" else it },
+                        albumArtist = c.getString(3).orEmpty(),
+                        album = c.getString(4).orEmpty(),
+                        track = (c.getInt(5) % 1000).coerceAtLeast(0),
+                        displayName = c.getString(6).orEmpty(),
+                        size = size,
+                        modified = c.getLong(8),
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            EventLog.log(TAG, "Couldn't list Zemer's downloads: " + e.javaClass.simpleName)
+        }
+        return out
+    }
+
+    private fun contentUri(id: Long): Uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+
+    // ------------------------------------------------------------ copying
+
+    private suspend fun runOnce(context: Context, why: String) {
+        load()
+        val cfg = _config.value
+        if (!cfg.on) return
+        if (shabbos()) { set("Waiting: Shabbos / Yom Tov."); return }
+        val dest = RipPrefs.current()
+        if (!dest.ready) { set("Set the NAS login on this card first."); return }
+        val songs = localSongs(context)
+        val l = ledger()
+        l.prune(songs.map { it.id }.toSet())
+        val todo = songs.filter { !l.isCopied(it) }
+        _status.value = _status.value.copy(onTablet = songs.size, copied = songs.count { l.mayDelete(it) })
+        if (todo.isEmpty()) {
+            saveLedger(l)
+            _status.value = _status.value.copy(text = if (songs.isEmpty()) "No Zemer downloads on the tablet." else "Everything is on the NAS.", lastRun = System.currentTimeMillis())
+            return
+        }
+        val pw = RipPrefs.password() ?: run { set("The saved NAS password can't be read. Type it again on this card."); return }
+        set("Connecting\u2026", running = true)
+        EventLog.log(TAG, "Copy started ($why): ${todo.size} song(s)")
+        var done = 0
+        var failed = 0
+        val root = RipNas.join(dest.folder, cfg.folder)
+        val cancelled = { !_config.value.on || MusicPlayer.state.value.lockUntil != null }
+        // Checked once per file too, so a copy that runs into Shabbos stops there.
+        val stopNow = { cancelled() || shabbos() }
+        try {
+            RipNas.connect(dest, pw).use { link ->
+                val disk = link.disk
+                val plan = ZemerNasPlan.plan(todo, root)
+                val folders = LinkedHashSet<String>()
+                for ((i, c) in plan.withIndex()) {
+                    if (stopNow()) { set("Stopped."); break }
+                    set("Copying ${i + 1} of ${plan.size}: ${c.song.title}")
+                    try {
+                        RipNas.ensureDir(disk, c.folder)
+                        val path = copyOne(context, disk, c, cancelled)
+                        l.put(c.song, path, verified = true)
+                        saveLedger(l)
+                        folders += c.folder
+                        done++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        failed++
+                        EventLog.log(TAG, "Couldn't copy \"${c.song.title}\": " + (e.message ?: e.javaClass.simpleName))
+                    }
+                }
+                // A cover for every album folder that got songs and has none yet.
+                for (f in folders) {
+                    if (cancelled()) break
+                    try { writeCover(context, disk, f, plan.filter { it.folder == f }.map { it.song }, cancelled) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            set("Couldn't reach the NAS: " + RipNas.friendly(e), running = false)
+            EventLog.log(TAG, "Copy stopped: " + RipNas.friendly(e))
+            return
+        } finally {
+            pw.fill('\u0000')
+            if (_status.value.running) _status.value = _status.value.copy(running = false)
+        }
+        val copied = songs.count { l.mayDelete(it) }
+        _status.value = Status(
+            running = false,
+            text = "Copied $done" + (if (failed > 0) ", $failed failed (tried again next time)" else "") + ".",
+            copied = copied, onTablet = songs.size, lastRun = System.currentTimeMillis(),
+        )
+        EventLog.log(TAG, "Copy done: $done copied, $failed failed")
+        if (done > 0) try { MusicPlayer.loadLibrary(context, force = true) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+    }
+
+    /** Copies one song and checks it; returns where it is on the NAS. Throws when it couldn't be copied or didn't match. */
+    private fun copyOne(context: Context, disk: DiskShare, c: ZemerNasPlan.Copy, cancelled: () -> Boolean): String {
+        val local = hashLocal(context, c.song.id)
+        var path = c.path
+        var n = 1
+        while (RipNas.exists(disk, path)) {
+            // Already there: the same file is adopted, a different one is never overwritten.
+            if (RipNas.sizeOf(disk, path) == c.song.size && hashRemote(disk, path, cancelled).contentEquals(local)) return path
+            n++
+            if (n > 50) throw IOException("Too many files with this name on the NAS.")
+            path = c.path.substringBeforeLast('.') + " ($n)." + c.path.substringAfterLast('.')
+        }
+        val md = MessageDigest.getInstance("SHA-256")
+        val sent = RipNas.write(disk, path, cancelled) { out ->
+            val input = context.contentResolver.openInputStream(contentUri(c.song.id)) ?: throw IOException("The file can't be opened.")
+            input.use { inp ->
+                val buf = ByteArray(BUF)
+                while (true) {
+                    val r = inp.read(buf)
+                    if (r < 0) break
+                    md.update(buf, 0, r)
+                    out.write(buf, 0, r)
+                }
+            }
+        }
+        val sentHash = md.digest()
+        if (sent != c.song.size || !sentHash.contentEquals(local)) {
+            try { disk.rm(path) } catch (_: Exception) {}
+            throw IOException("The file changed while it was copied.")
+        }
+        // Read it back from the NAS: only a byte-for-byte match counts.
+        if (!hashRemote(disk, path, cancelled).contentEquals(local)) {
+            try { disk.rm(path) } catch (_: Exception) {}
+            throw IOException("The copy on the NAS didn't match.")
+        }
+        return path
+    }
+
+    private fun hashLocal(context: Context, id: Long): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        val input = context.contentResolver.openInputStream(contentUri(id)) ?: throw IOException("The file can't be opened.")
+        input.use { inp ->
+            val buf = ByteArray(BUF)
+            while (true) {
+                val r = inp.read(buf)
+                if (r < 0) break
+                md.update(buf, 0, r)
+            }
+        }
+        return md.digest()
+    }
+
+    private fun hashRemote(disk: DiskShare, path: String, cancelled: () -> Boolean): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        val f = disk.openFile(
+            path,
+            EnumSet.of(AccessMask.GENERIC_READ),
+            EnumSet.noneOf(FileAttributes::class.java),
+            EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
+            SMB2CreateDisposition.FILE_OPEN,
+            EnumSet.noneOf(SMB2CreateOptions::class.java),
+        )
+        try {
+            f.inputStream.use { inp ->
+                val buf = ByteArray(NetBudget.CHUNK)
+                while (true) {
+                    if (cancelled()) throw IOException("Cancelled")
+                    NetBudget.bulk.acquireBlocking(buf.size)
+                    val r = inp.read(buf)
+                    if (r < 0) break
+                    md.update(buf, 0, r)
+                }
+            }
+        } finally {
+            try { f.close() } catch (_: Exception) {}
+        }
+        return md.digest()
+    }
+
+    /** cover.jpg for an album folder that has none: the picture inside one of its songs, else the saved cover of the same album elsewhere. */
+    private suspend fun writeCover(context: Context, disk: DiskShare, folder: String, songs: List<LocalSong>, cancelled: () -> Boolean) {
+        val path = RipNas.join(folder, "cover.jpg")
+        if (RipNas.exists(disk, path) || RipNas.exists(disk, RipNas.join(folder, "folder.jpg"))) return
+        val bmp = songs.firstNotNullOfOrNull { embedded(context, it.id) } ?: savedCover(context, songs.first()) ?: return
+        val bytes = ByteArrayOutputStream().use { o ->
+            ArtDiskCache.fitTo(bmp, 1000).compress(Bitmap.CompressFormat.JPEG, 90, o)
+            o.toByteArray()
+        }
+        if (bytes.isEmpty()) return
+        RipNas.write(disk, path, cancelled) { it.write(bytes) }
+    }
+
+    private fun embedded(context: Context, id: Long): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, contentUri(id))
+            r.embeddedPicture?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { r.release() } catch (_: Throwable) {}
+        }
+    }
+
+    /** The cover CamDeck already saved for this album in Zemer or on a share ([AlbumCopies]), fetched once if it isn't saved yet. */
+    private suspend fun savedCover(context: Context, s: LocalSong): Bitmap? {
+        for (t in AlbumCopies.named(s.album, s.albumArtist.ifBlank { s.artist })) {
+            if (!t.isZemer && !t.isNetwork) continue
+            ArtDiskCache.load(context, t.albumId, ArtDiskCache.MAX_PX)?.let { return it }
+            val b = try { MusicPlayer.art(context, t, ArtDiskCache.MAX_PX) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+            if (b != null) {
+                ArtDiskCache.save(context, t.albumId, b)
+                return b
+            }
+        }
+        return null
+    }
+
+    // ------------------------------------------------------------ removing from the tablet
+
+    /**
+     * The songs that may be removed from the tablet now: their NAS copy was checked, they are unchanged on the tablet, and the NAS
+     * still has the file at the right size (asked again here, just before). Empty on any doubt. Never call on the main thread.
+     */
+    suspend fun deletable(context: Context): List<Uri> = withContext(Dispatchers.IO) {
+        load()
+        val songs = localSongs(context)
+        val l = ledger()
+        val candidates = songs.filter { l.mayDelete(it) }
+        if (candidates.isEmpty()) return@withContext emptyList()
+        val dest = RipPrefs.current()
+        val pw = RipPrefs.password() ?: return@withContext emptyList()
+        try {
+            RipNas.connect(dest, pw).use { link ->
+                candidates.filter { s ->
+                    val p = l.entries[s.id]?.path ?: return@filter false
+                    try { RipNas.exists(link.disk, p) && RipNas.sizeOf(link.disk, p) == s.size } catch (_: Exception) { false }
+                }.take(500).map { contentUri(it.id) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            set("Couldn't check the NAS before removing: " + RipNas.friendly(e))
+            emptyList()
+        } finally {
+            pw.fill('\u0000')
+        }
+    }
+
+    /** After Android removed songs: the library is read again so the albums play from the NAS. */
+    fun afterDelete(context: Context, removed: Int) {
+        EventLog.log(TAG, "Removed $removed song(s) from the tablet after copying them to the NAS")
+        set("Removed $removed song(s) from the tablet.")
+        val app = context.applicationContext
+        scope.launch {
+            try { MusicPlayer.loadLibrary(app, force = true) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+            val songs = localSongs(app)
+            val l = ledger()
+            _status.value = _status.value.copy(onTablet = songs.size, copied = songs.count { l.mayDelete(it) })
+        }
+    }
+
+    /** Fills in the counts on the card without copying anything. */
+    fun refreshCounts(context: Context) {
+        val app = context.applicationContext
+        scope.launch {
+            val songs = localSongs(app)
+            val l = ledger()
+            _status.value = _status.value.copy(onTablet = songs.size, copied = songs.count { l.mayDelete(it) })
+        }
+    }
+}

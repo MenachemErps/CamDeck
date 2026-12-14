@@ -1,0 +1,144 @@
+package app.camdeck.music
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * What the Zemer-to-NAS copy ([ZemerNasCopy]) does with each song Zemer has saved on the tablet, worked out without Android or the
+ * network, so it is unit tested (ZemerNasPlanTest).
+ *
+ *  - Where a song goes: `<folder>\<album artist>\<album>\NN Title.ext`, like the CD ripper and most music libraries lay out music, so
+ *    the network share lists it as one album and its `cover.jpg` is found ([MusicCache] looks for one in the song's folder).
+ *    Names are made safe for any NAS: no \ / : * ? " < > |, no control characters, no trailing dots or spaces, at most 120 characters.
+ *  - Two songs that would get the same name in one folder get " (2)", " (3)".
+ *  - What has been copied is remembered ([Ledger]) by the song's tablet id, size and change time, with the place on the share and
+ *    whether the copy was checked byte for byte. A song that changed on the tablet is copied again. Only a checked copy may let the
+ *    tablet's file be deleted.
+ */
+object ZemerNasPlan {
+    /** One song Zemer saved on the tablet, as Android's media list has it. */
+    data class LocalSong(
+        val id: Long,
+        val title: String,
+        val artist: String,
+        val albumArtist: String,
+        val album: String,
+        /** Its number on the album, 0 when unknown. */
+        val track: Int,
+        /** The file's name on the tablet ("Neshama.ogg"). */
+        val displayName: String,
+        val size: Long,
+        /** When it last changed, in seconds (Android's DATE_MODIFIED). */
+        val modified: Long,
+    ) {
+        /** Same song, same file: id, size and change time. */
+        val fingerprint: String get() = "$id:$size:$modified"
+    }
+
+    data class Copy(val song: LocalSong, val folder: String, val path: String)
+
+    private val BAD = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
+
+    /** A name that is safe as a file or folder name on any NAS. Never empty. */
+    fun safeName(s: String, fallback: String = "Unknown"): String {
+        var t = BAD.replace(s, "_").trim()
+        while (t.endsWith(".") || t.endsWith(" ")) t = t.dropLast(1)
+        if (t.length > 120) t = t.take(120).trimEnd('.', ' ')
+        if (t.isEmpty() || t == "." || t == "..") t = fallback
+        return t
+    }
+
+    private fun ext(displayName: String): String {
+        val e = displayName.substringAfterLast('.', "").lowercase()
+        return if (e.isNotEmpty() && e.length <= 5 && e.all { it.isLetterOrDigit() }) e else "ogg"
+    }
+
+    /** `<root>\<album artist>\<album>` for [s]. */
+    fun folderOf(root: String, s: LocalSong): String {
+        val artist = safeName(s.albumArtist.ifBlank { s.artist }, "Unknown artist")
+        val album = safeName(s.album, "Singles")
+        return listOf(root, artist, album).flatMap { it.replace('/', '\\').split('\\') }.filter { it.isNotEmpty() }.joinToString("\\")
+    }
+
+    /** `NN Title.ext` (or `Title.ext` with no track number). */
+    fun fileNameOf(s: LocalSong): String {
+        val stem = s.displayName.substringBeforeLast('.', s.displayName)
+        val title = safeName(s.title.ifBlank { stem }, "Track")
+        val nn = if (s.track in 1..999) String.format(java.util.Locale.US, "%02d ", s.track) else ""
+        return safeName(nn + title, "Track") + "." + ext(s.displayName)
+    }
+
+    /** Where each song goes, in album order, with clashing names numbered. */
+    fun plan(songs: List<LocalSong>, root: String): List<Copy> {
+        val taken = HashMap<String, Int>()
+        return songs.sortedWith(compareBy<LocalSong>({ folderOf(root, it).lowercase() }, { if (it.track > 0) it.track else 9999 }, { it.title.lowercase() }))
+            .map { s ->
+                val folder = folderOf(root, s)
+                val name = fileNameOf(s)
+                val key = (folder + "\\" + name).lowercase()
+                val n = (taken[key] ?: 0) + 1
+                taken[key] = n
+                val finalName = if (n == 1) name else name.substringBeforeLast('.') + " ($n)." + name.substringAfterLast('.')
+                Copy(s, folder, folder + "\\" + finalName)
+            }
+    }
+
+    // ------------------------------------------------------------ what has been copied
+
+    /** One copied song: where it went, how big it was, and whether the copy was read back and matched. */
+    data class Entry(val fingerprint: String, val path: String, val size: Long, val verified: Boolean)
+
+    /** Copied songs by tablet id. Read and written as JSON; anything unreadable is an empty ledger. */
+    class Ledger(entries: Map<Long, Entry> = emptyMap()) {
+        private val map = HashMap(entries)
+        val entries: Map<Long, Entry> get() = map
+
+        /** True when [s] was copied as it is now (same id, size and change time). */
+        fun isCopied(s: LocalSong): Boolean = map[s.id]?.fingerprint == s.fingerprint
+
+        /** True when [s] was copied as it is now and the copy was checked byte for byte: only then may the tablet's file go. */
+        fun mayDelete(s: LocalSong): Boolean = map[s.id]?.let { it.fingerprint == s.fingerprint && it.verified && it.size == s.size } == true
+
+        fun put(s: LocalSong, path: String, verified: Boolean) {
+            map[s.id] = Entry(s.fingerprint, path, s.size, verified)
+        }
+
+        fun remove(id: Long) {
+            map.remove(id)
+        }
+
+        /** Forgets songs that are no longer on the tablet and were never checked (nothing to delete or skip for them). */
+        fun prune(present: Set<Long>) {
+            map.keys.retainAll { it in present || map[it]?.verified == true }
+        }
+
+        fun toJson(): String {
+            val a = JSONArray()
+            for ((id, e) in map) {
+                a.put(JSONObject().put("id", id).put("fp", e.fingerprint).put("p", e.path).put("s", e.size).put("v", e.verified))
+            }
+            return a.toString()
+        }
+
+        companion object {
+            fun fromJson(text: String?): Ledger {
+                if (text.isNullOrBlank()) return Ledger()
+                return try {
+                    val a = JSONArray(text)
+                    val out = HashMap<Long, Entry>()
+                    for (i in 0 until a.length()) {
+                        val o = a.optJSONObject(i) ?: continue
+                        val id = o.optLong("id", -1)
+                        val fp = o.optString("fp")
+                        val p = o.optString("p")
+                        if (id < 0 || fp.isEmpty() || p.isEmpty()) continue
+                        out[id] = Entry(fp, p, o.optLong("s", -1), o.optBoolean("v", false))
+                    }
+                    Ledger(out)
+                } catch (_: Exception) {
+                    Ledger()
+                }
+            }
+        }
+    }
+}

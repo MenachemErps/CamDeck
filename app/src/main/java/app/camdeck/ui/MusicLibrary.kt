@@ -42,6 +42,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,10 +57,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.data.Prefs
+import app.camdeck.music.AlbumCopies
 import app.camdeck.music.MusicPlayer
 import app.camdeck.zemer.ZemerNames
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ------------------------------------------------------------------ library (moved out of MusicViews.kt)
 
@@ -93,6 +97,31 @@ private fun albumMergeKey(g: List<MusicPlayer.Track>): String? {
     val artist = albumArtistLine(g)
     if (artist.isBlank()) return null
     return ArtistGroups.key(name) + "\u0000" + ArtistGroups.key(artist)
+}
+
+/** One list of songs per album, each in its own track order. */
+private fun albumGroups(tracks: List<MusicPlayer.Track>): List<List<MusicPlayer.Track>> =
+    tracks.groupBy { it.albumId }.values.map { g -> albumSorted(g) }
+
+/**
+ * Copies of one album in several places merged into one ([AlbumMerge]). [bySongs]: also compare the songs, so the copy kept is the
+ * best COMPLETE one (one song on the tablet doesn't hide the whole album on the NAS or in Zemer); without it, by place only.
+ */
+private fun mergeAlbums(groups: List<List<MusicPlayer.Track>>, bySongs: Boolean): AlbumMerge.Result<List<MusicPlayer.Track>> {
+    val songs: (List<MusicPlayer.Track>) -> List<String> = if (bySongs) { g -> g.map { it.title } } else { _ -> emptyList() }
+    return AlbumMerge.merge(groups, id = { it.first().albumId }, key = ::albumMergeKey, rank = { sourceRank(it.first()) }, songs = songs)
+}
+
+/** Tells [AlbumCopies] which albums are copies of which, for covers (a tablet copy with no picture shows its Zemer or NAS copy's). */
+private fun publishCopies(groups: List<List<MusicPlayer.Track>>, m: AlbumMerge.Result<List<MusicPlayer.Track>>) {
+    val firstOf = HashMap<Long, MusicPlayer.Track>()
+    for (g in groups) firstOf[g.first().albumId] = g.first()
+    val byId = HashMap<Long, List<MusicPlayer.Track>>()
+    for ((keptId, hidden) in m.hiddenOf) {
+        val members = (listOf(keptId) + hidden.map { it.first().albumId }).mapNotNull { firstOf[it] }
+        for (t in members) byId[t.albumId] = members.filter { it.albumId != t.albumId }
+    }
+    AlbumCopies.set(byId, groups.map { it.first() })
 }
 
 /** Songs inside one album: the album's own order, then title in natural order (2 before 10). */
@@ -159,8 +188,10 @@ private fun folderSections(lib: List<MusicPlayer.Track>): List<FolderIndex.Secti
  *  - All folders with music: every folder that holds songs, grouped by source, with its cover (tap one to open it in the tree);
  *  - the songs of a folder by file name or by track number.
  *
- * An album that is in several places (tablet, share, Zemer) is shown once ([AlbumMerge]) in Home, Albums, Artists and Songs, and
- * plays from the tablet when it is there. Folders always shows every file where it is.
+ * An album that is in several places (tablet, share, Zemer) is shown once ([AlbumMerge]) in Home, Albums, Artists and Songs. The copy
+ * that shows and plays is the best complete one: the tablet's when it has the whole album, else the network share's, else Zemer's
+ * (Dec 14: before, the tablet always won, so one downloaded song hid the whole album). Which copy is kept is decided on the whole
+ * library, not on the search results. Folders always shows every file where it is.
  *
  * The top is kept small, so the list gets the room: one row with the five views and a search button (the search box only opens when
  * asked for, and replaces that row while it is open), and one row with Play all / Shuffle, Sort (Songs and Albums) or View (Folders)
@@ -223,13 +254,27 @@ internal fun MpLibrary(modifier: Modifier) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) lib else lib.filterIndexed { i, _ -> q in searchText[i] }
     }
-    // Albums in natural name order ("Vol. 2" before "Vol. 10"), each album in its own track order, with copies of one album in
-    // several places merged into the copy that plays best.
-    val merged = remember(filtered) {
-        val groups = filtered.groupBy { it.albumId }.values
-            .map { g -> albumSorted(g) }
+    // Which copy of an album shows and plays, decided on the whole library so it doesn't change while typing a search. Comparing the
+    // songs of every copy takes a moment on a big library, so it is worked out off the main thread; until it is ready the quick rule
+    // (by place only, as before) is used. A failure keeps the quick rule.
+    val allGroups = remember(lib) { albumGroups(lib) }
+    val quickMerge = remember(allGroups) { mergeAlbums(allGroups, bySongs = false) }
+    val fullMerge by produceState<AlbumMerge.Result<List<MusicPlayer.Track>>?>(null, allGroups) {
+        value = try {
+            withContext(Dispatchers.Default) { mergeAlbums(allGroups, bySongs = true).also { publishCopies(allGroups, it) } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+    val decided = fullMerge ?: quickMerge
+    // Albums in natural name order ("Vol. 2" before "Vol. 10"), each album in its own track order, without the hidden copies.
+    val merged = remember(filtered, decided) {
+        val groups = albumGroups(filtered)
+            .filter { !decided.isHidden(it.first().albumId) }
             .sortedWith { a, b -> NaturalOrder.compare(a.first().album, b.first().album) }
-        AlbumMerge.merge(groups, id = { it.first().albumId }, key = ::albumMergeKey, rank = { sourceRank(it.first()) })
+        AlbumMerge.Result(groups, decided.aliasOf, decided.copies, decided.hiddenOf)
     }
     val albums = merged.albums
     // The songs without the hidden copies, for every view except Folders (which shows the files where they are).
