@@ -2,9 +2,9 @@
 
 Settings is a list of **pages** on the left, a **search** above the list, and the chosen page on the right. A small line above the page says where you are (for example `Cameras → UniFi detections`).
 
-**The list (Dec 14).** Every page is a **colored tile**, and every group of pages has its own color, so a group reads as a block of one color with a little space above it. There are **no group headings** (they were small grey labels with an icon). The page that is open is a stronger shade of its color with a solid border. The colors (`ui/SettingsTiles.kt`): Display blue, Cameras teal, Calendar & events green, Zmanim & weather amber, Media & AI orange, Always on pink, Device & maintenance slate. They are the one-tap colors of the Colors page, without purple. Search results use the same colors. A test (`SettingsTilesTest`) fails if a group is added without a color of its own.
+**The list (Dec 14).** Every page is a **colored tile**, and every group of pages has its own color, so a group reads as a block of one color with a little space above it. There are **no group headings** (they were small grey labels with an icon). The page that is open is a stronger shade of its color with a solid border. The tiles are **plain rectangles with 8 dp corners**, like the other tiles of the app (they were pill-shaped at first), and the colors are **toned down**: the colors of the Colors page without purple, with 45% less saturation, as a light tint over the list (16%; 38% for the open page). The colors (`ui/SettingsTiles.kt`): Display blue, Cameras teal, Calendar & events green, Zmanim & weather amber, Media & AI orange, Always on pink, Device & maintenance slate. Search results use the same colors. A test (`SettingsTilesTest`) fails if a group is added without a color of its own.
 
-Code: `ui/SettingsLayout.kt` (the groups and pages, the search index and the ranking; pure and unit tested in `SettingsSearchTest`), `ui/SettingsTiles.kt` (the group colors) and `ui/SettingsScreen.kt` (the screen, and the pages that are small enough to live there).
+Code: `ui/SettingsLayout.kt` (the groups and pages, the search index and the ranking; pure and unit tested in `SettingsSearchTest`), `ui/SettingsTiles.kt` (the group colors and the look of a tile) and `ui/SettingsScreen.kt` (the screen, and the pages that are small enough to live there).
 
 ## The pages
 
@@ -85,4 +85,4 @@ Still open: the Settings pointer texts in `AGENTS.md` and the README describe th
 
 ## Not verified on a device
 
-How the tiles look (the 22% and 60% tints over the list's color in the dark and the light theme, the text color on each, the amber and orange tiles in particular) was reasoned from the colors, not seen. The numbers are `tileFill` in `ui/SettingsScreen.kt` (22% for a tile, 60% for the page that is open) and the colors in `SettingsTiles.GROUP_COLORS`.
+How the tiles look (the 16% and 38% tints over the list's color in the dark and the light theme, the text color on each, the amber and orange tiles in particular, and the toned-down colors) was reasoned from the colors, not seen. The numbers are in `ui/SettingsTiles.kt`: `FILL` (16%), `FILL_OPEN` (38%), `BORDER`, `BORDER_OPEN`, `SATURATION` (-45), `SHAPE` (8 dp), and the base colors in `GROUP_COLORS`.

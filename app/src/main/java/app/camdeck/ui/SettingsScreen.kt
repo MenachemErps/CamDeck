@@ -59,9 +59,9 @@ import kotlin.math.roundToInt
 
 private val placementOptions = Placement.entries.map { it to it.label }
 
-/** The fill of a page tile: its group's color over the list's own color, stronger for the page that is open. */
+/** The fill of a page tile: its group's color over the list's own color, stronger for the page that is open ([SettingsTiles.FILL], [SettingsTiles.FILL_OPEN]). */
 private fun tileFill(tint: Color, base: Color, selected: Boolean): Color =
-    tint.copy(alpha = if (selected) 0.60f else 0.22f).compositeOver(base)
+    tint.copy(alpha = if (selected) SettingsTiles.FILL_OPEN else SettingsTiles.FILL).compositeOver(base)
 
 /** Dark text on a light tile and light text on a dark one, whatever the theme. */
 private fun tileInk(fill: Color): Color = if (fill.luminance() > 0.5f) Color(0xFF111418) else Color(0xFFF4F7FB)
@@ -96,11 +96,12 @@ private fun SettingsSearchField(query: String, onChange: (String) -> Unit, modif
 }
 
 /**
- * Settings: a list of pages on the left, a search above it, and the chosen page on the right. The pages are colored tiles, one color for each group
- * of pages ([SettingsTiles]: Display, Cameras, Calendar & events, Zmanim & weather, Media & AI, Always on, Device & maintenance), the page that is open in a
- * stronger shade of its color; there are no group headings, so the groups are blocks of one color with a little space between them. The group's name is in the line
- * above the page (`Cameras \u2192 UniFi detections`) and under every search result. The groups and pages are in [SettingsPage]; what the search knows is in
- * [SettingsIndex]. The names are the ones the rest of the app uses in texts like "Settings \u2192 Cameras \u2192 UniFi detections", so those stay true.
+ * Settings: a list of pages on the left, a search above it, and the chosen page on the right. The pages are tiles with small corners (a rectangle, not a pill), one
+ * toned-down color for each group of pages ([SettingsTiles]: Display, Cameras, Calendar & events, Zmanim & weather, Media & AI, Always on, Device & maintenance),
+ * the page that is open in a stronger shade of its color; there are no group headings, so the groups are blocks of one color with a little space between them.
+ * The group's name is in the line above the page (`Cameras \u2192 UniFi detections`) and under every search result. The groups and pages are in [SettingsPage];
+ * what the search knows is in [SettingsIndex]. The names are the ones the rest of the app uses in texts like "Settings \u2192 Cameras \u2192 UniFi detections",
+ * so those stay true.
  *
  * A page is one of the composables below. A page that was part of a longer one (the Cameras, Calendar, Weather and Always on pages) was cut out
  * of it without changing what it shows or does. One exception on purpose: the town search is on the Weather page again, as well as on the Location
@@ -142,8 +143,8 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                         val fill = tileFill(tint, colors.surfaceContainerLow, false)
                         val ink = tileInk(fill)
                         Surface(
-                            onClick = { pageKey = e.page.key; query = ""; AppState.touch() }, shape = MaterialTheme.shapes.large,
-                            color = fill, contentColor = ink, border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
+                            onClick = { pageKey = e.page.key; query = ""; AppState.touch() }, shape = SettingsTiles.SHAPE,
+                            color = fill, contentColor = ink, border = BorderStroke(1.dp, tint.copy(alpha = SettingsTiles.BORDER)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -161,9 +162,9 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                             val tint = SettingsTiles.colorOf(item)
                             val fill = tileFill(tint, colors.surfaceContainerLow, selected)
                             Surface(
-                                selected = selected, onClick = { pageKey = item.key }, shape = MaterialTheme.shapes.large,
+                                selected = selected, onClick = { pageKey = item.key }, shape = SettingsTiles.SHAPE,
                                 color = fill, contentColor = tileInk(fill),
-                                border = BorderStroke(if (selected) 2.dp else 1.dp, tint.copy(alpha = if (selected) 1f else 0.45f)),
+                                border = BorderStroke(if (selected) 2.dp else 1.dp, tint.copy(alpha = if (selected) SettingsTiles.BORDER_OPEN else SettingsTiles.BORDER)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,

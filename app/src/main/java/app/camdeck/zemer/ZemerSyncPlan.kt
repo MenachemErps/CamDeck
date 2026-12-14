@@ -14,6 +14,8 @@ package app.camdeck.zemer
  *    due then when the saved list is older than [FULL_EVERY_MS] (so about once a night), or half an hour after a read that had a problem;
  *  - it runs at any hour, at once, when the approved artists changed (the saved copy remembers which ones it was read for), when a Sync button was
  *    pressed, or when nothing was ever read (there is no list to show yet);
+ *  - a list saved by an older version, which doesn't know which artists it was read for, is taken as read for the current ones ([restored]), so
+ *    the first update that has this rule doesn't make a read run by itself in the daytime;
  *  - the first automatic read after the app started waits [STARTUP_QUIET_MS];
  *  - before each request the read waits while a song is being started ([ZemerQuiet]), and an automatic read also while music plays, for at
  *    most [WAIT_MAX_MS]; then it is put off and nothing is changed.
@@ -67,6 +69,18 @@ object ZemerSyncPlan {
         if (lastAt in 1..now && now - lastAt < RETRY_AFTER_FAIL_MS) return false
         return true
     }
+
+    /**
+     * What a saved list says about itself when it is loaded: when it was last read without a problem, and for which approved artists.
+     * A copy saved by this version has both ([hasKey]). A copy saved by an older version has neither: its artists are taken to be the current
+     * ones ([currentKey]) and its last good read its own time ([savedAt]). Before, such a copy came back with no artists, which counted as "the
+     * approved artists changed" and made a full read start at any hour, about 90 s after the first start of the new version: the moment somebody
+     * is most likely to tap a song. Now it is simply an old list: it is refreshed at night like any other, and at once if the artists really
+     * differ (an artist approved or removed while the app was away is seen by [due] through the changed key as before, for a copy that has one).
+     * Returns (okAt, syncedKey).
+     */
+    fun restored(hasKey: Boolean, savedKey: String, currentKey: String, savedAt: Long, savedOkAt: Long): Pair<Long, String> =
+        if (hasKey) savedOkAt to savedKey else savedAt.coerceAtLeast(0L) to currentKey
 
     /** How much longer the first automatic read has to wait, given how long the app has been running. */
     fun startupWaitMs(sinceStartMs: Long): Long = (STARTUP_QUIET_MS - sinceStartMs).coerceIn(0L, STARTUP_QUIET_MS)
