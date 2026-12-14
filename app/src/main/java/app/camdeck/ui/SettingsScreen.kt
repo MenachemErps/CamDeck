@@ -72,7 +72,8 @@ private val placementOptions = Placement.entries.map { it to it.label }
  * [SettingsIndex]. The names are the ones the rest of the app uses in texts like "Settings \u2192 Cameras \u2192 UniFi detections", so those stay true.
  *
  * A page is one of the composables below. A page that was part of a longer one (the Cameras, Calendar, Weather and Always on pages) was cut out
- * of it without changing what it shows or does.
+ * of it without changing what it shows or does. One exception on purpose: the town search is on the Weather page again, as well as on the Location
+ * page, because the weather tile and the lighting screens tell people to "pick your town in Settings \u2192 Weather".
  */
 @Composable
 fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () -> Unit) {
@@ -163,7 +164,11 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                         SettingsPage.INVITES -> InviteScannerOptions(settings)
                         SettingsPage.TABLET_CAL -> TabletCalendarSection(activity, settings)
                         SettingsPage.ZMANIM -> ZmanimSettings(settings)
-                        SettingsPage.WEATHER -> WeatherSection(settings)
+                        SettingsPage.WEATHER -> {
+                            WeatherSection(settings)
+                            // "Pick your town in Settings \u2192 Weather" is what the weather tile and the lighting screens say, so the town search is here too.
+                            LocationSection(activity, settings)
+                        }
                         SettingsPage.LOCATION -> LocationSection(activity, settings)
                         SettingsPage.MUSIC -> MusicSettings()
                         SettingsPage.PHOTOS -> ImmichSettings()
@@ -394,7 +399,7 @@ private fun ClockSection(s: AppSettings) {
     Hint("To add zmanim or events to the clock, see Zmanim or Calendar & events. To change the colors of the blocks, see Colors.")
 }
 
-/** Zmanim & weather \u2192 Weather: where the weather card is, the source and the units. Your town is on the Location page. */
+/** Zmanim & weather \u2192 Weather: where the weather card is, the source and the units. The town search follows it (and is also on the Location page). */
 @Composable
 private fun WeatherSection(s: AppSettings) {
     val grid = ExtraPrefs.current.homeGrid
@@ -407,10 +412,9 @@ private fun WeatherSection(s: AppSettings) {
         } else Hint("Add, move or resize Weather in Edit home screen.")
         ChoiceRow("Units", listOf(true to "\u00B0F, mph, inches", false to "\u00B0C, km/h, mm"), s.fahrenheit) { v -> Prefs.update { it.copy(fahrenheit = v) } }
     }
-    Hint("Your town (for the weather, holidays, candle lighting, zmanim and the Shabbos music lock) is set under Zmanim & weather \u2192 Location.")
 }
 
-/** Zmanim & weather \u2192 Location: the town used by the weather, holidays, parsha, candle lighting, Hebcal zmanim and the Shabbos music lock. */
+/** Zmanim & weather \u2192 Location (and at the end of Weather): the town used by the weather, holidays, parsha, candle lighting, Hebcal zmanim and the Shabbos music lock. */
 @Composable
 private fun LocationSection(activity: MainActivity, s: AppSettings) {
     val scope = rememberCoroutineScope()

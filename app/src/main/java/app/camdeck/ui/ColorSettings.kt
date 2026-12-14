@@ -108,13 +108,18 @@ internal fun blockColors(slot: TintSlot): BlockColors {
  * Wraps the month calendar tile. The tile always gets its own color scheme now: the tile surface (the color chosen for it, or the theme's accent
  * by default), the text colors that sit on it (dark text on a light tile and the other way round), the soft band behind the weekday names and
  * Shabbos, and, when a color is chosen for them, the holiday cells. Nothing outside the tile changes (its dialogs are drawn outside it).
+ *
+ * Tonal buttons (the previous / next month arrows, the scan button) get their background from the secondary container, which is also the tile's own
+ * default color, so on the default they would have no visible shape. Inside the tile the secondary container is therefore a soft shade of the text
+ * color, which is visible on any tile color, chosen or not.
  */
 @Composable
 internal fun CalendarTint(content: @Composable () -> Unit) {
     val tile = blockColors(TintSlot.CAL_TILE)
     var scheme = MaterialTheme.colorScheme.copy(
         surfaceContainer = tile.fill, onSurface = tile.ink, onSurfaceVariant = tile.ink.copy(alpha = 0.72f),
-        surfaceContainerHigh = tile.ink.copy(alpha = 0.10f)
+        surfaceContainerHigh = tile.ink.copy(alpha = 0.10f),
+        secondaryContainer = tile.ink.copy(alpha = 0.16f), onSecondaryContainer = tile.ink,
     )
     if (tintCustom(TintSlot.CAL_DAYS)) {
         val c = blockColors(TintSlot.CAL_DAYS)

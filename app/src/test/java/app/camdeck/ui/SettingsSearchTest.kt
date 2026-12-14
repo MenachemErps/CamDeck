@@ -41,6 +41,7 @@ class SettingsSearchTest {
     fun thePathSaysGroupThenPage() {
         assertEquals("Cameras \u2192 UniFi detections", SettingsPage.UNIFI.path)
         assertEquals("Always on \u2192 Pin & lock", SettingsPage.PINS.path)
+        assertEquals("Cameras \u2192 Movement detection on this tablet", SettingsPage.MOTION.path)
     }
 
     @Test
@@ -48,6 +49,7 @@ class SettingsSearchTest {
         // Texts elsewhere say "Settings \u2192 Cameras \u2192 UniFi detections" and so on: a group followed by a page with that name.
         fun has(group: String, title: String) = SettingsPage.entries.any { it.group == group && it.title == title }
         assertTrue(has("Cameras", "UniFi detections"))
+        assertTrue(has("Cameras", "Movement detection on this tablet"))
         assertTrue(has("Cameras", "Small second camera"))
         assertTrue(has("Always on", "Pin & lock"))
         assertTrue(has("Calendar & events", "Invitation scanner"))
@@ -102,6 +104,22 @@ class SettingsSearchTest {
         assertTrue(SettingsSearch.search("rtsp", all).any { it.page == SettingsPage.CAMERAS })
         assertTrue(SettingsSearch.search("tapo", all).any { it.page == SettingsPage.STAY })
         assertTrue(SettingsSearch.search("fahrenheit", all).any { it.page == SettingsPage.WEATHER })
+    }
+
+    @Test
+    fun theTownIsFoundOnTheWeatherPageAndOnTheLocationPage() {
+        // The weather tile and the lighting screens say "Settings \u2192 Weather" for choosing the town, so it has to be there as well as on Location.
+        val pages = SettingsSearch.search("town", all).map { it.page }.toSet()
+        assertTrue(SettingsPage.WEATHER in pages)
+        assertTrue(SettingsPage.LOCATION in pages)
+    }
+
+    @Test
+    fun whatMovedIsFoundOnTheMovementPage() {
+        val r = SettingsSearch.search("what moved", all)
+        assertTrue(r.isNotEmpty())
+        assertTrue(r.all { it.page == SettingsPage.MOTION })
+        assertEquals("What moved", r.first().label)
     }
 
     @Test

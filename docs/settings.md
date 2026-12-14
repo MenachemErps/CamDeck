@@ -9,7 +9,7 @@ Code: `ui/SettingsLayout.kt` (the groups and pages, the search index and the ran
 | Group | Pages |
 |---|---|
 | **Display** | Screen layout · Clock & Hebrew date · Colors · Widgets |
-| **Cameras** | Your cameras · UniFi detections · Movement detection · Small second camera |
+| **Cameras** | Your cameras · UniFi detections · Movement detection on this tablet · Small second camera |
 | **Calendar & events** | Month calendar · Your events · Invitation scanner · Tablet calendar |
 | **Zmanim & weather** | Zmanim · Weather · Location |
 | **Media & AI** | Music · Photos · AI & API keys |
@@ -20,13 +20,23 @@ Before this, there were 17 sections in 4 groups. What was cut out of the long on
 
 - **Cameras** used to show the camera list, UniFi detections, movement detection and the small second camera one under the other. Each of the last three has its own page now (the same card, unchanged).
 - **Calendar & events** used to be one long page: it is split into the month tile's options, your events, the invitation scanner and the tablet calendar (access, which calendar copies go to, sync).
-- **Weather** used to hold the town search too; the town is on **Location** (it is also used for the holidays, candle lighting, zmanim and the Shabbos music lock, not only the weather).
+- **Weather** used to hold the town search too. The town search is now on **Location** (the town also drives holidays, candle lighting, zmanim and the Shabbos music lock, not only the weather) **and is also shown at the end of the Weather page**, because several texts say "Settings → Weather" for choosing the town (see below). It is the same card and the same setting in both places.
 - **Always on** used to hold the "stay in front" permissions, the PINs and the device-owner kiosk in one page; those are three pages now.
 - Everything else (Screen layout, Clock, Colors, Widgets, Zmanim, Music, Photos, AI, Updates, Backup, Diagnostics, Paused features, About) is the same page as before, with the same content.
 
 ## The names are a contract
 
-Many texts in the app tell people where something is: "Settings → Cameras → UniFi detections", "Settings → Always on → Pin & lock", "Settings → Calendar & events → Invitation scanner" and more (about 60 files mention a Settings path). The first name is a **group** and the second a **page**, so those texts stay true. **Before renaming a group or a page, search the app for the old path** and change every text that uses it. `SettingsSearchTest` keeps the paths that are known today (and the page titles the texts use on their own).
+Many texts in the app tell people where something is: "Settings → Cameras → UniFi detections", "Settings → Always on → Pin & lock", "Settings → Calendar & events → Invitation scanner" and more (about 60 files mention a Settings path). The first name is a **group** and the second a **page**, so those texts stay true. **Before renaming a group or a page, or moving a setting to another page, search the app for the old path** and change every text that uses it, or keep the setting on the page the text names. `SettingsSearchTest` keeps the paths that are known today (and the page titles the texts use on their own).
+
+Texts known to depend on a setting being on a page (check these if you move the setting):
+
+| Text (file) | Says | So it must be on |
+|---|---|---|
+| "Pick your town in Settings → Weather" (`ui/Panels.kt`, the weather tile) | the town search | **Weather** (it is also on Location) |
+| "Set your town in Settings → Weather…" (`lights/RuleSync.kt`, `lights/LightSync.kt`, `ui/LightRulesScreen.kt`, `ui/ShabbosLightingScreen.kt`) | the town search | **Weather** |
+| "Settings → Cameras → Movement detection on this tablet" (README, `ui/MotionSettings.kt`) | the movement page | the page is titled exactly that |
+| "Settings → Cameras → UniFi detections", "→ Small second camera" | those pages | the page titles |
+| "Settings → Always on → Pin & lock" | PINs | the page title |
 
 ## The search
 
@@ -48,4 +58,18 @@ The field at the top of the list. Type a word or two, and the list is replaced b
 
 The month calendar tile now has the theme's accent as its background by default (the theme's secondary container, the same as the Zmanim card), instead of the plain grey surface. The text on it, the band behind the weekday names and the Shabbos days follow it, as they already did when a color was chosen. Change it, or get a neutral tile back (choose *Gray*), in **Display → Colors → Month calendar tile**. A color or strength you already chose is used as before. Holiday cells keep the theme's tertiary container, and the tile's own dialogs (the full calendar) are not re-colored.
 
+**The buttons on the tile.** The previous / next month arrows and the scan button are "tonal" buttons, which take their background from the secondary container, the very color the tile now has by default, so right after the change they would have had no visible shape. Inside the tile the secondary container is a soft shade of the text color (`CalendarTint`), so the buttons are visible on the default and on any chosen color.
+
 Not seen on a tablet: how the accent looks in both themes with the holiday and today cells on it. If the contrast is poor in one theme, the place to adjust is `TintSlot.auto` for `CAL_TILE` in `ui/ColorSettings.kt`.
+
+## What the review of this reorganisation found (after #219)
+
+Read against the merged code; nothing was run on a tablet.
+
+1. **Five texts still sent people to the wrong page for the town.** The weather tile ("Pick your town in Settings → Weather") and four lighting messages say "Settings → Weather", but the town search had moved to Location. Fixed by showing the town search on the Weather page too (not by editing those five large files).
+2. **The tile's tonal buttons would have blended into the new background** (above). Fixed in `CalendarTint`.
+3. **The movement page was titled "Movement detection"**, while the app and README say "Movement detection on this tablet". The page now has that name, and the search finds it, and "What moved", there.
+
+Checked and fine: every call site of the cards that moved (`MotionDetectionSettings`, `PipSettings`, `ProtectEventsSettings` have no other callers; the movement and small-camera cards start the UniFi settings they need themselves); the Settings entry point `SettingsScreen(activity, settings, onClose)` is unchanged; a saved page key that isn't known opens Screen layout; the dialogs of the calendar tile are outside `CalendarTint`; no other code uses the calendar tile's color slot.
+
+Still open: the Settings pointer texts in `AGENTS.md` and the README describe the old structure in places (for example that a custom color is needed before the calendar tile is re-themed, which is no longer true for the calendar); the AGENTS.md note is to be corrected in the next docs pass.
