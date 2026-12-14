@@ -23,7 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      # Full history and tags: the release notes list the changes since the previous release.
+      # Full history and tags: the release notes list the changes since the previous release, and the version number
+      # is never lower than the last release tag.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -42,6 +43,18 @@ jobs:
             git commit -am "Restore host names in XML and Kotlin files [skip ci]"
             git push
           fi
+
+      # The version number: the run number, but never lower than one more than the last v1.0.N release tag, so a run
+      # number that starts again at 1 (new repository, renamed workflow) can't make new builds look older (BUG-1).
+      - name: Version number
+        id: ver
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          python3 scripts/version-code.py --self-test
+          CODE=$(python3 scripts/version-code.py "$RUN")
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Version code $CODE (run number $RUN)"
 
       - uses: actions/setup-java@v4
         id: java
@@ -95,21 +108,21 @@ jobs:
       - name: Test and build release APK
         id: build
         env:
-          VERSION_CODE: ${{ github.run_number }}
-          VERSION_NAME: 1.0.${{ github.run_number }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          VERSION_NAME: 1.0.${{ steps.ver.outputs.code }}
           CAMDECK_STORE_PASSWORD: ${{ secrets.CAMDECK_STORE_PASSWORD }}
           CAMDECK_KEY_PASSWORD: ${{ secrets.CAMDECK_KEY_PASSWORD }}
         run: |
           set -o pipefail
           trap 'rm -f keystore/camdeck.jks' EXIT
           gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease 2>&1 | tee build.log
-          cp app/build/outputs/apk/release/app-release.apk "CamDeck-1.0.${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "CamDeck-1.0.${{ steps.ver.outputs.code }}.apk"
 
       - name: Upload APK artifact
         id: upload
         uses: actions/upload-artifact@v7
         with:
-          name: CamDeck-1.0.${{ github.run_number }}
+          name: CamDeck-1.0.${{ steps.ver.outputs.code }}
           path: CamDeck-*.apk
 
       # What's new: one line per change since the previous release (merged pull request titles, or commit titles), which
@@ -138,9 +151,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           [ -s notes.md ] || echo "- Maintenance build." > notes.md
-          gh release create "v1.0.${{ github.run_number }}" CamDeck-*.apk \
+          gh release create "v1.0.${{ steps.ver.outputs.code }}" CamDeck-*.apk \
             --target "${{ github.sha }}" \
-            --title "CamDeck 1.0.${{ github.run_number }}" \
+            --title "CamDeck 1.0.${{ steps.ver.outputs.code }}" \
             --notes-file notes.md
 
       # One issue called "Build failing" is kept open while the build is broken: each failure adds a comment to it, and the next
@@ -167,6 +180,7 @@ jobs:
             echo
             echo "### Step outcomes"
             echo "- urls: ${{ steps.urls.outcome }}"
+            echo "- version: ${{ steps.ver.outcome }}"
             echo "- java: ${{ steps.java.outcome }}"
             echo "- sdk: ${{ steps.sdk.outcome }}"
             echo "- gradle setup: ${{ steps.gradle.outcome }}"
