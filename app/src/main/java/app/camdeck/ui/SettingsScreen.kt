@@ -8,11 +8,11 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,12 +28,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
@@ -57,51 +57,90 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/** The icon of a group of pages: every row of the group has it, in the group's color ([SettingsTiles]). */
+private fun groupIcon(group: String): ImageVector = when (group) {
+    "Display" -> Icons.Filled.Home
+    "Cameras" -> Icons.Filled.PlayArrow
+    "Calendar & events" -> Icons.Filled.DateRange
+    "Zmanim & weather" -> Icons.Filled.Star
+    "Media & AI" -> Icons.Filled.FavoriteBorder
+    "Always on" -> Icons.Filled.Lock
+    else -> Icons.Filled.Settings
+}
+
 private val placementOptions = Placement.entries.map { it to it.label }
 
-/** The fill of a page tile: its group's color over the list's own color, stronger for the page that is open ([SettingsTiles.FILL], [SettingsTiles.FILL_OPEN]). */
-private fun tileFill(tint: Color, base: Color, selected: Boolean): Color =
-    tint.copy(alpha = if (selected) SettingsTiles.FILL_OPEN else SettingsTiles.FILL).compositeOver(base)
-
-/** Dark text on a light tile and light text on a dark one, whatever the theme. */
-private fun tileInk(fill: Color): Color = if (fill.luminance() > 0.5f) Color(0xFF111418) else Color(0xFFF4F7FB)
-
 /**
- * The search box at the top of the Settings list: one line, 40 dp tall, a small search icon, a one-line hint and a clear button once something
- * is typed. The standard outlined field is at least 56 dp tall and its floating label wrapped onto two lines in the narrow list, which made it
- * a big box at the top of a list of one-line pages.
+ * The search box at the top of the Settings list, as in the Pixel's Settings app: a dark pill (fully rounded), 48 dp tall, with a small search icon, a
+ * one-line hint and a clear button once something is typed.
  */
 @Composable
 private fun SettingsSearchField(query: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Row(
-        modifier.height(40.dp).clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHigh),
+        modifier.height(48.dp).clip(CircleShape).background(colors.surfaceContainerLowest),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Filled.Search, null, Modifier.padding(start = 12.dp).size(18.dp), tint = colors.onSurfaceVariant)
-        Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) Text("Search settings", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+        Icon(Icons.Filled.Search, null, Modifier.padding(start = 16.dp).size(20.dp), tint = colors.onSurfaceVariant)
+        Box(Modifier.weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) Text("Search settings", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
             BasicTextField(
                 value = query, onValueChange = onChange, singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary), modifier = Modifier.fillMaxWidth()
             )
         }
         if (query.isNotEmpty()) {
-            Box(Modifier.size(40.dp).clickable(onClickLabel = "Clear the search") { onChange("") }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Close, "Clear the search", Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            Box(Modifier.size(48.dp).clickable(onClickLabel = "Clear the search") { onChange("") }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, "Clear the search", Modifier.size(20.dp), tint = colors.onSurfaceVariant)
             }
         }
     }
 }
 
 /**
- * Settings: a list of pages on the left, a search above it, and the chosen page on the right. The pages are tiles with small corners (a rectangle, not a pill), one
- * toned-down color for each group of pages ([SettingsTiles]: Display, Cameras, Calendar & events, Zmanim & weather, Media & AI, Always on, Device & maintenance),
- * the page that is open in a stronger shade of its color; there are no group headings, so the groups are blocks of one color with a little space between them.
- * The group's name is in the line above the page (`Cameras \u2192 UniFi detections`) and under every search result. The groups and pages are in [SettingsPage];
- * what the search knows is in [SettingsIndex]. The names are the ones the rest of the app uses in texts like "Settings \u2192 Cameras \u2192 UniFi detections",
- * so those stay true.
+ * One row of the page list, as in the Pixel's Settings app: an icon, the name and a one-line description, in a block of rows with big corners at
+ * the ends and small ones between ([SettingsLook]). The page that is open is in the theme's secondary container.
+ */
+@Composable
+private fun SettingsRow(title: String, subtitle: String, icon: ImageVector, tint: Color, selected: Boolean, index: Int, count: Int, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val top = SettingsLook.topCorner(index, count).dp
+    val bottom = SettingsLook.bottomCorner(index, count).dp
+    val ink = if (selected) colors.onSecondaryContainer else colors.onSurface
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(topStart = top, topEnd = top, bottomEnd = bottom, bottomStart = bottom),
+        color = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
+        contentColor = ink,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Icon(icon, null, Modifier.size(22.dp), tint = if (selected) colors.onSecondaryContainer else tint)
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = if (selected) colors.onSecondaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Settings: a list of pages on the left, a search above it, and the chosen page on the right, in the style of the Pixel's Settings app. The pages are
+ * rows in rounded blocks, one block for each group of pages (Display, Cameras, Calendar & events, Zmanim & weather, Media & AI, Always on, Device &
+ * maintenance), each row with an icon in its group's toned-down color ([SettingsTiles]), the page's name and a one-line description
+ * ([SettingsSubtitles]); the page that is open is in the theme's secondary container. There are no group headings: the blocks are the groups, with a
+ * little more space between them. The group's name is in the line above the page (`Cameras \u2192 UniFi detections`) and under every search result. The
+ * groups and pages are in [SettingsPage]; what the search knows is in [SettingsIndex]. The names are the ones the rest of the app uses in texts like
+ * "Settings \u2192 Cameras \u2192 UniFi detections", so those stay true.
  *
  * A page is one of the composables below. A page that was part of a longer one (the Cameras, Calendar, Weather and Always on pages) was cut out
  * of it without changing what it shows or does. One exception on purpose: the town search is on the Weather page again, as well as on the Location
@@ -117,12 +156,11 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
         val narrow = maxWidth < 760.dp
-        val railWidth = if (narrow) 174.dp else 228.dp
+        val railWidth = if (narrow) 250.dp else 300.dp
         Row(Modifier.fillMaxSize()) {
             Column(
-                Modifier.width(railWidth).fillMaxHeight().background(colors.surfaceContainerLow)
-                    .padding(horizontal = if (narrow) 8.dp else 12.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                Modifier.width(railWidth).fillMaxHeight().background(colors.background)
+                    .padding(horizontal = if (narrow) 10.dp else 14.dp).verticalScroll(rememberScrollState())
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to display") }
@@ -131,44 +169,29 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                 SettingsSearchField(
                     query = query,
                     onChange = { query = it; AppState.touch() },
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = SettingsLook.GROUP_GAP_DP.dp),
                 )
                 if (query.isNotBlank()) {
                     if (results.isEmpty()) {
                         Text("Nothing found for \"" + query.trim() + "\".", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                    }
-                    results.forEach { e ->
-                        val tint = SettingsTiles.colorOf(e.page)
-                        val fill = tileFill(tint, colors.surfaceContainerLow, false)
-                        val ink = tileInk(fill)
-                        Surface(
-                            onClick = { pageKey = e.page.key; query = ""; AppState.touch() }, shape = SettingsTiles.SHAPE,
-                            color = fill, contentColor = ink, border = BorderStroke(1.dp, tint.copy(alpha = SettingsTiles.BORDER)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                Text(e.label, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-                                Text(e.page.path, style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = 0.75f), maxLines = 2)
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(SettingsLook.ROW_GAP_DP.dp)) {
+                            results.forEachIndexed { i, e ->
+                                SettingsRow(e.label, e.page.path, groupIcon(e.page.group), SettingsTiles.colorOf(e.page), false, i, results.size) {
+                                    pageKey = e.page.key; query = ""; AppState.touch()
+                                }
                             }
                         }
                     }
                 } else {
-                    SettingsPage.groups().forEachIndexed { gi, (_, pages) ->
-                        // A little more room between the groups instead of a heading.
-                        if (gi > 0) Spacer(Modifier.height(8.dp))
-                        pages.forEach { item ->
-                            val selected = item == page
-                            val tint = SettingsTiles.colorOf(item)
-                            val fill = tileFill(tint, colors.surfaceContainerLow, selected)
-                            Surface(
-                                selected = selected, onClick = { pageKey = item.key }, shape = SettingsTiles.SHAPE,
-                                color = fill, contentColor = tileInk(fill),
-                                border = BorderStroke(if (selected) 2.dp else 1.dp, tint.copy(alpha = if (selected) SettingsTiles.BORDER_OPEN else SettingsTiles.BORDER)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+                    SettingsPage.groups().forEachIndexed { gi, (group, pages) ->
+                        if (gi > 0) Spacer(Modifier.height(SettingsLook.GROUP_GAP_DP.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(SettingsLook.ROW_GAP_DP.dp)) {
+                            pages.forEachIndexed { i, item ->
+                                SettingsRow(item.title, SettingsSubtitles.of(item), groupIcon(group), SettingsTiles.colorOf(item), item == page, i, pages.size) {
+                                    pageKey = item.key
+                                }
                             }
                         }
                     }

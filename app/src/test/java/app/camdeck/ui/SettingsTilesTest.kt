@@ -71,14 +71,4 @@ class SettingsTilesTest {
             assertTrue(g + ": hue " + base[0] + " -> " + t[0], diff < 6f)
         }
     }
-
-    @Test
-    fun theTileIsALighterTintThanBeforeAndTheOpenPageIsStrongerThanTheRest() {
-        assertTrue(SettingsTiles.FILL in 0.05f..0.25f)
-        assertTrue(SettingsTiles.FILL_OPEN > SettingsTiles.FILL && SettingsTiles.FILL_OPEN < 0.6f)
-        assertTrue(SettingsTiles.BORDER < SettingsTiles.BORDER_OPEN && SettingsTiles.BORDER_OPEN <= 1f)
-        // It was 22% and 60% with 45% and a solid border.
-        assertTrue(SettingsTiles.FILL < 0.22f)
-        assertTrue(SettingsTiles.FILL_OPEN < 0.60f)
-    }
 }

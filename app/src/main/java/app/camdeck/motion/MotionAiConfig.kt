@@ -6,23 +6,50 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 
 /**
- * The three switches for what ML Kit does with movement found on this tablet (Settings \u2192 Cameras \u2192 What moved). All off by default.
+ * The switches for what ML Kit does with movement found on this tablet (Settings \u2192 Cameras \u2192 What moved). All off by default.
  *  - [tag]: look at the moving part and name it (Person, Animal, Vehicle);
  *  - [crop]: the small picture in the strip shows the movement with room around it;
- *  - [onlyKeep]: ignore a movement that is only plants, shadows or objects. Only counts while [tag] is on ([keepOnlyAlive]).
+ *  - [onlyKeep]: ignore a movement that is only plants, shadows or objects. Only counts while [tag] is on ([keepOnlyAlive]);
+ *  - [animals]: show a movement that turns out to be an animal. Off by default: a movement that is an animal is not shown at all (it is still
+ *    named in the log). Only counts while [tag] is on;
+ *  - [animalPercent]: how sure ML Kit must be to call something an animal, 50 to 95 (default 80). An animal guess under it is not counted
+ *    ([DetectionKinds.classify]), so a weak guess neither makes a movement an animal nor hides a person.
  */
-data class MotionAiConfig(val tag: Boolean = false, val crop: Boolean = false, val onlyKeep: Boolean = false) {
+data class MotionAiConfig(
+    val tag: Boolean = false,
+    val crop: Boolean = false,
+    val onlyKeep: Boolean = false,
+    val animals: Boolean = false,
+    val animalPercent: Int = DEFAULT_ANIMAL_PERCENT,
+) {
     val keepOnlyAlive: Boolean get() = tag && onlyKeep
 
-    fun toJson(): String = JSONObject().put("tag", tag).put("crop", crop).put("only", onlyKeep).toString()
+    /**
+     * True when the detection has to wait for the look at its picture before it is added (a few seconds at most), because the look can drop it: a
+     * movement that is only plants, shadows or objects, or an animal while animals are off. Otherwise it is added at once and named afterwards.
+     */
+    val waitsForLook: Boolean get() = keepOnlyAlive || (tag && !animals)
+
+    /** [animalPercent] as ML Kit's 0 to 1 confidence, held to its range. */
+    val animalMin: Float get() = animalPercent.coerceIn(MIN_ANIMAL_PERCENT, MAX_ANIMAL_PERCENT) / 100f
+
+    fun toJson(): String = JSONObject().put("tag", tag).put("crop", crop).put("only", onlyKeep).put("animals", animals).put("ap", animalPercent).toString()
 
     companion object {
-        /** Never throws: anything unreadable is the default (everything off). */
+        const val MIN_ANIMAL_PERCENT = 50
+        const val MAX_ANIMAL_PERCENT = 95
+        const val DEFAULT_ANIMAL_PERCENT = 80
+
+        /** Never throws: anything unreadable is the default (everything off, animals not shown, 80%). A saved percent is held to 50 to 95. */
         fun fromJson(text: String?): MotionAiConfig {
             if (text.isNullOrBlank()) return MotionAiConfig()
             return try {
                 val o = JSONObject(text)
-                MotionAiConfig(o.optBoolean("tag", false), o.optBoolean("crop", false), o.optBoolean("only", false))
+                MotionAiConfig(
+                    o.optBoolean("tag", false), o.optBoolean("crop", false), o.optBoolean("only", false),
+                    o.optBoolean("animals", false),
+                    o.optInt("ap", DEFAULT_ANIMAL_PERCENT).coerceIn(MIN_ANIMAL_PERCENT, MAX_ANIMAL_PERCENT),
+                )
             } catch (_: Exception) {
                 MotionAiConfig()
             }
