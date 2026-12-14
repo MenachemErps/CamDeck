@@ -1,5 +1,6 @@
 package app.camdeck.data
 
+import app.camdeck.util.EventLog
 import app.camdeck.util.KeystoreCipher
 import app.camdeck.util.Opened
 import app.camdeck.util.SecretCipher
@@ -24,6 +25,12 @@ import org.json.JSONObject
  * about unreadable keys doesn't stay on for a key that is gone. That only happens for a document that has a `cameras` list at all:
  * one without it says nothing about which cameras exist, so nothing is dropped.
  *
+ * A key that can't be *locked* (review SC-1): before, the key store failing gave the plain key back and it was saved as plain text.
+ * Now locking is tried twice, and when it still fails nothing readable is saved: the field is written blank (or with the locked text
+ * already held for it, so nothing older is lost), the key stays in memory so everything keeps working until the app restarts, and
+ * every later save tries to lock it again. [sealFailures] counts these so Settings can say so. Without a cipher at all (unit tests
+ * that don't lock) values pass through as before.
+ *
  * Pure given a [SecretCipher], so it is unit tested.
  */
 class SecretFields(private val cipher: SecretCipher?) {
@@ -31,16 +38,31 @@ class SecretFields(private val cipher: SecretCipher?) {
     private val plainOf = HashMap<String, String>()
     private val held = LinkedHashMap<String, String>()
     private val _heldCount = MutableStateFlow(0)
+    private val _sealFailures = MutableStateFlow(0)
 
     /** How many saved secrets are being kept locked because they couldn't be unlocked. */
     val heldCount: StateFlow<Int> = _heldCount
 
+    /** How many times a key couldn't be locked and was therefore not saved (it is only in memory until the app restarts). */
+    val sealFailures: StateFlow<Int> = _sealFailures
+
+    /**
+     * The locked text for [plain]. "" when the key store couldn't lock it (twice): never the plain text itself. With no cipher
+     * (tests) the text passes through unchanged.
+     */
     @Synchronized
     fun sealValue(plain: String): String {
         if (plain.isEmpty() || SecretCodec.isSealed(plain)) return plain
         sealedOf[plain]?.let { return it }
-        val s = SecretCodec.seal(plain, cipher)
-        if (SecretCodec.isSealed(s)) remember(plain, s)
+        if (cipher == null) return plain
+        var s = SecretCodec.seal(plain, cipher)
+        if (!SecretCodec.isSealed(s)) s = SecretCodec.seal(plain, cipher)
+        if (!SecretCodec.isSealed(s)) {
+            _sealFailures.value = _sealFailures.value + 1
+            try { EventLog.log("Secrets", "A key couldn't be locked by the tablet's key store, so it wasn't saved") } catch (_: Throwable) {}
+            return ""
+        }
+        remember(plain, s)
         return s
     }
 
@@ -97,7 +119,8 @@ class SecretFields(private val cipher: SecretCipher?) {
 
     /**
      * Locks [key] in [o] (when it has a value). A blank field that has locked text held under [path] gets that text back, so
-     * saving never loses it. Returns [o].
+     * saving never loses it. A value that couldn't be locked is not saved: the field gets the held text, if any, else blank, and the
+     * held text is kept. Returns [o].
      */
     fun sealIn(o: JSONObject, key: String, path: String = key): JSONObject {
         val plain = if (o.isNull(key)) "" else o.optString(key, "")
@@ -105,8 +128,12 @@ class SecretFields(private val cipher: SecretCipher?) {
             heldText(path)?.let { o.put(key, it) }
             return o
         }
-        release(path)
         val sealed = sealValue(plain)
+        if (sealed.isEmpty()) {
+            o.put(key, heldText(path) ?: "")
+            return o
+        }
+        release(path)
         if (sealed != plain) o.put(key, sealed)
         return o
     }
@@ -196,7 +223,8 @@ object Secrets {
     val fields = SecretFields(KeystoreCipher)
 }
 
-/** How many saved secrets couldn't be unlocked at start (usually after a reinstall), so Settings can say so. */
+/** How many saved secrets couldn't be unlocked at start (usually after a reinstall), and how many couldn't be locked, so Settings can say so. */
 object SecretStatus {
     val unreadable: StateFlow<Int> get() = Secrets.fields.heldCount
+    val notSaved: StateFlow<Int> get() = Secrets.fields.sealFailures
 }
