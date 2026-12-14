@@ -54,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Tab
@@ -61,6 +62,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -121,6 +123,16 @@ import androidx.compose.ui.geometry.Size as GSize
 //
 // Material 3 (Dec 14): previous and next are tonal icon buttons around the filled play button; the chips under them show a check while on; the
 // Bluetooth devices are rounded list items; the title is the title-large role; the tile has the same 28 dp corner as the other tiles.
+//
+// Fits the screen (Dec 14): in the wide layout the now-playing pane works out how much height it has and gives the cover whatever is left after
+// the controls ([PANE_FIXED]), so the cover, title, seek bar, buttons, the Shuffle / Repeat / Sleep chips, the volume and "Plays on" all show
+// at once. Before, the pane was taller than the window on a short screen and the chips were cut off.
+
+/** The height, in dp, of everything in the dense now-playing pane except the cover: what is left of the pane's height is the cover. */
+private const val PANE_FIXED = 300
+
+/** The smallest the cover is made, in dp, when the pane is very short (the pane scrolls then, as before). */
+private const val ART_MIN = 56
 
 // ------------------------------------------------------------------ small helpers
 
@@ -420,13 +432,17 @@ fun MusicDialog(onDismiss: () -> Unit) {
             val h = maxHeight
             if (w >= 720.dp) {
                 val pane = w * 0.36f
-                val art = minOf(pane - 72.dp, h * 0.34f)
+                // The cover gets what is left of the pane's height after everything else (the window's 20 dp padding top and bottom, the pane's
+                // 8 dp, and PANE_FIXED for the text and controls), never more than before and never less than ART_MIN.
+                val room = h - 40.dp - 16.dp - PANE_FIXED.dp
+                val art = room.coerceIn(ART_MIN.dp, maxOf(ART_MIN.dp, minOf(pane - 72.dp, h * 0.34f)))
                 Row(Modifier.fillMaxSize().padding(20.dp)) {
                     MpNowPlaying(
                         true, art,
                         Modifier.width(pane).fillMaxHeight().clip(RoundedCornerShape(24.dp))
                             .background(Brush.verticalGradient(listOf(tint, Color.Transparent)))
-                            .padding(horizontal = 12.dp, vertical = 8.dp).verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp).verticalScroll(rememberScrollState()),
+                        dense = true
                     )
                     Spacer(Modifier.width(20.dp))
                     Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -469,8 +485,13 @@ private fun MpTabBody(tab: MpTab, modifier: Modifier) {
     }
 }
 
+/**
+ * The now-playing pane. [dense] (the wide layout's left pane) makes it fit a short window: a one-line title, the times beside the seek bar instead
+ * of under it, smaller buttons, chips without the 48 dp touch padding and less space between the parts. The cover's size is chosen by the caller from
+ * the height it has. Without [dense] it is as it was.
+ */
 @Composable
-private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
+private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier, dense: Boolean = false) {
     val context = LocalContext.current
     val st by MusicPlayer.state.collectAsState()
     val tick = mpTick(10_000)
@@ -484,13 +505,18 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
     Column(modifier, horizontalAlignment = if (big) Alignment.CenterHorizontally else Alignment.Start) {
         if (big) {
             MpArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(if (dense) 8.dp else 16.dp))
             Text(
-                Bidi.ltrLine(title), color = cs.onSurface, style = MaterialTheme.typography.titleLarge,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
+                Bidi.ltrLine(title), color = cs.onSurface,
+                style = if (dense) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                maxLines = if (dense) 1 else 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
             )
-            Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (cur != null) MpGoToLinks(cur, center = true, modifier = Modifier.padding(top = 2.dp))
+            Text(
+                Bidi.ltrLine(sub), color = cs.onSurfaceVariant,
+                style = if (dense) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            if (cur != null) MpGoToLinks(cur, center = true, modifier = Modifier.padding(top = if (dense) 0.dp else 2.dp))
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 MpArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
@@ -503,18 +529,20 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
             }
         }
         if (lockUntil != null) {
-            LockBanner(lockUntil, Modifier.padding(top = 10.dp))
+            LockBanner(lockUntil, Modifier.padding(top = if (dense) 6.dp else 10.dp))
         } else if (st.message.isNotBlank()) {
-            Text(st.message, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            Text(st.message, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(top = if (dense) 4.dp else 8.dp))
         }
-        MpSeekBar(st.durationMs, locked)
+        MpSeekBar(st.durationMs, locked, inline = dense)
+        val side = if (dense) 48.dp else 56.dp
+        val sideIcon = if (dense) 28.dp else 32.dp
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+            Modifier.fillMaxWidth().padding(vertical = if (dense) 2.dp else 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (dense) 16.dp else 20.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FilledTonalIconButton(onClick = { MusicPlayer.previous() }, enabled = !locked && cur != null, modifier = Modifier.size(56.dp)) {
-                MpIcon(MpGlyph.PREV, LocalContentColor.current, Modifier.size(32.dp))
+            FilledTonalIconButton(onClick = { MusicPlayer.previous() }, enabled = !locked && cur != null, modifier = Modifier.size(side)) {
+                MpIcon(MpGlyph.PREV, LocalContentColor.current, Modifier.size(sideIcon))
             }
             FilledIconButton(
                 onClick = {
@@ -524,26 +552,30 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
                     } else MusicPlayer.toggle()
                 },
                 enabled = !locked,
-                modifier = Modifier.size(if (big) 76.dp else 64.dp)
+                modifier = Modifier.size(if (dense) 64.dp else if (big) 76.dp else 64.dp)
             ) {
-                MpIcon(if (st.playing) MpGlyph.PAUSE else MpGlyph.PLAY, LocalContentColor.current, Modifier.size(if (big) 40.dp else 34.dp))
+                MpIcon(if (st.playing) MpGlyph.PAUSE else MpGlyph.PLAY, LocalContentColor.current, Modifier.size(if (dense) 34.dp else if (big) 40.dp else 34.dp))
             }
-            FilledTonalIconButton(onClick = { MusicPlayer.next() }, enabled = !locked && cur != null, modifier = Modifier.size(56.dp)) {
-                MpIcon(MpGlyph.NEXT, LocalContentColor.current, Modifier.size(32.dp))
+            FilledTonalIconButton(onClick = { MusicPlayer.next() }, enabled = !locked && cur != null, modifier = Modifier.size(side)) {
+                MpIcon(MpGlyph.NEXT, LocalContentColor.current, Modifier.size(sideIcon))
             }
         }
         // Shuffle and repeat work for every source: for a Zemer song they are set on Zemer's own queue.
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            MpChip(st.shuffle, { MusicPlayer.setShuffle(!st.shuffle) }, "Shuffle", enabled = !locked)
-            MpChip(st.repeat != MusicPlayer.Repeat.OFF, { MusicPlayer.cycleRepeat() }, st.repeat.label, enabled = !locked)
-            MpChip(
-                st.sleepText.isNotBlank(), { MusicPlayer.cycleSleep() },
-                if (st.sleepText.isBlank()) "\uD83C\uDF19 Sleep timer" else "\uD83C\uDF19 " + st.sleepText,
-                enabled = cur != null
-            )
+        val chips: @Composable () -> Unit = {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                MpChip(st.shuffle, { MusicPlayer.setShuffle(!st.shuffle) }, "Shuffle", enabled = !locked)
+                MpChip(st.repeat != MusicPlayer.Repeat.OFF, { MusicPlayer.cycleRepeat() }, st.repeat.label, enabled = !locked)
+                MpChip(
+                    st.sleepText.isNotBlank(), { MusicPlayer.cycleSleep() },
+                    if (st.sleepText.isBlank()) "\uD83C\uDF19 Sleep timer" else "\uD83C\uDF19 " + st.sleepText,
+                    enabled = cur != null
+                )
+            }
         }
+        // A chip is 32 dp tall but Material 3 gives it a 48 dp touch area; in the dense pane that padding is what cut the row off.
+        if (dense) CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) { chips() } else chips()
         MpVolume()
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = if (dense) 0.dp else 4.dp)) {
             MpIcon(MpGlyph.BT, if (output != null) cs.primary else cs.onSurfaceVariant, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text(
@@ -554,27 +586,42 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
     }
 }
 
-/** The seek bar and times of the big player: the only part of it that follows the playing position. */
+/**
+ * The seek bar and times of the big player: the only part of it that follows the playing position. [inline] puts the times at the two ends of the
+ * bar on one line (the dense pane); otherwise they are under it, as before.
+ */
 @Composable
-private fun MpSeekBar(durationMs: Long, locked: Boolean) {
+private fun MpSeekBar(durationMs: Long, locked: Boolean, inline: Boolean = false) {
     val pos by MusicPlayer.position.collectAsState()
     val cs = MaterialTheme.colorScheme
     var dragging by remember { mutableStateOf<Float?>(null) }
     val frac = mpFrac(pos, durationMs)
-    Slider(
-        value = (dragging ?: frac).coerceIn(0f, 1f),
-        onValueChange = { dragging = it },
-        onValueChangeFinished = {
-            dragging?.let { MusicPlayer.seekTo((it * durationMs).toLong()) }
-            dragging = null
-        },
-        enabled = !locked && durationMs > 0,
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-    )
-    Row(Modifier.fillMaxWidth()) {
-        Text(mpTime(((dragging ?: frac) * durationMs).toLong()), color = cs.onSurfaceVariant, fontSize = 12.sp)
-        Spacer(Modifier.weight(1f))
-        Text(mpTime(durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
+    val slider: @Composable (Modifier) -> Unit = { m ->
+        Slider(
+            value = (dragging ?: frac).coerceIn(0f, 1f),
+            onValueChange = { dragging = it },
+            onValueChangeFinished = {
+                dragging?.let { MusicPlayer.seekTo((it * durationMs).toLong()) }
+                dragging = null
+            },
+            enabled = !locked && durationMs > 0,
+            modifier = m
+        )
+    }
+    val now = mpTime(((dragging ?: frac) * durationMs).toLong())
+    if (inline) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(now, color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
+            slider(Modifier.weight(1f).padding(horizontal = 6.dp))
+            Text(mpTime(durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
+        }
+    } else {
+        slider(Modifier.fillMaxWidth().padding(top = 8.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Text(now, color = cs.onSurfaceVariant, fontSize = 12.sp)
+            Spacer(Modifier.weight(1f))
+            Text(mpTime(durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
+        }
     }
 }
 
