@@ -49,6 +49,7 @@ import app.camdeck.motion.DetectionLabeler
 import app.camdeck.motion.LocalMotion
 import app.camdeck.motion.LocalMotionPrefs
 import app.camdeck.motion.MOTION_MAX_ZONES
+import app.camdeck.motion.MotionAiConfig
 import app.camdeck.motion.MotionAiPrefs
 import app.camdeck.motion.MotionCamera
 import app.camdeck.motion.MotionLine
@@ -72,7 +73,8 @@ private val LINE_COLOR = Color(0xFFFFB74D)
  * Settings \u2192 Cameras \u2192 Movement detection on this tablet: for cameras that aren't UniFi Protect. Off for every
  * camera until switched on here. Zones and a trip line are drawn on a picture of the camera: "Get a picture now" opens the camera
  * for a few seconds and takes one ([MotionPictureGrab]); the detector also saves one by itself, once a minute, while the camera is
- * on the home screen. Below the cameras, "What moved" holds the three optional ML Kit switches ([MotionAiCard]).
+ * on the home screen. Below the cameras, "What moved" holds the ML Kit switches ([MotionAiCard]): name what moved, zoom, ignore plants and
+ * shadows, and show animals (off by default) with how sure it must be.
  * What the detection strip does with what is found (the side, how long it is kept, how many show, the close time, UniFi against this tablet) is on the
  * Detections page ([DetectionsSettings]), the same for both sources: it used to be repeated here only while UniFi was off.
  */
@@ -98,8 +100,9 @@ fun MotionDetectionSettings(s: AppSettings) {
 }
 
 /**
- * The three optional ML Kit switches for movement the tablet finds itself: name what moved, zoom the small picture onto the movement,
- * ignore movement that is only plants, shadows or objects. All off by default; see docs/motion.md for what each does and can't do.
+ * The ML Kit switches for movement the tablet finds itself: name what moved, zoom the small picture onto the movement, ignore movement that is only
+ * plants, shadows or objects, and show animals. All off by default (animals too: a movement that turns out to be an animal is left out unless
+ * "Show animals" is on). How sure ML Kit must be to call something an animal is the slider under it. See docs/motion.md and docs/animals-control.md.
  */
 @Composable
 private fun MotionAiCard() {
@@ -119,6 +122,20 @@ private fun MotionAiCard() {
             MotionAiPrefs.update { it.copy(crop = v) }
         }
         if (ai.tag) {
+            SwitchRow(
+                "Show animals",
+                "Off: a movement that turns out to be an animal is not shown at all. On: it is shown as Animal.",
+                ai.animals
+            ) { v -> MotionAiPrefs.update { it.copy(animals = v) } }
+            SliderRow(
+                "Call it an animal only when at least", ai.animalPercent,
+                MotionAiConfig.MIN_ANIMAL_PERCENT..MotionAiConfig.MAX_ANIMAL_PERCENT, 5, { "$it% sure" }
+            ) { v -> MotionAiPrefs.update { it.copy(animalPercent = v) } }
+            Hint(
+                "ML Kit gives each guess a percentage. A guess that something is an animal under this number is not counted, so a shadow or a night picture is less often " +
+                    "called an animal; what else is in the picture decides, and with nothing else the movement stays plain Motion. With Show animals off, movements called an " +
+                    "animal are not shown, so a lower number leaves out more of them and a higher number fewer. The Last look line below shows what it saw and how sure it was."
+            )
             SwitchRow("Ignore movement that is only plants, shadows or objects", "Only when the tablet recognised things in the moving part and none was a person, animal or vehicle.", ai.onlyKeep) { v ->
                 MotionAiPrefs.update { it.copy(onlyKeep = v) }
             }
@@ -126,9 +143,10 @@ private fun MotionAiCard() {
         }
         Hint(
             "Each look loads the model, looks once at one small picture and unloads it, at most one at a time, so the cameras are not affected. " +
-                "If a look fails or takes too long the detection is kept as plain Motion. Google gives no speed figures for this, so the time of the " +
+                "If a look fails or takes too long the detection is kept as plain Motion. While Show animals is off, or plants and shadows are ignored, a detection " +
+                "waits for its look (a second or two) before it appears. Google gives no speed figures for this, so the time of the " +
                 "latest look is shown above and the first few are written to Diagnostics. The word lists that decide Person, Animal or Vehicle are " +
-                "guesses, so check what it says about your cameras before using the third switch; infrared night pictures may be labeled poorly. " +
+                "guesses, so check what it says about your cameras before using the plants and shadows switch; infrared night pictures may be labeled poorly. " +
                 "Not tried on a tablet yet."
         )
     }

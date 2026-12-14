@@ -28,6 +28,10 @@ import kotlin.coroutines.resumeWithException
  * Photo check; nothing new is added to the app) and says whether a person, an animal or a vehicle is in it ([DetectionKinds]).
  * Used only while "Tell what moved" is switched on (Settings \u2192 Cameras \u2192 What moved). Nothing leaves the tablet.
  *
+ * ML Kit gives every guess a confidence and this accepts anything from [THRESHOLD] (45%) up. An animal guess has to be at least as sure as the
+ * percentage chosen in Settings (`animalMin`) to count as an animal ([DetectionKinds.classify]); 45% was low enough for a shadow or a night picture
+ * to be called an animal.
+ *
  * Built so that it cannot hurt anything else:
  *  - one look at a time; a look that finds another one running is skipped (null), never queued, so the detector can't pile up work;
  *  - a look has [WAIT_MS] to answer and the answer is null ("couldn't tell") on a timeout, an error, running out of memory or
@@ -88,10 +92,10 @@ object DetectionLabeler {
     }
 
     /**
-     * What kind of thing moved in [picture] (looking only at [focus] when there is one), or null when it couldn't be told. Never throws
-     * except to cancel.
+     * What kind of thing moved in [picture] (looking only at [focus] when there is one), or null when it couldn't be told. An animal guess
+     * counts only when its confidence is at least [animalMin] (0 to 1; 0 counts every one). Never throws except to cancel.
      */
-    suspend fun kindOf(context: Context, picture: Bitmap, focus: Focus?): DetectionKinds.Kind? {
+    suspend fun kindOf(context: Context, picture: Bitmap, focus: Focus?, animalMin: Float = 0f): DetectionKinds.Kind? {
         if (off) {
             DebugLog.d(DebugArea.MOTION) { "A look was skipped: naming switched itself off after repeated errors" }
             return null
@@ -115,8 +119,8 @@ object DetectionLabeler {
             }
             fails = 0
             val items = labels.map { it.text to it.confidence }
-            val kind = DetectionKinds.classify(items)
-            note(items, kind, SystemClock.elapsedRealtime() - t0, crop != null)
+            val kind = DetectionKinds.classify(items, animalMin)
+            note(items, kind, SystemClock.elapsedRealtime() - t0, crop != null, animalMin)
             return kind
         } catch (e: CancellationException) {
             throw e
@@ -137,17 +141,17 @@ object DetectionLabeler {
         }
     }
 
-    private fun note(items: List<Pair<String, Float>>, kind: DetectionKinds.Kind, ms: Long, cropped: Boolean) {
+    private fun note(items: List<Pair<String, Float>>, kind: DetectionKinds.Kind, ms: Long, cropped: Boolean, animalMin: Float) {
         looks++
         totalMs += ms
         val text = LabelText.line(items.map { LabelText.Item(it.first, it.second) }, 4)
-        _line.value = "Last look: " + text + " (" + ms + " ms; on average " + totalMs / looks + " ms over " + looks + " looks)"
+        _line.value = "Last look: " + text + " -> " + kind.name.lowercase() + " (" + ms + " ms; on average " + totalMs / looks + " ms over " + looks + " looks)"
         if (looks <= LOG_FIRST || ms > SLOW_MS) {
             EventLog.log(TAG, "Looked at a movement picture: " + text + " -> " + kind.name.lowercase() + " (" + ms + " ms)")
         }
         DebugLog.d(DebugArea.MOTION) {
             "Look " + looks + ": " + text + " -> " + kind.name.lowercase() + " in " + ms + " ms (" + (if (cropped) "the moving part" else "the whole picture") +
-                "; " + items.size + " label(s) at 45% or more)"
+                "; " + items.size + " label(s) at 45% or more; animal guesses under " + Math.round(animalMin * 100) + "% not counted)"
         }
     }
 
