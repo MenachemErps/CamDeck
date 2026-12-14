@@ -69,7 +69,7 @@ import java.util.concurrent.Executors
  *
  * Shabbos / Yom Tov lock ([ShabbosGuard]):
  *  - while it is in effect nothing can start, skip, or seek: every control refuses (on screen,
- *    and the play / skip buttons on Bluetooth speakers and headphones), and the screen disables
+ *    and the play / skip / seek buttons on Bluetooth speakers, headphones and cars), and the screen disables
  *    them using [State.lockUntil];
  *  - anything playing when it begins is STOPPED (not just paused) within half a second, and
  *    playback can't resume by itself afterwards (for example when audio focus comes back);
@@ -611,7 +611,8 @@ object MusicPlayer {
             }
         })
         player = p
-        // Speaker / headphone / car buttons. They go through the same lock checks as the screen.
+        // Speaker / headphone / car buttons. They go through the same lock checks as the screen: play, skip, and (review MP-2) every
+        // kind of seek, so a car or speaker that jumps within or between songs is refused too, not only stopped afterwards by the listener.
         try {
             val guarded = object : ForwardingPlayer(p) {
                 override fun play() { if (!refuseIfLocked()) super.play() }
@@ -622,6 +623,12 @@ object MusicPlayer {
                 override fun seekToPrevious() { if (!refuseIfLocked()) super.seekToPrevious() }
                 override fun seekToNextMediaItem() { if (!refuseIfLocked()) super.seekToNextMediaItem() }
                 override fun seekToPreviousMediaItem() { if (!refuseIfLocked()) super.seekToPreviousMediaItem() }
+                override fun seekTo(positionMs: Long) { if (!refuseIfLocked()) super.seekTo(positionMs) }
+                override fun seekTo(mediaItemIndex: Int, positionMs: Long) { if (!refuseIfLocked()) super.seekTo(mediaItemIndex, positionMs) }
+                override fun seekToDefaultPosition() { if (!refuseIfLocked()) super.seekToDefaultPosition() }
+                override fun seekToDefaultPosition(mediaItemIndex: Int) { if (!refuseIfLocked()) super.seekToDefaultPosition(mediaItemIndex) }
+                override fun seekBack() { if (!refuseIfLocked()) super.seekBack() }
+                override fun seekForward() { if (!refuseIfLocked()) super.seekForward() }
             }
             session = MediaSession.Builder(ctx, guarded).setId("camdeck-music").build()
         } catch (e: Exception) {
@@ -848,10 +855,13 @@ object MusicPlayer {
 
     /**
      * Starts a Zemer song, album or playlist by its Zemer id, from the PIN-protected Zemer tab. Returns a message when it couldn't
-     * (Shabbos, not connected), else null.
+     * (Shabbos, not connected), else null. During the Shabbos / Yom Tov lock nothing is sent to Zemer at all and the lock message is
+     * returned (review MP-1: the lock was checked but its answer ignored, and the request went on to Zemer, which refused it itself).
+     * When Zemer isn't connected yet, the start happens a moment later ([startZemer]) and null means "asked"; the music screen shows
+     * "Connecting to Zemer\u2026" and then any problem.
      */
     fun playZemerMedia(mediaId: String): String? {
-        refuseIfLocked()
+        if (refuseIfLocked()) return _state.value.message.ifBlank { "Music is off for Shabbos / Yom Tov." }
         var result: String? = null
         val shuffle = shufflePref
         val repeat = repeatPref
