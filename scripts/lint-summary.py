@@ -15,7 +15,6 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 
 MAX_NEW = 40
-MAX_KNOWN_ERRORS = 60
 MAX_CHECKS = 40
 
 
@@ -49,6 +48,11 @@ def main():
     rep_path = sys.argv[2] if len(sys.argv) > 2 else "app/build/reports/lint/lint-release.xml"
     base = issues(base_path)
     new = issues(rep_path)
+    # Lint's own note "N errors ... were filtered out because they are listed in the baseline" is not a problem: shown as a note.
+    note = None
+    if new is not None:
+        note = next((i["message"] for i in new if i["id"] == "LintBaseline"), None)
+        new = [i for i in new if i["id"] != "LintBaseline"]
     print("## Lint")
     print()
     if new is None:
@@ -64,23 +68,16 @@ def main():
     if base is None:
         print("No baseline file yet.")
         return
-    errs = [i for i in base if is_error(i)]
-    print(f"**Already known (baseline): {len(base)} problem(s)**, of which {len(errs)} error(s).")
+    # The baseline file doesn't record how serious each problem is; lint's note (from the report) gives the totals.
+    print(f"**Already known (baseline): {len(base)} problem(s).**" + (f" Lint: {note}" if note else ""))
     print()
-    print("| Check | Severity | Count |")
-    print("|---|---|---|")
-    counts = Counter((i["id"], i["severity"]) for i in base)
-    for (cid, sev), n in sorted(counts.items(), key=lambda kv: (kv[0][1] not in ("Fatal", "Error"), -kv[1]))[:MAX_CHECKS]:
-        print(f"| `{cid}` | {sev} | {n} |")
+    print("| Check | Count |")
+    print("|---|---|")
+    counts = Counter(i["id"] for i in base)
+    for cid, n in counts.most_common(MAX_CHECKS):
+        print(f"| `{cid}` | {n} |")
     if len(counts) > MAX_CHECKS:
-        print(f"| ... {len(counts) - MAX_CHECKS} more checks | | |")
-    if errs:
-        print()
-        print("Known errors:")
-        for i in errs[:MAX_KNOWN_ERRORS]:
-            print(f"- `{i['id']}` {i['where']}: {i['message']}")
-        if len(errs) > MAX_KNOWN_ERRORS:
-            print(f"- ... and {len(errs) - MAX_KNOWN_ERRORS} more")
+        print(f"| ... {len(counts) - MAX_CHECKS} more checks | |")
 
 
 if __name__ == "__main__":
