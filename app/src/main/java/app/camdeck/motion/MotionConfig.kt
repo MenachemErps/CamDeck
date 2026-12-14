@@ -21,7 +21,13 @@ data class MotionZone(val x1: Float, val y1: Float, val x2: Float, val y2: Float
 /** The trip line, as fractions of the picture. [direction]: 0 both ways, 1 one way, -1 the other way. */
 data class MotionLine(val ax: Float, val ay: Float, val bx: Float, val by: Float, val direction: Int = 0)
 
-/** One camera's motion settings. Off by default. With no zones and no line, the whole picture is watched. */
+/**
+ * One camera's motion settings. Off by default. With no zones and no line, the whole picture is watched.
+ *
+ * [lookZones] is the **look area** for What moved: the only part of the picture ML Kit is shown when it names what moved ([LookArea]).
+ * Separate from the zones on purpose: the zones decide whether something moved, the look area decides what ML Kit may see (draw it around the
+ * door, steps and walkway and leave the road and the sidewalk out). With no look area the zones are used; with neither, the whole picture.
+ */
 data class MotionCamera(
     val enabled: Boolean = false,
     /** 1 (big clear movement only) to 5 (small, faint movement too). */
@@ -32,6 +38,7 @@ data class MotionCamera(
     val cooldownSec: Int = 20,
     val zones: List<MotionZone> = emptyList(),
     val line: MotionLine? = null,
+    val lookZones: List<MotionZone> = emptyList(),
 ) {
     fun toParams(w: Int, h: Int): MotionParams = MotionParams.forSensitivity(
         sensitivity, w, h,
@@ -42,26 +49,34 @@ data class MotionCamera(
         // Only a line drawn: report crossings, not general movement.
         watchZones = zones.isNotEmpty() || line == null,
     )
+
+    /** What ML Kit may see: the look area when one is drawn, else the zones; empty means the whole picture. */
+    fun lookArea(): List<MotionZone> = if (lookZones.isNotEmpty()) lookZones else zones
 }
 
 /** Saving and loading the settings as text. Reads anything, never throws. */
 object MotionJson {
+    private fun zonesJson(list: List<MotionZone>): JSONArray {
+        val a = JSONArray()
+        list.forEach { z ->
+            a.put(
+                JSONObject().put("x1", z.x1.toDouble()).put("y1", z.y1.toDouble())
+                    .put("x2", z.x2.toDouble()).put("y2", z.y2.toDouble())
+            )
+        }
+        return a
+    }
+
     fun encode(map: Map<String, MotionCamera>): String {
         val o = JSONObject()
         map.forEach { (id, c) ->
-            val zones = JSONArray()
-            c.zones.forEach { z ->
-                zones.put(
-                    JSONObject().put("x1", z.x1.toDouble()).put("y1", z.y1.toDouble())
-                        .put("x2", z.x2.toDouble()).put("y2", z.y2.toDouble())
-                )
-            }
             val cam = JSONObject()
                 .put("enabled", c.enabled)
                 .put("sensitivity", c.sensitivity)
                 .put("everyMs", c.everyMs)
                 .put("cooldownSec", c.cooldownSec)
-                .put("zones", zones)
+                .put("zones", zonesJson(c.zones))
+            if (c.lookZones.isNotEmpty()) cam.put("look", zonesJson(c.lookZones))
             c.line?.let { l ->
                 cam.put(
                     "line",
@@ -88,13 +103,16 @@ object MotionJson {
 
     private fun frac(o: JSONObject, key: String): Float = o.optDouble(key, 0.0).toFloat().coerceIn(0f, 1f)
 
-    private fun camera(o: JSONObject): MotionCamera {
+    private fun zonesOf(a: JSONArray?): List<MotionZone> {
+        if (a == null) return emptyList()
         val zones = ArrayList<MotionZone>()
-        o.optJSONArray("zones")?.let { a ->
-            for (i in 0 until a.length()) {
-                a.optJSONObject(i)?.let { z -> zones += MotionZone(frac(z, "x1"), frac(z, "y1"), frac(z, "x2"), frac(z, "y2")) }
-            }
+        for (i in 0 until a.length()) {
+            a.optJSONObject(i)?.let { z -> zones += MotionZone(frac(z, "x1"), frac(z, "y1"), frac(z, "x2"), frac(z, "y2")) }
         }
+        return zones.take(MOTION_MAX_ZONES)
+    }
+
+    private fun camera(o: JSONObject): MotionCamera {
         val line = o.optJSONObject("line")?.let { l ->
             MotionLine(frac(l, "ax"), frac(l, "ay"), frac(l, "bx"), frac(l, "by"), l.optInt("direction", 0).coerceIn(-1, 1))
         }
@@ -103,8 +121,9 @@ object MotionJson {
             sensitivity = o.optInt("sensitivity", 3).coerceIn(1, 5),
             everyMs = o.optInt("everyMs", 500).coerceIn(250, 2000),
             cooldownSec = o.optInt("cooldownSec", 20).coerceIn(5, 300),
-            zones = zones.take(MOTION_MAX_ZONES),
+            zones = zonesOf(o.optJSONArray("zones")),
             line = line,
+            lookZones = zonesOf(o.optJSONArray("look")),
         )
     }
 }
