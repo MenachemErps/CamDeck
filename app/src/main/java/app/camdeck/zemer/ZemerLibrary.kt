@@ -69,7 +69,8 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  *  - an automatic read only runs in the quiet hours, 2 to 6 AM, about once a night (the saved list is older than six hours), or half an hour
  *    after a read that had a problem. It runs at once, at any hour, when the approved artists changed (the saved copy remembers which ones it
  *    was read for), when a Sync button is pressed, or when nothing was ever read. How old the list is is saved with it, so an app update or
- *    a reboot doesn't make it start over;
+ *    a reboot doesn't make it start over (and a list saved by an older version, which has no such record, is taken as read for the current
+ *    artists at its own saved time, so the first update with this rule doesn't start a read by itself either: [ZemerSyncPlan.restored]);
  *  - the 15-minute check only decides; with a list that doesn't need reading it asks Zemer nothing;
  *  - the first automatic read after the app started waits until the app has run for a minute and a half;
  *  - before each request to Zemer the read waits while a song is being started, and an automatic read also while music plays, for at most
@@ -618,8 +619,10 @@ object ZemerLibrary {
 
     /**
      * The saved list, without the songs of artists that are no longer approved (a copy saved by an older version may still have them).
-     * It also brings back how old the list is and which artists it was read for; a copy saved by an older version has neither, so the
-     * first read after the update is due (once), and the age is kept from then on.
+     * It also brings back how old the list is and which artists it was read for ([ZemerSyncPlan.restored]). A copy saved by an older version has
+     * neither: it is taken as read for the current artists at its own saved time. Before, it came back with no artists, which counted as "the
+     * approved artists changed" and made a full read start at any hour, about 90 s after the first start of the new version. Now it is just an
+     * old list: it is refreshed at night, and at once if an artist is approved or removed.
      */
     private fun loadSaved() {
         if (!Prefs.ready) return
@@ -627,11 +630,15 @@ object ZemerLibrary {
         val o = JSONObject(raw)
         val a = o.optJSONArray("t") ?: return
         val saved = tidy((0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::trackOf) })
-        val list = onlyApproved(saved, ZemerPrefs.current().approved)
+        val approved = ZemerPrefs.current().approved
+        val list = onlyApproved(saved, approved)
         _tracks.update { cur -> if (cur.isEmpty()) list else cur }
         _sync.update { cur -> if (cur.at == 0L) ZemerSync(false, o.optLong("at"), list.size, "") else cur }
-        okAt = o.optLong("ok", 0L)
-        syncedKey = o.optString("k", "")
+        val (ok, k) = ZemerSyncPlan.restored(
+            o.has("k"), o.optString("k", ""), ZemerSyncPlan.approvedKey(approved.map { it.name }), o.optLong("at"), o.optLong("ok", 0L)
+        )
+        okAt = ok
+        syncedKey = k
         if (list.size != saved.size) persist(o.optLong("at"))
     }
 
