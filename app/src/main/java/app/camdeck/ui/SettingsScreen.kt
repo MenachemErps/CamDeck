@@ -8,6 +8,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -27,7 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -55,18 +57,14 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** The icon of a group of pages in the list on the left. */
-private fun groupIcon(group: String): ImageVector = when (group) {
-    "Display" -> Icons.Filled.Home
-    "Cameras" -> Icons.Filled.PlayArrow
-    "Calendar & events" -> Icons.Filled.DateRange
-    "Zmanim & weather" -> Icons.Filled.Star
-    "Media & AI" -> Icons.Filled.FavoriteBorder
-    "Always on" -> Icons.Filled.Lock
-    else -> Icons.Filled.Settings
-}
-
 private val placementOptions = Placement.entries.map { it to it.label }
+
+/** The fill of a page tile: its group's color over the list's own color, stronger for the page that is open. */
+private fun tileFill(tint: Color, base: Color, selected: Boolean): Color =
+    tint.copy(alpha = if (selected) 0.60f else 0.22f).compositeOver(base)
+
+/** Dark text on a light tile and light text on a dark one, whatever the theme. */
+private fun tileInk(fill: Color): Color = if (fill.luminance() > 0.5f) Color(0xFF111418) else Color(0xFFF4F7FB)
 
 /**
  * The search box at the top of the Settings list: one line, 40 dp tall, a small search icon, a one-line hint and a clear button once something
@@ -98,10 +96,11 @@ private fun SettingsSearchField(query: String, onChange: (String) -> Unit, modif
 }
 
 /**
- * Settings: a list of pages on the left, grouped (Display, Cameras, Calendar & events, Zmanim & weather, Media & AI, Always on, Device &
- * maintenance), a search above it, and the chosen page on the right. The groups and pages are in [SettingsPage]; what the search knows is in
+ * Settings: a list of pages on the left, a search above it, and the chosen page on the right. The pages are colored tiles, one color for each group
+ * of pages ([SettingsTiles]: Display, Cameras, Calendar & events, Zmanim & weather, Media & AI, Always on, Device & maintenance), the page that is open in a
+ * stronger shade of its color; there are no group headings, so the groups are blocks of one color with a little space between them. The group's name is in the line
+ * above the page (`Cameras \u2192 UniFi detections`) and under every search result. The groups and pages are in [SettingsPage]; what the search knows is in
  * [SettingsIndex]. The names are the ones the rest of the app uses in texts like "Settings \u2192 Cameras \u2192 UniFi detections", so those stay true.
- * Some texts name only a group ("Settings \u2192 Always on"): tapping a group's name opens its first page, so those lead somewhere.
  *
  * A page is one of the composables below. A page that was part of a longer one (the Cameras, Calendar, Weather and Always on pages) was cut out
  * of it without changing what it shows or does. One exception on purpose: the town search is on the Weather page again, as well as on the Location
@@ -122,7 +121,7 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
             Column(
                 Modifier.width(railWidth).fillMaxHeight().background(colors.surfaceContainerLow)
                     .padding(horizontal = if (narrow) 8.dp else 12.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to display") }
@@ -139,36 +138,35 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                     }
                     results.forEach { e ->
+                        val tint = SettingsTiles.colorOf(e.page)
+                        val fill = tileFill(tint, colors.surfaceContainerLow, false)
+                        val ink = tileInk(fill)
                         Surface(
                             onClick = { pageKey = e.page.key; query = ""; AppState.touch() }, shape = MaterialTheme.shapes.large,
-                            color = colors.surfaceContainerLow, contentColor = colors.onSurface, modifier = Modifier.fillMaxWidth()
+                            color = fill, contentColor = ink, border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                 Text(e.label, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-                                Text(e.page.path, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 2)
+                                Text(e.page.path, style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = 0.75f), maxLines = 2)
                             }
                         }
                     }
                 } else {
-                    SettingsPage.groups().forEach { (group, pages) ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable(onClickLabel = "Open " + group) { pageKey = pages.first().key; AppState.touch() }
-                                .padding(start = 12.dp, top = 12.dp, bottom = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(groupIcon(group), null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
-                            Text(group, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                        }
+                    SettingsPage.groups().forEachIndexed { gi, (_, pages) ->
+                        // A little more room between the groups instead of a heading.
+                        if (gi > 0) Spacer(Modifier.height(8.dp))
                         pages.forEach { item ->
                             val selected = item == page
+                            val tint = SettingsTiles.colorOf(item)
+                            val fill = tileFill(tint, colors.surfaceContainerLow, selected)
                             Surface(
                                 selected = selected, onClick = { pageKey = item.key }, shape = MaterialTheme.shapes.large,
-                                color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
-                                contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
+                                color = fill, contentColor = tileInk(fill),
+                                border = BorderStroke(if (selected) 2.dp else 1.dp, tint.copy(alpha = if (selected) 1f else 0.45f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(item.title, style = MaterialTheme.typography.bodyMedium,
+                                Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
                             }
                         }
