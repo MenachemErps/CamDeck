@@ -209,7 +209,9 @@ val DEFAULT_ZFIELDS: List<ZField> =
 /**
  * The zmanim a new install starts with: the four on the owner's own Zmanim card (Dec 14), dawn, the end of the time for the Shema, midday and
  * sunset, all on the card (the starter home screen has the card at the bottom, [HomeLayout.starter]). Only [AppSettings]' own default; a settings
- * file or backup that has no list still gets [DEFAULT_ZFIELDS], and a saved list is used as it is.
+ * file or backup that has no list still gets [DEFAULT_ZFIELDS], and a saved list is used as it is. A new install also has the card itself
+ * switched on ([AppSettings.zPlacement]), so the four times still have somewhere to show if the Zmanim tile is later removed or the classic
+ * layout is used.
  */
 val STARTER_ZFIELDS: List<ZField> = listOf("alos", "shma", "chatzos", "shkiah").map { ZField(it, ZSpot.CARD) }
 
@@ -271,7 +273,9 @@ data class AppSettings(
     val zCityId: String = "",
     val zNames: ZNames = ZNames.ENGLISH,
     val zFields: List<ZField> = STARTER_ZFIELDS,
-    val zPlacement: Placement = Placement.OFF,     // the optional Zmanim card
+    // The optional Zmanim card. A new install has it on (the starter zmanim are all on the card); a saved settings file or backup that has
+    // no value for it still means off (see fromJson), so nothing changes for a tablet that already has settings.
+    val zPlacement: Placement = Placement.SIDE,
     val zDimPast: Boolean = true,
     val zFeedTextSp: Int = 15,
 
@@ -422,7 +426,8 @@ data class AppSettings(
                 zCityId = o.optString("zCityId", d.zCityId),
                 zNames = enumOr(o.optString("zNames"), d.zNames),
                 zFields = zFields,
-                zPlacement = enumOr(o.optString("zPlacement"), d.zPlacement),
+                // Not d.zPlacement: a saved file or backup with no value for the card has always meant off, and still does.
+                zPlacement = enumOr(o.optString("zPlacement"), Placement.OFF),
                 zDimPast = o.optBoolean("zDimPast", d.zDimPast),
                 zFeedTextSp = o.optInt("zFeedTextSp", d.zFeedTextSp),
                 cardHeights = intMapFromJson(o.optJSONObject("cardHeights")),
