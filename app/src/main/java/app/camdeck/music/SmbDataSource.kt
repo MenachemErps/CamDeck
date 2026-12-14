@@ -5,8 +5,10 @@ package app.camdeck.music
 import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
@@ -30,7 +32,8 @@ import kotlin.math.min
  * opened read-only and other programs can keep using them.
  *
  * Network use:
- *  - a track already saved by [MusicCache] is read from the tablet, with no network at all;
+ *  - a track already saved by [MusicCache] is read from the tablet, with no network at all (afterwards, now and then, the
+ *    share is asked once whether the file changed: [MusicCache.verifyLater]);
  *  - otherwise it is read from the share in 128 KB pieces (before, every small read of the
  *    player was its own request to the server, thousands per track), and a track that streams from
  *    the start is saved as it arrives, so the next play is local;
@@ -41,6 +44,8 @@ import kotlin.math.min
  *  - The player stops a read by interrupting its loading thread (skip, seek, a new queue). That is not a network
  *    failure, so it no longer drops the share's connection ([NetShares.invalidate]); before, skipping quickly through
  *    network songs threw away the connection each time, and the library and the next song had to log in again.
+ *  - A seek past the end of the file is the player's mistake, not the network's: it is refused as "position out of range"
+ *    and the share's connection is kept (review SD-1: it used to be treated as a network failure and dropped the connection).
  *  - A saved copy that disappears between the check and the open (the cache was trimmed or cleared) is read from the
  *    share instead of failing the song.
  */
@@ -72,22 +77,30 @@ class SmbDataSource : BaseDataSource(true) {
             size = raf.length()
             if (position > size) {
                 raf.close()
-                throw IOException("Read position is past the end of the file")
+                throw pastEnd()
             }
             raf.seek(position)
             local = raf
+            try { MusicCache.verifyLater(dataSpec.uri, size) } catch (_: Exception) {}
         } else {
+            val f: com.hierynomus.smbj.share.File
             try {
-                val (f, s) = openRemote(dataSpec.uri)
-                file = f
+                val (opened, s) = openRemote(dataSpec.uri)
+                f = opened
                 size = s
-                if (position > size) throw IOException("Read position is past the end of the file")
             } catch (e: Exception) {
                 throw networkFailure(id, e, "Network share error")
             }
+            file = f
+            // Checked outside the network try: a position past the end is not a network failure (SD-1).
+            if (position > size) {
+                try { f.close() } catch (_: Exception) {}
+                file = null
+                throw pastEnd()
+            }
             // Only a read that starts at the beginning and runs to the end becomes a saved copy.
             if (position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()) {
-                writer = try { MusicCache.beginWrite(dataSpec.uri, size) } catch (_: Exception) { null }
+                writer = try { MusicCache.beginWrite(dataSpec.uri, size, mtimeOf(f)) } catch (_: Exception) { null }
             }
         }
         remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) min(dataSpec.length, size - position) else size - position
@@ -95,6 +108,8 @@ class SmbDataSource : BaseDataSource(true) {
         transferStarted(dataSpec)
         return remaining
     }
+
+    private fun pastEnd(): IOException = DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
 
     /**
      * Turns a failure into the exception the player expects. A stopped read (the thread was interrupted) becomes an
@@ -184,6 +199,20 @@ class SmbDataSource : BaseDataSource(true) {
                 depth++
             }
             return false
+        }
+
+        /** When the open file was last changed on the share, or -1 when the server doesn't say. Never throws. */
+        fun mtimeOf(f: com.hierynomus.smbj.share.File): Long =
+            try { f.fileInformation.basicInformation.lastWriteTime.toEpochMillis() } catch (_: Exception) { -1L }
+
+        /** The size and last-changed time of the file at [uri] on the share. Throws when it can't be opened. Never on the main thread. */
+        fun remoteStamp(uri: Uri): CacheStamp.Stamp {
+            val (f, s) = openRemote(uri)
+            try {
+                return CacheStamp.Stamp(s, mtimeOf(f))
+            } finally {
+                try { f.close() } catch (_: Exception) {}
+            }
         }
 
         /**
