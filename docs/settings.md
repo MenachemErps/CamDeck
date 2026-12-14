@@ -1,6 +1,6 @@
 # How Settings is organised
 
-Settings is a list of **pages** on the left, in **groups**, a **search** above the list, and the chosen page on the right. A small line above the page says where you are (for example `Cameras → UniFi detections`).
+Settings is a list of **pages** on the left, in **groups**, a **search** above the list, and the chosen page on the right. A small line above the page says where you are (for example `Cameras → UniFi detections`). Tapping a **group's name** opens the first page of that group.
 
 Code: `ui/SettingsLayout.kt` (the groups and pages, the search index and the ranking; pure and unit tested in `SettingsSearchTest`) and `ui/SettingsScreen.kt` (the screen, and the pages that are small enough to live there).
 
@@ -38,6 +38,8 @@ Texts known to depend on a setting being on a page (check these if you move the 
 | "Settings → Cameras → UniFi detections", "→ Small second camera" | those pages | the page titles |
 | "Settings → Always on → Pin & lock" | PINs | the page title |
 
+**Texts that name only a group.** A few say just "Settings → Always on" (`kiosk/KioskPolicy.kt`: *Display over other apps*; `ui/ZemerSettings.kt`: set a Settings PIN) or "Settings → Calendar & events" (`ui/Panels.kt`, the upcoming-events card: allow calendar access). Tapping the group name opens its first page (*Stay on screen*, *Month calendar*), which is right for the first of these and one page off for the other two (the PIN is on *Pin & lock*, calendar access on *Tablet calendar*). The search finds both by their words ("pin", "calendar access"). Naming the page in those three texts would be the tidy fix; they are in large files that were left alone.
+
 ## The search
 
 The field at the top of the list. Type a word or two, and the list is replaced by what matches, each with the page it is on; tapping one opens the page and clears the search.
@@ -62,13 +64,14 @@ The month calendar tile now has the theme's accent as its background by default 
 
 Not seen on a tablet: how the accent looks in both themes with the holiday and today cells on it. If the contrast is poor in one theme, the place to adjust is `TintSlot.auto` for `CAL_TILE` in `ui/ColorSettings.kt`.
 
-## What the review of this reorganisation found (after #219)
+## What the reviews of this reorganisation found (after #219)
 
 Read against the merged code; nothing was run on a tablet.
 
 1. **Five texts still sent people to the wrong page for the town.** The weather tile ("Pick your town in Settings → Weather") and four lighting messages say "Settings → Weather", but the town search had moved to Location. Fixed by showing the town search on the Weather page too (not by editing those five large files).
 2. **The tile's tonal buttons would have blended into the new background** (above). Fixed in `CalendarTint`.
 3. **The movement page was titled "Movement detection"**, while the app and README say "Movement detection on this tablet". The page now has that name, and the search finds it, and "What moved", there.
+4. **A group name was a dead end.** Texts that say "Settings → Always on" named a heading that did nothing when tapped. Tapping a group name now opens its first page (see "Texts that name only a group" above for the two that are one page off).
 
 Checked and fine: every call site of the cards that moved (`MotionDetectionSettings`, `PipSettings`, `ProtectEventsSettings` have no other callers; the movement and small-camera cards start the UniFi settings they need themselves); the Settings entry point `SettingsScreen(activity, settings, onClose)` is unchanged; a saved page key that isn't known opens Screen layout; the dialogs of the calendar tile are outside `CalendarTint`; no other code uses the calendar tile's color slot.
 
