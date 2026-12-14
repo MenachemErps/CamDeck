@@ -9,8 +9,9 @@ import app.camdeck.protect.DetectionGrouping
 import app.camdeck.protect.GroupMode
 
 /**
- * Settings \u2192 Cameras \u2192 UniFi detections: what to show when Protect sends more than one detection for one visit. Rows for the
- * UniFi detections card. See [DetectionGrouping] for what counts as one visit.
+ * Settings \u2192 Cameras \u2192 Detections: what to show when Protect sends more than one detection for one visit. Rows for the Detections page's
+ * "One visit, several pictures" card. See [DetectionGrouping] for what counts as one visit. (UniFi's against this tablet's is the next card,
+ * [DetectionCrossPrefs].)
  */
 @Composable
 fun DetectionGroupSettings() {
@@ -34,8 +35,8 @@ fun DetectionGroupSettings() {
     }
     Hint(
         "Protect often sends two or more detections of the same camera a few seconds apart for one person walking by, each with its own picture. " +
-            "With only the first or only the latest, detections of one camera within the time above count as one visit and one picture is shown, " +
-            "and the Most shown at once number below counts visits, not pictures. Different cameras are never combined, and detections found " +
-            "on this tablet are not affected."
+            "With only the first or only the latest, UniFi's detections of one camera within the time above count as one visit and one picture is shown, " +
+            "and the Most shown at once number counts visits, not pictures. Different cameras are never combined. This is about UniFi's detections " +
+            "among themselves; the next card is about UniFi's against this tablet's."
     )
 }
