@@ -51,6 +51,10 @@ import java.util.concurrent.atomic.AtomicInteger
  *    song had been played. Looked up once per folder and saved.
  *  - Oldest-played copies are removed above the size set in Settings → Music (1 GB by default,
  *    never more than a quarter of the free space). 0 turns the cache off.
+ *  - A song replaced on the share is noticed (review MC-1): each copy keeps the size and last-changed time the file had when it
+ *    was saved ([CacheStamp], a small "<key>.meta" file). After a saved copy plays, the share is asked once (at most every 6 hours
+ *    per song, after the cameras settle) for the file's size and time; when they changed, the copy is deleted and the next play
+ *    fetches the new file. Playback itself never waits for this check.
  *
  * Stability:
  *  - A half-downloaded track (".part") left behind when the app was closed or crashed mid-download is deleted at the next start.
@@ -71,6 +75,9 @@ object MusicCache {
     private val artGate = Semaphore(2)
     @Volatile private var artFailAt = 0L
     private val tmpIds = AtomicInteger()
+    /** When each saved song was last checked against the share (MC-1). In memory only; at most one check at a time. */
+    private val lastVerified = HashMap<String, Long>()
+    private val verifyGate = Semaphore(1)
 
     fun init(context: Context) {
         if (appContext != null) return
@@ -94,6 +101,8 @@ object MusicCache {
             try {
                 root()?.listFiles()?.filter { it.name.endsWith(".part") && it.lastModified() < now }?.forEach { it.delete() }
                 artDir()?.listFiles()?.filter { it.name.endsWith(".tmp") && it.lastModified() < now }?.forEach { it.delete() }
+                // A stamp whose copy is gone (trimmed by an older version) is removed too.
+                root()?.listFiles()?.filter { it.name.endsWith(META) && !File(it.parentFile, it.name.removeSuffix(META)).exists() }?.forEach { it.delete() }
             } catch (_: Exception) {
             }
         }
@@ -101,6 +110,8 @@ object MusicCache {
 
     /** The app, for the other music helpers ([NetTags]); null before [init]. */
     val context: Context? get() = appContext
+
+    private const val META = ".meta"
 
     private fun root(): File? = appContext?.let { File(it.cacheDir, "music").apply { mkdirs() } }
     private fun artDir(): File? = appContext?.let { File(it.cacheDir, "music_art").apply { mkdirs() } }
@@ -137,26 +148,83 @@ object MusicCache {
         prefetchJob?.cancel()
         root()?.listFiles()?.forEach { f -> if (!f.name.endsWith(".part")) f.delete() }
         artDir()?.listFiles()?.forEach { it.delete() }
+        synchronized(lastVerified) { lastVerified.clear() }
         EventLog.log("Music", "Network music cache cleared")
     }
 
-    /** Removes the oldest-played copies until the cache fits its limit. */
+    /** Removes the oldest-played copies (and their stamps) until the cache fits its limit. */
     fun trim() {
         val r = root() ?: return
         val limit = limitBytes()
-        val files = r.listFiles()?.filter { !it.name.endsWith(".part") }?.sortedBy { it.lastModified() } ?: return
-        var total = files.sumOf { it.length() }
+        val all = r.listFiles() ?: return
+        val files = all.filter { !it.name.endsWith(".part") && !it.name.endsWith(META) }.sortedBy { it.lastModified() }
+        var total = all.sumOf { it.length() }
         for (f in files) {
             if (total <= limit) break
             total -= f.length()
             f.delete()
+            File(r, f.name + META).delete()
+        }
+    }
+
+    // ------------------------------------------------------------ is the saved copy still the file on the share? (MC-1)
+
+    private fun readStamp(key: String): CacheStamp.Stamp? =
+        try { root()?.let { File(it, key + META) }?.takeIf { it.exists() }?.readText()?.let { CacheStamp.parse(it) } } catch (_: Exception) { null }
+
+    private fun writeStamp(key: String, s: CacheStamp.Stamp) {
+        try { root()?.let { File(it, key + META).writeText(CacheStamp.format(s)) } } catch (_: Exception) {}
+    }
+
+    /**
+     * A saved copy of [uri] ([cachedLength] bytes) has just started playing from the tablet. Later, in the background, the share is
+     * asked whether the file changed; a changed file's copy is deleted so the next play fetches it. At most every 6 hours per song,
+     * one check at a time, after the cameras settle. A share that can't be reached changes nothing. Never throws.
+     */
+    fun verifyLater(uri: Uri, cachedLength: Long) {
+        val key = keyOf(uri)
+        val now = System.currentTimeMillis()
+        synchronized(lastVerified) {
+            if (!CacheStamp.due(lastVerified[key], now)) return
+            lastVerified[key] = now
+            if (lastVerified.size > 2000) lastVerified.clear()
+        }
+        scope.launch {
+            try {
+                verifyGate.withPermit {
+                    delay(20_000)
+                    NetBudget.awaitQuiet(120_000)
+                    val remote = SmbDataSource.remoteStamp(uri)
+                    val saved = readStamp(key)
+                    if (CacheStamp.stale(saved, cachedLength, remote)) {
+                        root()?.let { r ->
+                            File(r, key).delete()
+                            File(r, key + META).delete()
+                        }
+                        artFile("t$key")?.delete()
+                        EventLog.log("Music", "A song changed on the network share; it will be fetched again next time")
+                    } else if (saved == null) {
+                        writeStamp(key, remote)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The share is off, the file is gone, or the network dropped: keep the copy, try again in 6 hours.
+            }
         }
     }
 
     // ------------------------------------------------------------ writing while streaming
 
     /** Writes a track that is streaming from the start; only one writer per track at a time. */
-    class Writer internal constructor(private val key: String, private val part: File, private val finalFile: File, val size: Long) {
+    class Writer internal constructor(
+        private val key: String,
+        private val part: File,
+        private val finalFile: File,
+        val size: Long,
+        private val modified: Long,
+    ) {
         private val out = RandomAccessFile(part, "rw")
         var written = 0L
             private set
@@ -182,6 +250,7 @@ object MusicCache {
             dead = true
             try { out.close() } catch (_: Exception) {}
             if (written == size && size > 0 && part.renameTo(finalFile)) {
+                MusicCache.writeStamp(key, CacheStamp.Stamp(size, modified))
                 MusicCache.done(key, finalFile)
             } else {
                 part.delete()
@@ -202,13 +271,14 @@ object MusicCache {
         synchronized(writing) { writing.remove(key) }
     }
 
-    fun beginWrite(uri: Uri, size: Long): Writer? {
+    /** [modified] = when the file was last changed on the share (-1 when unknown), kept with the copy (MC-1). */
+    fun beginWrite(uri: Uri, size: Long, modified: Long = -1L): Writer? {
         if (!enabled || size <= 0 || size > 1_500L * 1024 * 1024) return null
         val r = root() ?: return null
         val key = keyOf(uri)
         synchronized(writing) { if (!writing.add(key)) return null }
         return try {
-            Writer(key, File(r, "$key.part"), File(r, key), size)
+            Writer(key, File(r, "$key.part"), File(r, key), size, modified)
         } catch (_: Exception) {
             release(key)
             null
@@ -217,6 +287,7 @@ object MusicCache {
 
     /** A track has been saved completely: take its album art out of the file, then keep the cache in size. */
     private fun done(key: String, f: File) {
+        synchronized(lastVerified) { lastVerified[key] = System.currentTimeMillis() }
         scope.launch {
             try {
                 if (artFile("t$key")?.exists() != true) {
@@ -251,7 +322,7 @@ object MusicCache {
             if (cached(uri) != null) return@launch
             val opened = try { SmbDataSource.openRemote(uri) } catch (e: Exception) { return@launch }
             val (file, size) = opened
-            val w = beginWrite(uri, size)
+            val w = beginWrite(uri, size, SmbDataSource.mtimeOf(file))
             if (w == null) {
                 try { file.close() } catch (_: Exception) {}
                 return@launch
@@ -307,6 +378,9 @@ object MusicCache {
             }
         } catch (_: Exception) {
             false
+        } catch (_: OutOfMemoryError) {
+            // MC-2: a cover too big for the memory left is skipped instead of closing the app.
+            false
         } finally {
             try { tmp?.delete() } catch (_: Exception) {}
         }
@@ -315,11 +389,16 @@ object MusicCache {
     private fun loadArt(name: String, px: Int): Bitmap? {
         val f = artFile(name) ?: return null
         if (!f.exists()) return null
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(f.path, o)
-        var s = 1
-        while (o.outWidth / (s * 2) >= px && o.outHeight / (s * 2) >= px) s *= 2
-        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+        return try {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.path, o)
+            var s = 1
+            while (o.outWidth / (s * 2) >= px && o.outHeight / (s * 2) >= px) s *= 2
+            BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+        } catch (_: OutOfMemoryError) {
+            // MC-2: no cover this time rather than a crash.
+            null
+        }
     }
 
     /** Art saved for this track or its folder; null when there is none (yet). No network. */
