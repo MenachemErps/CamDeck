@@ -379,7 +379,7 @@ object AutoBackup {
         }
         // The settings in use are the user's again: the red warning goes away and automatic backups resume.
         Prefs.clearLoadFailed()
-        // Newer settings (older backups don't have them; then nothing changes).
+        // Newer settings (older backups don't have them; then nothing changes, except on a brand new install, see below).
         var extrasNote = ""
         val extrasPart = root.optJSONObject("extras")
         if (extrasPart != null) {
@@ -398,7 +398,21 @@ object AutoBackup {
                 (if (restored.homeTiles.isNotEmpty()) " Home layout: ${restored.homeTiles.size} tile(s)."
                 else " This backup has no saved home layout, so the screen is laid out from the classic settings.")
         } else {
-            extrasNote = " This backup has no home layout or newer settings: it was made by an older version."
+            // An old backup has the classic settings but no layout. A tablet whose screen is still the untouched starter screen (a new install)
+            // would otherwise keep that and ignore the restored settings, so it goes back to a layout built from them. A tablet that has
+            // a layout of its own keeps it, as before.
+            var usedClassic = false
+            ExtraPrefs.update { cur ->
+                if (cur.homeTiles == HomeLayout.starter()) {
+                    usedClassic = true
+                    cur.copy(homeTiles = emptyList())
+                } else cur
+            }
+            extrasNote = if (usedClassic) {
+                " This backup has no home layout or newer settings: it was made by an older version, so the screen is laid out from its classic settings."
+            } else {
+                " This backup has no home layout or newer settings: it was made by an older version, so the home screen layout on this tablet was left as it is."
+            }
         }
         val moreNote = root.optJSONObject("more")?.let { applyMore(context, it, parsed.cameras.map { c -> c.id }.toSet()) }.orEmpty()
         EventLog.log("Backup", "Backup restored: ${parsed.cameras.size} cameras, ${parsed.customEvents.size} events")
