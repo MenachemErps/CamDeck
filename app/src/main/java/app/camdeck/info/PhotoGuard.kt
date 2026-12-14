@@ -19,9 +19,12 @@ import kotlin.coroutines.resumeWithException
  * the app, looks at each small thumbnail on the tablet and says whether it shows swimming, bathing and the like. Pictures
  * never leave the tablet for this (ML Kit only sends Google usage statistics about the feature itself).
  *
- * ML Kit gives back every label it is at least [FLOOR] sure of (ordinary ones too: a smile, a dog, a tree). [matches] keeps only
- * the private ones and the app remembers just the yes or no; [describe] returns all of them, for the info line the photo viewer
- * can show (Settings \u2192 Photos \u2192 Picture labels, see [PhotoLabels]).
+ * ML Kit gives back every label it is at least [FLOOR] sure of (ordinary ones too: a smile, a dog, a tree). [matches] decides from them
+ * with the rules chosen in Settings ([PhotoRules], [PhotoCheckPrefs]) and the app remembers just the yes or no; [describe] returns all of
+ * them, for the info line the photo viewer can show (Settings \u2192 Photos \u2192 Picture labels, see [PhotoLabels]).
+ *
+ * The model is a general one (about 400 everyday labels), not a nudity or bath detector: it describes the whole picture, so a close-up
+ * with no tub in it can have no bath word at all. That is what the optional Bare skin rule is for, and why Hide and the private album stay.
  *
  * Off means off: ML Kit's automatic start-up is removed from the manifest, so nothing of it is set up, loaded or run until
  * the check is switched on and a photo list is actually being checked (or the picture labels are switched on and a picture's
@@ -29,16 +32,7 @@ import kotlin.coroutines.resumeWithException
  * ([release]), so it doesn't sit in the tablet's memory.
  */
 object PhotoGuard {
-    /**
-     * Labels that keep a picture off the dashboard (lower case). The first five are on Google's published list for the
-     * bundled model; the rest are matched too in case a model version has them.
-     */
-    private val PRIVATE_LABELS = setOf(
-        "swimwear", "bathing", "bathroom", "wetsuit", "underwater",
-        "swimming", "swimming pool", "pool", "bathtub", "shower",
-    )
-
-    /** Labels at or above this are returned by ML Kit; the user's own level (higher) is applied on top. */
+    /** Labels at or above this are returned by ML Kit; the user's own levels (higher) are applied on top. */
     private const val FLOOR = 0.3f
 
     private val lock = Mutex()
@@ -55,14 +49,23 @@ object PhotoGuard {
         started = true
     }
 
-    /** The private labels found in [bmp] at or above [minConfidence] (0..1). Empty = fine to show. Throws if it couldn't check. */
-    suspend fun matches(context: Context, bmp: Bitmap, minConfidence: Float): List<String> = lock.withLock {
+    /** Why [bmp] is kept off under the rules chosen in Settings ([PhotoCheckPrefs]). Empty = fine to show. Throws if it couldn't check. */
+    suspend fun matches(context: Context, bmp: Bitmap, minConfidence: Float): List<String> {
+        PhotoCheckPrefs.load()
+        return matches(context, bmp, minConfidence, PhotoCheckPrefs.config.value)
+    }
+
+    /**
+     * Why [bmp] is kept off under [rules], with labels of (1) counting at or above [minConfidence] (0..1). Empty = fine to show. Throws if
+     * it couldn't check.
+     */
+    suspend fun matches(context: Context, bmp: Bitmap, minConfidence: Float, rules: PhotoRules.Config): List<String> = lock.withLock {
         start(context)
         val l = labeler ?: ImageLabeling.getClient(
             ImageLabelerOptions.Builder().setConfidenceThreshold(FLOOR).build()
         ).also { labeler = it }
         val labels = l.process(InputImage.fromBitmap(bmp, 0)).awaitTask()
-        labels.filter { it.confidence >= minConfidence && it.text.lowercase() in PRIVATE_LABELS }.map { it.text }
+        PhotoRules.reasons(labels.map { PhotoRules.Label(it.index, it.text, it.confidence) }, minConfidence, rules)
     }
 
     /** Every label of [bmp] at or above [FLOOR], as (text, confidence 0..1), most sure first. Throws if it couldn't look. */
