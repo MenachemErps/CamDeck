@@ -68,17 +68,22 @@ data class Place(val name: String, val detail: String, val lat: Double, val lon:
  * If the chosen source fails, Open-Meteo is used and the detail view says so.
  *
  * Every source is turned into the same Weather object, then cleaned up the same way: a rain or
- * snow icon is only kept when rain is actually likely (see [clean]).
+ * snow icon is only kept when rain is actually likely (see [clean]). The decisions that don't need the network (word -> icon, a day's
+ * icon from its parts, feels like, missing numbers) are in [WeatherRules], which is unit tested.
  *
  * Day or night (sun or moon icon): the Weather Service's "daytime" flag means 6 AM to 6 PM, not the real sun, so a
  * clear December evening at 5 PM showed a sun and a clear July evening at 7 PM a moon. Its hours and "now" are now
  * judged by the calculated sunrise and sunset ([SunCalc.isDaylight]). For every source, "now" is checked again against
  * today's sunrise and sunset each time the forecast is cleaned up, so a forecast saved in daylight doesn't keep its sun
- * after dark when the app restarts.
+ * after dark when the app restarts. A refresh that fails cleans up the forecast already shown again, so the sun goes at sunset and
+ * yesterday leaves the list even while the source can't be reached.
  *
  * Hours: every hour the source gives is kept, up to [MAX_HOURS] (Open-Meteo: 10 days, the Weather
  * Service: about 7, Google: 24 because each extra page is a billed call), so tapping a day in the
  * forecast can show that day's hours. The hourly strips on screen still show only the next 48.
+ *
+ * Times: every source is read in the tablet's time zone. Open-Meteo is asked for it by name ([WeatherRules.openMeteoZone]); before,
+ * it answered in the town's zone, so a town elsewhere had its hours, today and sunset off by the difference.
  *
  * Addresses are built as SCHEME + HOST + path from separate pieces: the upload path rewrites
  * anything that looks like a full web address inside a string template.
@@ -127,6 +132,14 @@ object WeatherRepository {
         }
     }
 
+    /** After a failed refresh: the forecast already shown is cleaned up again for the current time (sun or moon, past days). */
+    private fun recleanShown() {
+        try {
+            _state.value?.let { _state.value = clean(it) }
+        } catch (_: Exception) {
+        }
+    }
+
     suspend fun refresh(s: AppSettings) {
         loadCache()
         val lat = s.weatherLat ?: return
@@ -149,6 +162,7 @@ object WeatherRepository {
             EventLog.log("Weather", "${s.weatherSource.short} failed: ${e.message}")
             if (s.weatherSource == WeatherSource.OPEN_METEO) {
                 _error.value = e.message ?: "Weather unavailable"
+                recleanShown()
                 return
             }
             try {
@@ -158,6 +172,7 @@ object WeatherRepository {
             } catch (e2: Exception) {
                 _error.value = e2.message ?: "Weather unavailable"
                 EventLog.log("Weather", "Open-Meteo fallback failed: ${e2.message}")
+                recleanShown()
                 return
             }
         }
@@ -174,14 +189,24 @@ object WeatherRepository {
 
     private suspend fun fetchOpenMeteo(s: AppSettings, lat: Double, lon: Double, now: Long): Weather {
         val unit = if (s.fahrenheit) "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch" else "&wind_speed_unit=kmh"
-        val url = SCHEME + FORECAST_HOST + "/v1/forecast" +
+        fun url(zone: String) = SCHEME + FORECAST_HOST + "/v1/forecast" +
             "?latitude=" + fmt(lat) + "&longitude=" + fmt(lon) +
             "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day" +
             "&hourly=temperature_2m,weather_code,precipitation_probability,precipitation,is_day" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum," +
             "uv_index_max,wind_speed_10m_max,sunrise,sunset" +
-            "&timezone=auto&forecast_days=10" + unit
-        val body = NetUtil.httpGet(url)
+            "&timezone=" + URLEncoder.encode(zone, "UTF-8") + "&forecast_days=10" + unit
+        val zone = WeatherRules.openMeteoZone(try { ZoneId.systemDefault().id } catch (_: Exception) { null })
+        val body = try {
+            NetUtil.httpGet(url(zone))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A zone name Open-Meteo doesn't know: ask again in the town's own zone, as before.
+            if (zone == "auto") throw e
+            EventLog.log("Weather", "Open-Meteo refused the time zone $zone (${e.message}); using the town's")
+            NetUtil.httpGet(url("auto"))
+        }
         val w = parse(JSONObject(body), s.fahrenheit, now)
         // A failed save (storage full) must not throw away the forecast that just arrived.
         try {
@@ -193,6 +218,9 @@ object WeatherRepository {
     }
 
     // ---------------------------------------------------------------- National Weather Service
+
+    private fun nwsPct(p: JSONObject): Int =
+        p.optJSONObject("probabilityOfPrecipitation")?.let { if (it.isNull("value")) 0 else it.optInt("value") } ?: 0
 
     private suspend fun fetchNws(s: AppSettings, lat: Double, lon: Double, now: Long): Weather {
         val headers = mapOf("User-Agent" to UA, "Accept" to "application/geo+json")
@@ -211,10 +239,9 @@ object WeatherRepository {
         for (i in 0 until hourly.length()) {
             val p = hourly.getJSONObject(i)
             val t = OffsetDateTime.parse(p.getString("startTime")).atZoneSameInstant(zone).toLocalDateTime()
-            val pct = p.optJSONObject("probabilityOfPrecipitation")?.let { if (it.isNull("value")) 0 else it.optInt("value") } ?: 0
             // The middle of the hour decides: the hour of sunset shows the sun only if most of it is still light.
             val day = SunCalc.isDaylight(t.plusMinutes(30), lat, lon) ?: p.optBoolean("isDaytime", true)
-            hours += HourForecast(t, nwsCode(p.optString("shortForecast")), p.optDouble("temperature"), pct, day, -1.0)
+            hours += HourForecast(t, WeatherRules.nwsCode(p.optString("shortForecast")), p.optDouble("temperature"), nwsPct(p), day, -1.0)
             if (hours.size >= MAX_HOURS) break
         }
         // Daily periods come as day / night pairs ("Tonight" first in the evening).
@@ -228,23 +255,27 @@ object WeatherRepository {
             val day = ps.firstOrNull { it.optBoolean("isDaytime") }
             val night = ps.firstOrNull { !it.optBoolean("isDaytime") }
             val main = day ?: night!!
-            val pct = ps.maxOf { p -> p.optJSONObject("probabilityOfPrecipitation")?.let { if (it.isNull("value")) 0 else it.optInt("value") } ?: 0 }
+            val pct = ps.maxOf { nwsPct(it) }
             // Today after dark only has "Tonight": use the hourly temperatures still to come for the high.
             val hoursToday = hours.filter { it.time.toLocalDate() == d }.map { it.temp }
             val max = day?.optDouble("temperature") ?: hoursToday.maxOrNull() ?: main.optDouble("temperature")
             val min = night?.optDouble("temperature") ?: hoursToday.minOrNull() ?: main.optDouble("temperature")
-            DayForecast(d, nwsCode(main.optString("shortForecast")), max, min, pct, -1.0)
+            // A dry day with a wet night shows the night's rain, not a sun next to its chance (the Weather Service has no amounts: 40%).
+            val others = if (day != null && night != null) listOf(WeatherRules.nwsCode(night.optString("shortForecast")) to (nwsPct(night) >= 40)) else emptyList()
+            DayForecast(d, WeatherRules.dayCode(WeatherRules.nwsCode(main.optString("shortForecast")), others), max, min, pct, -1.0)
         }
         val first = hours.firstOrNull()
         val windText = hourly.optJSONObject(0)?.optString("windSpeed").orEmpty()
         val wind = Regex("""\d+""").findAll(windText).map { it.value.toDouble() }.maxOrNull() ?: 0.0
+        val temp = first?.temp ?: Double.NaN
         // NWS has no sunrise/sunset: take them from today's zmanim when loaded, otherwise calculate
         // them on the tablet (before, they stayed empty until the next refresh after the zmanim).
         val today = LocalDate.now()
         val z = DailyZmanim.state.value.day?.takeIf { it.date == today }
         return Weather(
-            temp = first?.temp ?: 0.0,
-            feelsLike = first?.temp ?: 0.0,
+            temp = temp,
+            // The Weather Service gives no feels-like; worked out with its own wind chill / heat index formulas.
+            feelsLike = WeatherRules.feelsLike(temp, wind, humidity, s.fahrenheit),
             code = first?.code ?: 3,
             isDay = SunCalc.isDaylight(LocalDateTime.now(), lat, lon) ?: first?.isDay ?: true,
             wind = wind,
@@ -260,30 +291,6 @@ object WeatherRepository {
         )
     }
 
-    /** NWS short forecast text ("Chance Light Rain", "Mostly Sunny") -> WMO weather code. */
-    private fun nwsCode(text: String): Int {
-        val t = text.lowercase(Locale.US)
-        return when {
-            "thunder" in t -> 95
-            "freezing" in t || "sleet" in t -> 66
-            "snow" in t || "flurr" in t -> if ("light" in t || "chance" in t) 71 else 73
-            "drizzle" in t -> 53
-            "showers" in t -> if ("heavy" in t) 82 else 80
-            "rain" in t -> when {
-                "heavy" in t -> 65
-                "light" in t || "chance" in t || "slight" in t -> 61
-                else -> 63
-            }
-            "fog" in t || "haze" in t || "smoke" in t -> 45
-            "mostly cloudy" in t || "considerable cloud" in t -> 3
-            "partly" in t -> 2
-            "mostly sunny" in t || "mostly clear" in t -> 1
-            "cloudy" in t || "overcast" in t -> 3
-            "sunny" in t || "clear" in t || "fair" in t -> 0
-            else -> 2
-        }
-    }
-
     // ---------------------------------------------------------------- Google Weather API
 
     private suspend fun fetchGoogle(s: AppSettings, lat: Double, lon: Double, now: Long): Weather {
@@ -294,6 +301,7 @@ object WeatherRepository {
         val zone = ZoneId.systemDefault()
         fun local(ts: String?): LocalDateTime? =
             try { if (ts.isNullOrBlank()) null else Instant.parse(ts).atZone(zone).toLocalDateTime() } catch (_: Exception) { null }
+        fun code(part: JSONObject?): Int = WeatherRules.googleCode(part?.optJSONObject("weatherCondition")?.optString("type").orEmpty())
 
         val cur = JSONObject(NetUtil.httpGet(base + "/currentConditions:lookup?" + q))
         // 24 hours (one page = one billable call). 3 calls per refresh, every 20 minutes, is about
@@ -306,8 +314,8 @@ object WeatherRepository {
             val t = local(h.optJSONObject("interval")?.optString("startTime")) ?: continue
             val pr = h.optJSONObject("precipitation")
             hours += HourForecast(
-                t, googleCode(h.optJSONObject("weatherCondition")?.optString("type").orEmpty()),
-                h.optJSONObject("temperature")?.optDouble("degrees") ?: 0.0,
+                t, code(h),
+                h.optJSONObject("temperature")?.optDouble("degrees") ?: Double.NaN,
                 pr?.optJSONObject("probability")?.optInt("percent", 0) ?: 0,
                 h.optBoolean("isDaytime", true),
                 pr?.optJSONObject("qpf")?.optDouble("quantity", 0.0) ?: 0.0,
@@ -319,15 +327,19 @@ object WeatherRepository {
         for (i in 0 until dArr.length()) {
             val d = dArr.getJSONObject(i)
             val dd = d.optJSONObject("displayDate") ?: continue
-            val date = LocalDate.of(dd.optInt("year"), dd.optInt("month"), dd.optInt("day"))
+            val date = try { LocalDate.of(dd.optInt("year"), dd.optInt("month"), dd.optInt("day")) } catch (_: Exception) { continue }
             val dayPart = d.optJSONObject("daytimeForecast")
             val nightPart = d.optJSONObject("nighttimeForecast")
             val sun = d.optJSONObject("sunEvents")
+            // A dry day with a wet night shows the night's rain, not a sun next to its chance.
+            val others = if (dayPart != null && nightPart != null)
+                listOf(code(nightPart) to rainWorthShowing(gPct(nightPart), gQpf(nightPart), s.fahrenheit)) else emptyList()
             days += DayForecast(
                 date = date,
-                code = googleCode((dayPart ?: nightPart)?.optJSONObject("weatherCondition")?.optString("type").orEmpty()),
-                max = d.optJSONObject("maxTemperature")?.optDouble("degrees") ?: 0.0,
-                min = d.optJSONObject("minTemperature")?.optDouble("degrees") ?: 0.0,
+                code = WeatherRules.dayCode(code(dayPart ?: nightPart), others),
+                // Missing = NaN, so the clean-up takes it from the hours instead of showing 0°.
+                max = d.optJSONObject("maxTemperature")?.optDouble("degrees") ?: Double.NaN,
+                min = d.optJSONObject("minTemperature")?.optDouble("degrees") ?: Double.NaN,
                 precipPct = maxOf(gPct(dayPart), gPct(nightPart)),
                 precipAmount = gQpf(dayPart) + gQpf(nightPart),
                 uvMax = (dayPart?.optInt("uvIndex", 0) ?: 0).toDouble(),
@@ -338,9 +350,9 @@ object WeatherRepository {
         }
         val today = days.firstOrNull { it.date == LocalDate.now() }
         return Weather(
-            temp = cur.optJSONObject("temperature")?.optDouble("degrees") ?: 0.0,
-            feelsLike = cur.optJSONObject("feelsLikeTemperature")?.optDouble("degrees") ?: 0.0,
-            code = googleCode(cur.optJSONObject("weatherCondition")?.optString("type").orEmpty()),
+            temp = cur.optJSONObject("temperature")?.optDouble("degrees") ?: Double.NaN,
+            feelsLike = cur.optJSONObject("feelsLikeTemperature")?.optDouble("degrees") ?: Double.NaN,
+            code = code(cur),
             isDay = cur.optBoolean("isDaytime", true),
             wind = cur.optJSONObject("wind")?.optJSONObject("speed")?.optDouble("value", 0.0) ?: 0.0,
             humidity = cur.optInt("relativeHumidity", 0),
@@ -359,29 +371,7 @@ object WeatherRepository {
 
     private fun gQpf(p: JSONObject?): Double = p?.optJSONObject("precipitation")?.optJSONObject("qpf")?.optDouble("quantity", 0.0) ?: 0.0
 
-    /** Google condition type ("MOSTLY_CLOUDY", "LIGHT_RAIN"...) -> WMO weather code. */
-    private fun googleCode(type: String): Int {
-        val t = type.uppercase(Locale.US)
-        return when {
-            "THUNDER" in t -> 95
-            "HAIL" in t -> 96
-            "FREEZING" in t || "SLEET" in t || "ICE" in t -> 66
-            "SNOW" in t -> if ("LIGHT" in t || "CHANCE" in t || "SCATTERED" in t) 71 else if ("HEAVY" in t) 75 else 73
-            "SHOWER" in t -> if ("HEAVY" in t) 82 else 80
-            "RAIN" in t -> if ("HEAVY" in t) 65 else if ("LIGHT" in t || "CHANCE" in t || "SCATTERED" in t) 61 else 63
-            "DRIZZLE" in t -> 53
-            "FOG" in t || "HAZE" in t -> 45
-            t == "CLEAR" -> 0
-            t == "MOSTLY_CLEAR" -> 1
-            t == "PARTLY_CLOUDY" -> 2
-            "CLOUDY" in t -> 3
-            else -> 2
-        }
-    }
-
     // ---------------------------------------------------------------- shared clean-up
-
-    private fun isWet(code: Int) = code in 51..67 || code in 71..86 || code in 95..99
 
     /**
      * Is it light now, by the forecast's own sunrise and sunset for today? When those aren't today's (an old saved
@@ -399,21 +389,27 @@ object WeatherRepository {
     /**
      * Weather models often mark a whole day (or hour) as "rain" for a trace that never reaches the
      * ground. A rain/snow icon is kept only when [rainWorthShowing]; otherwise it becomes cloudy.
-     * "Now" is checked against the next two hours, and today against the hours still to come.
-     * Day or night for "now" is checked against today's sunrise and sunset ([dayNow]).
+     * "Now" is checked against the next two hours, and today against the hours left today (it was the next 24, so late in the evening
+     * tomorrow morning's rain decided today's icon). Day or night for "now" is checked against today's sunrise and sunset ([dayNow]).
+     * Missing numbers and past days are taken out first ([WeatherRules.sanitize]).
      */
-    private fun clean(w: Weather): Weather {
-        val hours = w.hours.map { h -> if (isWet(h.code) && !rainWorthShowing(h.precipPct, h.precipAmount, w.fahrenheit)) h.copy(code = 3) else h }
-        val wh = w.copy(hours = hours)
+    private fun clean(raw: Weather): Weather {
+        val nowTime = LocalDateTime.now()
+        val w = WeatherRules.sanitize(raw, nowTime.toLocalDate())
+        val hours = w.hours.map { h -> if (WeatherRules.isWet(h.code) && !rainWorthShowing(h.precipPct, h.precipAmount, w.fahrenheit)) h.copy(code = 3) else h }
         val days = w.days.map { d ->
-            val today = d.date == LocalDate.now()
-            val pct = if (today) rainChanceAhead(wh, 24) else d.precipPct
-            val amt = if (today) rainAmountAhead(wh, 24) else d.precipAmount
-            if (isWet(d.code) && !rainWorthShowing(pct, amt, w.fahrenheit)) d.copy(code = 3) else d
+            val left = if (d.date == nowTime.toLocalDate()) WeatherRules.restOfToday(hours, nowTime) else null
+            val pct = left?.first ?: d.precipPct
+            val amt = left?.second ?: d.precipAmount
+            // Today's chance is the one for the hours left, the same the icon is judged on (it was the whole day's, so a dry
+            // evening could show a cloud next to the morning's 80%). The amount stays the day's total.
+            val code = if (WeatherRules.isWet(d.code) && !rainWorthShowing(pct, amt, w.fahrenheit)) 3 else d.code
+            d.copy(code = code, precipPct = pct)
         }
+        val wh = w.copy(hours = hours)
         val nowPct = rainChanceAhead(wh, 2)
         val nowAmt = rainAmountAhead(wh, 2)
-        val code = if (isWet(w.code) && !rainWorthShowing(nowPct, nowAmt, w.fahrenheit)) 3 else w.code
+        val code = if (WeatherRules.isWet(w.code) && !rainWorthShowing(nowPct, nowAmt, w.fahrenheit)) 3 else w.code
         return w.copy(hours = hours, days = days, code = code, isDay = dayNow(w), condText = if (code != w.code) "" else w.condText)
     }
 
