@@ -73,6 +73,8 @@ private val LINE_COLOR = Color(0xFFFFB74D)
  * camera until switched on here. Zones and a trip line are drawn on a picture of the camera: "Get a picture now" opens the camera
  * for a few seconds and takes one ([MotionPictureGrab]); the detector also saves one by itself, once a minute, while the camera is
  * on the home screen. Below the cameras, "What moved" holds the three optional ML Kit switches ([MotionAiCard]).
+ * What the detection strip does with what is found (the side, how long it is kept, how many show, the close time, UniFi against this tablet) is on the
+ * Detections page ([DetectionsSettings]), the same for both sources: it used to be repeated here only while UniFi was off.
  */
 @Composable
 fun MotionDetectionSettings(s: AppSettings) {
@@ -80,7 +82,6 @@ fun MotionDetectionSettings(s: AppSettings) {
     remember { LocalMotionPrefs.init(context); ProtectPrefs.init(context) }
     val all by LocalMotionPrefs.config.collectAsState()
     val status by LocalMotion.status.collectAsState()
-    val protect by ProtectPrefs.config.collectAsState()
     SectionHeader(
         "Movement detection on this tablet",
         "Optional. For cameras that aren't UniFi Protect: CamDeck watches the live picture for movement in zones you draw, or something crossing a line, and shows it in the detection strip."
@@ -93,12 +94,7 @@ fun MotionDetectionSettings(s: AppSettings) {
         key(cam.id) { MotionCameraCard(cam, s, all[cam.id] ?: MotionCamera(), status[cam.id].orEmpty()) }
     }
     if (all.values.any { it.enabled }) MotionAiCard()
-    if (!protect.enabled && all.values.any { it.enabled }) {
-        SettingsCard {
-            Text("Detection strip", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            DetectionStripSettings()
-        }
-    }
+    Hint("The detection strip itself (which side it is on, how many detections show, how long they are kept, the one-visit option, and what to do when UniFi and this tablet both see the same moment) is set once for both sources under Settings \u2192 Cameras \u2192 Detections.")
 }
 
 /**

@@ -105,7 +105,8 @@ private fun SettingsSearchField(query: String, onChange: (String) -> Unit, modif
  *
  * A page is one of the composables below. A page that was part of a longer one (the Cameras, Calendar, Weather and Always on pages) was cut out
  * of it without changing what it shows or does. One exception on purpose: the town search is on the Weather page again, as well as on the Location
- * page, because the weather tile and the lighting screens tell people to "pick your town in Settings \u2192 Weather".
+ * page, because the weather tile and the lighting screens tell people to "pick your town in Settings \u2192 Weather". The Detections page ([DetectionsSettings])
+ * holds what the UniFi page and the movement page used to share or repeat.
  */
 @Composable
 fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () -> Unit) {
@@ -188,6 +189,7 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                         SettingsPage.COLORS -> ColorSettings()
                         SettingsPage.WIDGETS -> WidgetsSection(activity, settings)
                         SettingsPage.CAMERAS -> CamerasSection(settings)
+                        SettingsPage.DETECTIONS -> DetectionsSettings(settings)
                         SettingsPage.UNIFI -> ProtectEventsSettings(settings)
                         SettingsPage.MOTION -> MotionDetectionSettings(settings)
                         SettingsPage.PIP -> PipSettings(settings)
@@ -265,7 +267,7 @@ private fun CamerasSection(s: AppSettings) {
         ThinDivider()
         SwitchRow("Show camera name and LIVE badge", null, s.showCameraLabels) { v -> Prefs.update { it.copy(showCameraLabels = v) } }
     }
-    Hint("UniFi Protect detections, movement detection on this tablet and the small second camera each have their own page under Cameras.")
+    Hint("The detection strip and the settings it shares between UniFi Protect and movement detection on this tablet are on the Detections page. UniFi Protect, movement detection on this tablet and the small second camera each have their own page under Cameras as well.")
     editing?.let { cam ->
         CameraEditDialog(cam, s.cameras.none { it.id == cam.id }, onSave = { updated ->
             Prefs.update { st ->

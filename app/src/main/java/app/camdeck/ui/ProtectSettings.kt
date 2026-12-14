@@ -34,8 +34,10 @@ import app.camdeck.protect.ProtectPrefs
 import kotlinx.coroutines.launch
 
 /**
- * Settings \u2192 Cameras \u2192 UniFi detections. Optional and off by default. The movement-detection card and the small-second-camera card used to be
- * drawn at the end of this one; each has its own page under Cameras now ([MotionDetectionSettings], [PipSettings], see SettingsScreen).
+ * Settings \u2192 Cameras \u2192 UniFi detections. Optional and off by default. Only what belongs to the connection to UniFi Protect is here: the console, the
+ * key, the live status, People only, the certificate, which Protect camera goes with each CamDeck camera, and adding cameras from Protect. How the strip
+ * looks and behaves (side, keep time, how many, close time, one visit, UniFi against the tablet) is on the Detections page ([DetectionsSettings]), shared with
+ * movement detection on this tablet; the movement-detection card and the small-second-camera card have their own pages as well.
  */
 @Composable
 fun ProtectEventsSettings(s: AppSettings) {
@@ -100,10 +102,7 @@ fun ProtectEventsSettings(s: AppSettings) {
             SwitchRow("People only", "Off: also vehicles, animals, packages, doorbell rings and plain motion.", cfg.peopleOnly) { v ->
                 ProtectPrefs.update { it.copy(peopleOnly = v) }
             }
-            DetectionStripSettings()
-            Hint("Tap a detection to see it larger. The big picture closes by itself after the time above, or tap it to close it sooner.")
-            ThinDivider()
-            DetectionGroupSettings()
+            Hint("Which side the strip is on, how many detections show, how long they are kept, when the big picture closes, what to do when Protect sends several detections for one visit, and what to do when UniFi and this tablet both see the same moment are on the Detections page (Settings \u2192 Cameras \u2192 Detections).")
             ThinDivider()
             SwitchRow("Accept the console's own certificate", "UniFi consoles use a self-signed certificate. Turn off only if yours has a trusted one.", cfg.trustSelfSigned) { v ->
                 ProtectPrefs.update { it.copy(trustSelfSigned = v) }

@@ -52,6 +52,8 @@ import app.camdeck.motion.LocalMotionPrefs
 import app.camdeck.motion.MotionAiPrefs
 import app.camdeck.motion.MotionEngine
 import app.camdeck.protect.Detection
+import app.camdeck.protect.DetectionCrossMerge
+import app.camdeck.protect.DetectionCrossPrefs
 import app.camdeck.protect.DetectionFocus
 import app.camdeck.protect.DetectionGroupPrefs
 import app.camdeck.protect.DetectionLimits
@@ -172,13 +174,20 @@ private fun ScrollBackToTop(scroll: ScrollState, afterMs: Long) {
  * is switched on for the camera. Up to 30 are shown (Settings, "Most shown at once"), kept for up to 24 hours ("Keep each detection for");
  * the column scrolls, starts [STRIP_TOP] below the top, and scrolls back to the newest by itself after the same time the big picture takes
  * to close ([ScrollBackToTop]). Tap one to see it larger; tap again to close it, or it closes by itself after the
- * "close the big picture after" setting (30 s by default). Hidden on small tiles and when there's nothing recent.
+ * "close the big picture after" setting (30 s by default). Hidden on small tiles and when there's nothing recent. The settings of all of this are
+ * on Settings \u2192 Cameras \u2192 Detections.
  *
- * One picture per visit (Settings \u2192 Cameras \u2192 UniFi detections): when Protect sends several detections of one camera for one visit,
+ * One picture per visit (Settings \u2192 Cameras \u2192 Detections): when Protect sends several detections of one camera for one visit,
  * the strip can show all of them (the default), only the first or only the latest (app.camdeck.protect.DetectionGrouping). That is applied to
  * the UniFi detections before the list is cut to "Most shown at once", so with one picture per visit that number counts visits, not
  * pictures. A chosen detection that has no picture takes the picture of its neighbour in the same visit ([collapseDetections]).
- * Detections the tablet found itself are never combined.
+ * Detections the tablet found itself are never combined with each other.
+ *
+ * One picture per moment when both are on ([DetectionCrossMerge], Settings \u2192 Cameras \u2192 Detections): a UniFi detection and a detection this
+ * tablet found for the camera within a few seconds of each other are one moment and only one of them is shown. That is done on what the tile
+ * shows, after UniFi's own visits are combined and before the list is cut, and only when the UniFi detections on the tile are known to be about
+ * this camera (it is linked to one Protect camera, or the console has only one): with several Protect cameras and "all cameras" chosen, an event
+ * of another camera could wrongly hide this camera's detection, so nothing is compared then.
  *
  * With "Zoom the small picture onto the movement" on (Settings \u2192 Cameras \u2192 What moved), a thumbnail of a detection the tablet found
  * shows the part of the picture where the movement is; the big picture is always the whole frame.
@@ -192,7 +201,7 @@ private fun ScrollBackToTop(scroll: ScrollState, afterMs: Long) {
 @Composable
 fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    remember { LocalMotionPrefs.init(context); MotionAiPrefs.load(); DetectionGroupPrefs.load(); true }
+    remember { LocalMotionPrefs.init(context); MotionAiPrefs.load(); DetectionGroupPrefs.load(); DetectionCrossPrefs.load(); true }
     val cfg by ProtectPrefs.config.collectAsState()
     val all by ProtectEvents.detections.collectAsState()
     val local by LocalMotion.detections.collectAsState()
@@ -200,6 +209,10 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
     val ai by MotionAiPrefs.config.collectAsState()
     val groupMode by DetectionGroupPrefs.mode.collectAsState()
     val groupSec by DetectionGroupPrefs.windowSec.collectAsState()
+    val cross by DetectionCrossPrefs.on.collectAsState()
+    val crossSec by DetectionCrossPrefs.windowSec.collectAsState()
+    val crossPick by DetectionCrossPrefs.pick.collectAsState()
+    val protectCams by ProtectEvents.cameras.collectAsState()
     val motionOn = motion[cameraId]?.enabled == true
     DisposableEffect(cameraId, motionOn) {
         val stop = if (motionOn) MotionEngine.attach(context.applicationContext, cameraId) else null
@@ -210,14 +223,23 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
     val closeAfterMs = cfg.closeSeconds.coerceIn(5, 300) * 1000L
     ScrollBackToTop(scroll, closeAfterMs)
     val link = cfg.linkFor(cameraId)
-    val items = remember(all, local, cfg, cameraId, motionOn, groupMode, groupSec) {
+    val items = remember(all, local, cfg, cameraId, motionOn, groupMode, groupSec, cross, crossSec, crossPick, protectCams) {
         val fromProtect = if (!cfg.ready || link.isEmpty()) emptyList() else all.filter {
             (link == "*" || it.cameraId == link) && (!cfg.peopleOnly || it.person)
         }
         // One picture per visit is decided before the list is cut to the "Most shown at once" number, so that number counts visits.
         val visits = collapseDetections(fromProtect, groupMode, groupSec)
         val fromTablet = if (motionOn) local.filter { it.cameraId == LocalMotion.detectionCameraId(cameraId) } else emptyList()
-        (visits + fromTablet).sortedByDescending { it.at }.take(cfg.maxShown.coerceIn(1, DetectionLimits.MAX_SHOWN))
+        // One picture per moment when UniFi and this tablet both saw it, only when the UniFi detections here are known to be this camera's.
+        val shown = if (cross && motionOn && DetectionCrossMerge.canMatch(link, protectCams.size)) {
+            DetectionCrossMerge.merge(
+                visits, fromTablet, crossSec, crossPick, { it.at }, { it.image != null },
+                { chosen, donor -> chosen.copy(image = donor.image, imageFailed = false) },
+            )
+        } else {
+            visits + fromTablet
+        }
+        shown.sortedByDescending { it.at }.take(cfg.maxShown.coerceIn(1, DetectionLimits.MAX_SHOWN))
     }
     if (items.isEmpty()) return
     val manyCameras = remember(items) { items.map { it.cameraId }.distinct().size > 1 }
