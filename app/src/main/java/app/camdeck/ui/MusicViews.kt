@@ -41,12 +41,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -115,6 +118,9 @@ import androidx.compose.ui.geometry.Size as GSize
 // The music tile, the big player, Bluetooth and settings. Elsewhere: the Library tab in MusicLibrary.kt, its rows in MusicRows.kt,
 // Up next in MusicQueue.kt, the Home grid in MusicHome.kt, the folder browser in MusicBrowser.kt and MusicFolders.kt, and
 // Go to album / artist / folder in MusicNav.kt.
+//
+// Material 3 (Dec 14): previous and next are tonal icon buttons around the filled play button; the chips under them show a check while on; the
+// Bluetooth devices are rounded list items; the title is the title-large role; the tile has the same 28 dp corner as the other tiles.
 
 // ------------------------------------------------------------------ small helpers
 
@@ -258,6 +264,17 @@ private fun LockBanner(until: LocalDateTime, modifier: Modifier = Modifier) {
 internal fun trackSub(t: MusicPlayer.Track): String =
     (if (t.isNetwork) "\uD83C\uDF10 " else "") + listOf(t.artist, t.album).filter { it.isNotBlank() }.distinct().joinToString(" \u00B7 ")
 
+/** A Material 3 filter chip for the player's toggles: filled with the secondary container and a check while it is on. */
+@Composable
+private fun MpChip(selected: Boolean, onClick: () -> Unit, label: String, enabled: Boolean = true) {
+    FilterChip(
+        selected = selected, onClick = onClick, label = { Text(label) }, enabled = enabled,
+        leadingIcon = if (selected) {
+            { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(FilterChipDefaults.IconSize)) }
+        } else null
+    )
+}
+
 // ------------------------------------------------------------------ the tile
 
 /**
@@ -279,7 +296,7 @@ fun MusicCard(compact: Boolean, modifier: Modifier) {
     var open by remember { mutableStateOf(false) }
     if (open) MusicDialog { open = false }
     val cs = MaterialTheme.colorScheme
-    PanelCard(modifier.clip(RoundedCornerShape(20.dp)).clickable { open = true }, padding = 12.dp) {
+    PanelCard(modifier.clip(MaterialTheme.shapes.extraLarge).clickable { open = true }, padding = 12.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             MpArt(st.current, if (compact) 44.dp else 56.dp, Modifier.alpha(if (locked) 0.5f else 1f))
             Spacer(Modifier.width(12.dp))
@@ -469,18 +486,18 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
             MpArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
             Spacer(Modifier.height(16.dp))
             Text(
-                Bidi.ltrLine(title), color = cs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                Bidi.ltrLine(title), color = cs.onSurface, style = MaterialTheme.typography.titleLarge,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
             )
-            Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (cur != null) MpGoToLinks(cur, center = true, modifier = Modifier.padding(top = 2.dp))
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 MpArt(cur, artSize, Modifier.alpha(if (locked) 0.5f else 1f))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(Bidi.ltrLine(title), color = cs.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Bidi.ltrLine(title), color = cs.onSurface, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Bidi.ltrLine(sub), color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (cur != null) MpGoToLinks(cur, center = false)
                 }
             }
@@ -496,7 +513,7 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
             horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { MusicPlayer.previous() }, enabled = !locked && cur != null, modifier = Modifier.size(56.dp)) {
+            FilledTonalIconButton(onClick = { MusicPlayer.previous() }, enabled = !locked && cur != null, modifier = Modifier.size(56.dp)) {
                 MpIcon(MpGlyph.PREV, LocalContentColor.current, Modifier.size(32.dp))
             }
             FilledIconButton(
@@ -511,17 +528,17 @@ private fun MpNowPlaying(big: Boolean, artSize: Dp, modifier: Modifier) {
             ) {
                 MpIcon(if (st.playing) MpGlyph.PAUSE else MpGlyph.PLAY, LocalContentColor.current, Modifier.size(if (big) 40.dp else 34.dp))
             }
-            IconButton(onClick = { MusicPlayer.next() }, enabled = !locked && cur != null, modifier = Modifier.size(56.dp)) {
+            FilledTonalIconButton(onClick = { MusicPlayer.next() }, enabled = !locked && cur != null, modifier = Modifier.size(56.dp)) {
                 MpIcon(MpGlyph.NEXT, LocalContentColor.current, Modifier.size(32.dp))
             }
         }
         // Shuffle and repeat work for every source: for a Zemer song they are set on Zemer's own queue.
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = st.shuffle, onClick = { MusicPlayer.setShuffle(!st.shuffle) }, label = { Text("Shuffle") }, enabled = !locked)
-            FilterChip(selected = st.repeat != MusicPlayer.Repeat.OFF, onClick = { MusicPlayer.cycleRepeat() }, label = { Text(st.repeat.label) }, enabled = !locked)
-            FilterChip(
-                selected = st.sleepText.isNotBlank(), onClick = { MusicPlayer.cycleSleep() },
-                label = { Text(if (st.sleepText.isBlank()) "\uD83C\uDF19 Sleep timer" else "\uD83C\uDF19 " + st.sleepText) },
+            MpChip(st.shuffle, { MusicPlayer.setShuffle(!st.shuffle) }, "Shuffle", enabled = !locked)
+            MpChip(st.repeat != MusicPlayer.Repeat.OFF, { MusicPlayer.cycleRepeat() }, st.repeat.label, enabled = !locked)
+            MpChip(
+                st.sleepText.isNotBlank(), { MusicPlayer.cycleSleep() },
+                if (st.sleepText.isBlank()) "\uD83C\uDF19 Sleep timer" else "\uD83C\uDF19 " + st.sleepText,
                 enabled = cur != null
             )
         }
@@ -635,7 +652,7 @@ private fun MpBluetooth(modifier: Modifier) {
                     Bidi.ltrLine("Sound goes to: " + (output ?: "the tablet's speaker")),
                     color = cs.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium
                 )
-                Text("Paired", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                Text("Paired", color = cs.primary, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
                 if (devices.isEmpty()) Hint("Nothing paired yet. Tap Find new speakers.")
                 devices.forEach { d ->
                     MpDeviceRow(d, if (d.connected) "Disconnect" else "Connect", busy == d.address) {
@@ -649,7 +666,7 @@ private fun MpBluetooth(modifier: Modifier) {
                     TextButton(onClick = { openBluetoothSettings(context) }) { Text("Bluetooth settings") }
                 }
                 if (found.isNotEmpty()) {
-                    Text("Found nearby", color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                    Text("Found nearby", color = cs.primary, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
                     found.forEach { d -> MpDeviceRow(d, "Pair", busy == d.address) { BluetoothAudio.pair(context, d.address) } }
                 }
                 if (status.isNotBlank()) Text(status, color = cs.onSurfaceVariant, fontSize = 13.sp)
@@ -662,17 +679,21 @@ private fun MpBluetooth(modifier: Modifier) {
     }
 }
 
+/** A Bluetooth device as a Material 3 list item: a rounded container with the icon, the name, its state and the action. */
 @Composable
 private fun MpDeviceRow(d: BluetoothAudio.Dev, action: String, busy: Boolean, onAction: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(cs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Box(
             Modifier.size(36.dp).clip(CircleShape).background(if (d.connected) cs.primary else cs.surfaceContainerHighest),
             contentAlignment = Alignment.Center
         ) { MpIcon(MpGlyph.BT, if (d.connected) cs.onPrimary else cs.onSurfaceVariant, Modifier.size(20.dp)) }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(Bidi.ltrLine(d.name), color = cs.onSurface, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Bidi.ltrLine(d.name), color = cs.onSurface, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 when {
                     d.connected -> "Connected"
@@ -680,7 +701,7 @@ private fun MpDeviceRow(d: BluetoothAudio.Dev, action: String, busy: Boolean, on
                     d.audio -> "Speaker or headphones"
                     else -> "Other device"
                 },
-                color = if (d.connected) cs.primary else cs.onSurfaceVariant, fontSize = 12.sp
+                color = if (d.connected) cs.primary else cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall
             )
         }
         if (busy) CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))

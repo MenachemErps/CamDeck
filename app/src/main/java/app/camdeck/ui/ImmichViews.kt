@@ -109,6 +109,10 @@ private fun rememberPhoto(id: String, bigPx: Int): Bitmap? {
     return b
 }
 
+/**
+ * The photo tile. Material 3 (Dec 14): the same 28 dp corner and plain tonal surface, with no outline, as the clock, weather, zmanim and calendar tiles
+ * (it was the 20 dp corner with a hairline border, the only tile that looked different); the caption uses the title and body type roles.
+ */
 @Composable
 fun ImmichCard(modifier: Modifier) {
     val context = LocalContext.current
@@ -141,8 +145,8 @@ fun ImmichCard(modifier: Modifier) {
     }
     var openId by remember { mutableStateOf<String?>(null) }
     openId?.let { id -> ImmichViewer(id) { openId = null } }
-    val shape = MaterialTheme.shapes.large
-    Box(modifier.clip(shape).background(Palette.Card).border(1.dp, Palette.Stroke, shape)
+    val shape = MaterialTheme.shapes.extraLarge
+    Box(modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
         .clickable(enabled = photos.isNotEmpty(), onClickLabel = "Open photo memories") {
             openId = photos.getOrNull(index.coerceAtMost(photos.lastIndex))?.id
         }) {
@@ -171,14 +175,14 @@ fun ImmichCard(modifier: Modifier) {
                 }
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
-                    .padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Text(headline(p), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text(headline(p), color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val sub = listOf(takenText(p), p.place).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
-                    if (sub.isNotBlank()) Text(sub, color = Color(0xFFEEEEEE), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (sub.isNotBlank()) Text(sub, color = Color(0xFFEEEEEE), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (photos.size > 1) Text("${index.coerceAtMost(photos.lastIndex) + 1} / ${photos.size}", color = Color.White, fontSize = 11.sp,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color(0xB3000000), RoundedCornerShape(50))
-                        .padding(horizontal = 8.dp, vertical = 2.dp))
+                if (photos.size > 1) Text("${index.coerceAtMost(photos.lastIndex) + 1} / ${photos.size}", color = Color.White, style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).background(Color(0xB3000000), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 3.dp))
             }
         }
     }
@@ -204,10 +208,10 @@ private fun KenBurns(p: ImmichMemories.Photo, seconds: Int) {
         bmp?.let {
             Image(it.asImageBitmap(), null, Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }, contentScale = ContentScale.Crop)
         }
-        if (p.isVideo) Row(Modifier.align(Alignment.TopStart).padding(8.dp).background(Color(0xB3000000), RoundedCornerShape(50))
-            .padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (p.isVideo) Row(Modifier.align(Alignment.TopStart).padding(12.dp).background(Color(0xB3000000), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.PlayArrow, null, Modifier.size(14.dp), tint = Color.White)
-            Text("Video still", color = Color.White, fontSize = 11.sp)
+            Text("Video still", color = Color.White, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -228,6 +232,7 @@ fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
  *  - the strip of thumbnails. Tap the photo to hide or show the strip and give the photo more room.
  * Hide asks first, then takes the picture off the dashboard for good ([ImmichMemories.hide]); the viewer moves on to the next one.
  * It is the same for pictures from a folder on a network share or on this tablet.
+ * The window is a Material 3 dialog surface (28 dp corner, the high container color).
  */
 @Composable
 private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
@@ -264,7 +269,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val colors = MaterialTheme.colorScheme
         Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f).trackTouches(), shape = MaterialTheme.shapes.extraLarge,
-            color = colors.surface, contentColor = colors.onSurface) {
+            color = colors.surfaceContainerHigh, contentColor = colors.onSurface) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 640.dp
                 val page = pager.currentPage.coerceIn(0, photos.lastIndex)
@@ -549,7 +554,7 @@ fun ImmichSettings() {
                 Text(privProblem, color = colors.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
             }
             FlowRowSimple(listOf<@Composable () -> Unit>(
-                { OutlinedButton(onClick = {
+                { FilledTonalButton(onClick = {
                     albumBusy = true
                     albumMsg = "Loading albums\u2026"
                     scope.launch {
@@ -574,7 +579,7 @@ fun ImmichSettings() {
             albums?.takeIf { it.isNotEmpty() }?.let { list ->
                 Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(albumScroll)) {
                     list.forEach { a ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(12.dp))
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(16.dp))
                             .background(if (a.id == privAlbum?.id) colors.secondaryContainer else colors.surfaceContainerHighest)
                             .clickable(enabled = !albumBusy) {
                                 albumBusy = true
@@ -585,7 +590,7 @@ fun ImmichSettings() {
                                         albums = null
                                     } finally { albumBusy = false }
                                 }
-                            }.padding(horizontal = 14.dp, vertical = 10.dp),
+                            }.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(a.name, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

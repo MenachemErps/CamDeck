@@ -11,12 +11,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +42,10 @@ import app.camdeck.AppState
 import app.camdeck.music.MusicPlayer
 
 // The rows of the music library and Up next lists, and the A-Z letter bar.
+//
+// Material 3 (Dec 14): these are list items in the Material 3 pattern. The name is the body-large role and the line under it the small variant
+// role; the playing one sits on the secondary container with a 16 dp corner; the menu and the chevron are icons (they were text glyphs); the Play
+// button of an album or an artist is a tonal icon button (it was a text button on every row); the row that goes back has an arrow.
 
 /**
  * One track in a list. Everything it shows comes in as parameters, so a row only redraws when
@@ -62,7 +72,7 @@ internal fun MpTrackRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(if (current) cs.secondaryContainer else Color.Transparent)
             .clickable(enabled = enabled) { onClick() }
             .alpha(if (enabled) 1f else 0.5f)
@@ -70,7 +80,7 @@ internal fun MpTrackRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (asFile) {
-            Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
                 Text("\u266B", color = cs.onSurfaceVariant, fontSize = 20.sp)
             }
         } else {
@@ -79,18 +89,20 @@ internal fun MpTrackRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                Bidi.ltrLine(if (asFile) fileNameOf(t) else t.title), color = if (current) cs.onSecondaryContainer else cs.onSurface, fontSize = 15.sp,
+                Bidi.ltrLine(if (asFile) fileNameOf(t) else t.title), color = if (current) cs.onSecondaryContainer else cs.onSurface,
+                style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             val sub = if (asFile) listOf(t.title, t.artist).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" \u00B7 ") else trackSub(t)
             if (sub.isNotBlank()) Text(
                 Bidi.ltrLine(sub),
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                color = if (current) cs.onSecondaryContainer.copy(alpha = 0.75f) else cs.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
         Spacer(Modifier.width(8.dp))
         if (current && playing) EqBars(cs.primary)
-        else if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, fontSize = 12.sp)
+        else if (t.durationMs > 0) Text(mpTime(t.durationMs), color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         val canAdd = menu && enabled && MusicPlayer.canEnqueue(t)
         val canMove = onMove != null && enabled
         val canRemove = onRemove != null && enabled
@@ -98,7 +110,7 @@ internal fun MpTrackRow(
             Box {
                 var menuOpen by remember { mutableStateOf(false) }
                 IconButton(onClick = { menuOpen = true; AppState.touch() }) {
-                    Text("\u22EE", color = cs.onSurfaceVariant, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = cs.onSurfaceVariant)
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     if (canAdd) {
@@ -129,7 +141,7 @@ internal fun MpEnqueueMenu(tracks: List<MusicPlayer.Track>, enabled: Boolean) {
     Box {
         var open by remember { mutableStateOf(false) }
         IconButton(onClick = { open = true; AppState.touch() }, enabled = enabled) {
-            Text("\u22EE", color = cs.onSurfaceVariant, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = cs.onSurfaceVariant)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(text = { Text("Play next") }, onClick = { open = false; MusicPlayer.enqueueAll(tracks, next = true) })
@@ -139,7 +151,7 @@ internal fun MpEnqueueMenu(tracks: List<MusicPlayer.Track>, enabled: Boolean) {
 }
 
 /**
- * An album with its tracks. Tap the row to open it and choose a song; the Play button plays it from the start; the \u22EE menu has
+ * An album with its tracks. Tap the row to open it and choose a song; the play button plays it from the start; the \u22EE menu has
  * Play next and Add to queue for the whole album. Opening works during the lock too.
  */
 @Composable
@@ -147,22 +159,24 @@ internal fun MpAlbumRow(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpe
     val cs = MaterialTheme.colorScheme
     val first = tracks.first()
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOpen() }.padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen() }.padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         MpArt(first, 56.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(Bidi.ltrLine(first.album.ifBlank { "Unknown album" }), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Bidi.ltrLine(first.album.ifBlank { "Unknown album" }), color = cs.onSurface, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val artist = albumArtistLine(tracks)
             Text(
                 Bidi.ltrLine((if (first.isNetwork) "\uD83C\uDF10 " else "") + "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
-        TextButton(onClick = onPlay, enabled = canPlay) { Text("Play") }
+        FilledTonalIconButton(onClick = onPlay, enabled = canPlay) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = "Play " + first.album.ifBlank { "album" })
+        }
         MpEnqueueMenu(tracks, enabled = canPlay)
-        Text("\u203A", color = cs.onSurfaceVariant, fontSize = 22.sp, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, end = 4.dp))
     }
 }
 
@@ -174,27 +188,29 @@ internal fun albumArtistLine(tracks: List<MusicPlayer.Track>): String =
     tracks.firstOrNull { it.albumArtist.isNotBlank() }?.albumArtist?.trim()
         ?: tracks.map { it.artist.trim() }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
 
-/** An artist with all of their tracks (from the tablet, the shares and Zemer together). Tap to open their albums and singles; Play plays everything. */
+/** An artist with all of their tracks (from the tablet, the shares and Zemer together). Tap to open their albums and singles; the play button plays everything. */
 @Composable
 internal fun MpArtistRow(name: String, tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpen: () -> Unit, onPlay: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val first = tracks.first()
     val albumCount = tracks.map { it.albumId }.distinct().size
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOpen() }.padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen() }.padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         MpArt(first, 56.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(Bidi.ltrLine(name), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Bidi.ltrLine(name), color = cs.onSurface, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "$albumCount ${if (albumCount == 1) "album" else "albums"} \u00B7 ${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}",
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
-        TextButton(onClick = onPlay, enabled = canPlay) { Text("Play") }
-        Text("\u203A", color = cs.onSurfaceVariant, fontSize = 22.sp, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
+        FilledTonalIconButton(onClick = onPlay, enabled = canPlay) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = "Play " + name)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, end = 4.dp))
     }
 }
 
@@ -203,13 +219,14 @@ internal fun MpArtistRow(name: String, tracks: List<MusicPlayer.Track>, canPlay:
 internal fun MpBackRow(backLabel: String, title: String, onBack: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onBack() }.padding(horizontal = 8.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onBack() }.padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("\u2039 " + backLabel, color = cs.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Back", tint = cs.primary)
+        Text(backLabel, color = cs.primary, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(12.dp))
         Text(
-            Bidi.ltrLine(title), color = cs.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+            Bidi.ltrLine(title), color = cs.onSurface, style = MaterialTheme.typography.titleMedium,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
         )
     }
@@ -218,7 +235,7 @@ internal fun MpBackRow(backLabel: String, title: String, onBack: () -> Unit) {
 @Composable
 internal fun MpSectionLabel(text: String) {
     Text(
-        text, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+        text, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall,
         modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp)
     )
 }
@@ -257,7 +274,7 @@ internal fun MpLetterBar(letters: List<String>, onPick: (String) -> Unit, modifi
                 Modifier.weight(1f).fillMaxWidth().clickable { AppState.touch(); onPick(l) },
                 contentAlignment = Alignment.Center
             ) {
-                Text(l, color = cs.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, textAlign = TextAlign.Center)
+                Text(l, color = cs.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1, textAlign = TextAlign.Center)
             }
         }
     }
