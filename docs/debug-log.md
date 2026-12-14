@@ -20,7 +20,9 @@ These five are the only areas that write lines so far. The rest of the app (CamD
 
 1. Switch the area on. Choose how long it stays on (1, 6 or 24 hours) *before*, since the choice applies the next time you switch an area on.
 2. Use the app, or wait for the problem.
-3. **Show the lines** (newest first, refreshed every two seconds while open), **Share** (as text, at most the newest 200,000 characters), **Clear**, or **Turn all off**.
+3. **Show the lines** (newest first, refreshed every two seconds while open), **Share** (as text, the newest 60,000 characters), **Clear**, or **Turn all off**.
+
+Share is capped because Android hands the text to the other app in one transaction of about 1 MB shared by everything else going on, and text is two bytes a character: a very long log could make starting the share fail. 60,000 characters is the newest few hundred lines, which is what a problem report needs. The whole log stays in `debug.log` (cache folder) and in logcat (tag `CamDeckDebug`).
 
 Switching an area on or off is also written to the normal log ("More logging for … turned on for 6 h"), and so is an area turning itself off, so a later reader of the normal log knows that detailed lines exist and from when.
 

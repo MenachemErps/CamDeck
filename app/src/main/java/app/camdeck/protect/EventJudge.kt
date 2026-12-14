@@ -12,8 +12,8 @@ enum class Verdict { SHOW, SKIP_PEOPLE_ONLY, SKIP_OTHER }
  * not list the type names, and they have differed between Protect's interfaces, so nothing here depends on one exact spelling:
  *  - a person is always shown;
  *  - with "People only" on, nothing else is ([Verdict.SKIP_PEOPLE_ONLY]);
- *  - with it off, anything with a kind (vehicle, animal, package ...) is shown, and so is any type that has "motion", "smartdetect",
- *    "ring" or "doorbell" in it, in any capitals ("motion", "cameraMotion", "smartDetectZone", "doorbellRing" ...);
+ *  - with it off, anything with a kind (vehicle, animal, package ...) is shown, and so is any type that has "motion" or "smartdetect" in it,
+ *    or that is a doorbell ring ([isRing]), in any capitals ("motion", "cameraMotion", "smartDetectZone", "doorbellRing" ...);
  *  - a sensor's or a light's own motion ("sensorMotion", "lightMotion") is not a camera detection, and neither are the console's
  *    housekeeping events (a device disconnecting, a firmware update, a battery, a door opening ...);
  *  - a type this code has never heard of is shown when it comes from a camera the console listed (better to show something odd than to
@@ -28,10 +28,18 @@ object EventJudge {
         "access", "lock", "opened", "closed", "alarm",
     )
 
-    /** A doorbell ring: "ring", "cameraRing", "doorbellRing", "doorbell". */
+    /** Where a type name breaks into words: between a lower-case letter or digit and a capital (cameraRing), and at anything that isn't a letter or digit. */
+    private val WORD_BREAK = Regex("(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
+
+    /**
+     * A doorbell ring: "ring", "cameraRing", "doorbellRing", "camera_ring", "doorbell". The word *ring* has to be a word of its own in the
+     * name. Before, any name that ended in the letters "ring" counted, so "cameraTampering" or "monitoring" were taken for a doorbell.
+     * Pass the type as the console wrote it (the capitals are what show where the words begin).
+     */
     fun isRing(type: String): Boolean {
-        val t = type.trim().lowercase()
-        return t == "ring" || t.endsWith("ring") || t.contains("doorbell")
+        val raw = type.trim()
+        if (raw.lowercase().contains("doorbell")) return true
+        return raw.split(WORD_BREAK).any { it.equals("ring", ignoreCase = true) }
     }
 
     /** [cameras] are the Protect camera ids the console listed (empty when that list isn't known). */
@@ -41,7 +49,7 @@ object EventJudge {
         if (e.kinds.isNotEmpty()) return Verdict.SHOW
         val t = e.type.trim().lowercase()
         if (t.startsWith("sensor") || t.startsWith("light")) return Verdict.SKIP_OTHER
-        if (t.contains("motion") || t.contains("smartdetect") || isRing(t)) return Verdict.SHOW
+        if (t.contains("motion") || t.contains("smartdetect") || isRing(e.type)) return Verdict.SHOW
         if (NOT_DETECTIONS.any { t.contains(it) }) return Verdict.SKIP_OTHER
         return if (cameras.isNotEmpty() && e.cameraId in cameras) Verdict.SHOW else Verdict.SKIP_OTHER
     }

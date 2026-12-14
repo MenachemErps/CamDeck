@@ -70,6 +70,7 @@ private val placementOptions = Placement.entries.map { it to it.label }
  * Settings: a list of pages on the left, grouped (Display, Cameras, Calendar & events, Zmanim & weather, Media & AI, Always on, Device &
  * maintenance), a search above it, and the chosen page on the right. The groups and pages are in [SettingsPage]; what the search knows is in
  * [SettingsIndex]. The names are the ones the rest of the app uses in texts like "Settings \u2192 Cameras \u2192 UniFi detections", so those stay true.
+ * Some texts name only a group ("Settings \u2192 Always on"): tapping a group's name opens its first page, so those lead somewhere.
  *
  * A page is one of the composables below. A page that was part of a longer one (the Cameras, Calendar, Weather and Always on pages) was cut out
  * of it without changing what it shows or does. One exception on purpose: the town search is on the Weather page again, as well as on the Location
@@ -122,8 +123,12 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
                     }
                 } else {
                     SettingsPage.groups().forEach { (group, pages) ->
-                        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable(onClickLabel = "Open " + group) { pageKey = pages.first().key; AppState.touch() }
+                                .padding(start = 12.dp, top = 12.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Icon(groupIcon(group), null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
                             Text(group, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                         }

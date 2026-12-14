@@ -30,6 +30,13 @@ import java.util.Date
 import java.util.Locale
 
 /**
+ * The most that Share sends. Android passes the text of a share to the other app in one transaction of about 1 MB shared by everything
+ * going on at that moment, and text is two bytes a character, so a long log can make starting the share fail with an exception. 60,000
+ * characters (about 120 KB) is the newest few hundred lines, plenty for a problem report.
+ */
+private const val SHARE_MAX_CHARS = 60_000
+
+/**
  * Settings \u2192 Diagnostics \u2192 More logging: one switch per area, how long each stays on, and a viewer. Everything is off until switched on;
  * see [DebugLog] for what it can and can't do. The card only looks at the clock every few seconds while it is open, and the viewer
  * (closed until asked for) reads a snapshot every two seconds only while it is showing.
@@ -76,7 +83,7 @@ fun DebugLogSettings(activity: MainActivity) {
                 if (show) shown = DebugLog.snapshot(150)
             }) { Text(if (show) "Hide the lines" else "Show the lines") }
             OutlinedButton(onClick = {
-                val text = DebugLog.text(200_000)
+                val text = DebugLog.text(SHARE_MAX_CHARS)
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text.ifEmpty { "(nothing logged)" })
                 KioskHelper.openExternal(activity, Intent.createChooser(send, "Share CamDeck detail log"))
             }) { Text("Share") }
@@ -88,6 +95,7 @@ fun DebugLogSettings(activity: MainActivity) {
         }
         Hint(
             "$kept lines kept (the newest 1,500). They are kept in the app's cache, not in backups, and cleared with the Clear button. " +
+                "Share sends the newest 60,000 characters. " +
                 "At most 120 lines a minute are kept per area; repeated lines are counted. Normal Diagnostics above is separate and unchanged."
         )
     }

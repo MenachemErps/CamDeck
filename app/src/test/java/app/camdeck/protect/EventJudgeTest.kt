@@ -1,7 +1,9 @@
 package app.camdeck.protect
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EventJudgeTest {
@@ -44,6 +46,23 @@ class EventJudgeTest {
         for (t in listOf("ring", "Ring", "doorbellRing", "cameraRing", "doorbell")) {
             assertEquals(t, Verdict.SHOW, EventJudge.judge(ev(t), false))
         }
+    }
+
+    @Test
+    fun ringIsRecognisedWhateverSeparatesTheWords() {
+        for (t in listOf("ring", "RING", "Ring", "cameraRing", "doorbellRing", "camera_ring", "camera-ring", "doorbell.ring", "doorbell", " ring ")) {
+            assertTrue(t, EventJudge.isRing(t))
+        }
+    }
+
+    @Test
+    fun aWordThatMerelyEndsInRingIsNotARing() {
+        for (t in listOf("tampering", "cameraTampering", "monitoring", "offering", "deviceRestoring", "")) {
+            assertFalse(t, EventJudge.isRing(t))
+        }
+        // A tamper event used to be taken for a doorbell and shown; now it is a housekeeping event.
+        assertEquals(Verdict.SKIP_OTHER, EventJudge.judge(ev("cameraTampering"), false, cams))
+        assertEquals("Motion", ProtectParse.label(ev("cameraTampering")))
     }
 
     @Test
