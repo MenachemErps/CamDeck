@@ -28,15 +28,15 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
- * Portable settings export including the newer Extras. Deliberately excludes API keys, tokens,
- * Android widgets and SMB passwords. Camera stream URLs can contain logins, so the user is warned
- * before sharing the text. The same format can be restored using Restore from a backup file.
+ * Portable settings export including the newer Extras. Deliberately excludes API keys, tokens, the Settings PIN,
+ * Android widgets and SMB passwords. Camera logins are kept on purpose (this copy is for moving to another tablet),
+ * so the user is warned before sharing the text. The same format can be restored using Restore from a backup file.
  */
 private fun portableSettings(): String = JSONObject()
     .put("app", "CamDeck")
     .put("schema", 3)
     .put("settings", Prefs.current.copy(
-        widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = ""
+        widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = "", pin = ""
     ).toJson())
     .put("extras", ExtraPrefs.current.toJson())
     .toString(2)
