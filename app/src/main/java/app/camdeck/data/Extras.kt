@@ -137,9 +137,18 @@ object ExtraPrefs {
         synchronized(this) {
             holder?.let { return it }
             val raw = Prefs.getCache("extras")
-            val v = try { if (raw == null) Extras() else Extras.fromJson(JSONObject(raw)) } catch (_: Exception) { Extras() }
+            // A brand new install (nothing saved yet and no camera added) starts with the starter home screen ([HomeLayout.starter]). A tablet
+            // that has settings but no saved extras (an old version) keeps the layout it had: it is built from the classic settings.
+            val fresh = raw == null && try { Prefs.current.cameras.isEmpty() } catch (_: Exception) { false }
+            val v = try {
+                if (raw == null) Extras(homeTiles = if (fresh) HomeLayout.starter() else emptyList()) else Extras.fromJson(JSONObject(raw))
+            } catch (_: Exception) {
+                Extras()
+            }
             val s = mutableStateOf(v)
             holder = s
+            // Saved at once, so the starter screen stays what it is even if a camera is added before anything else is changed.
+            if (fresh) try { Prefs.putCache("extras", v.toJson().toString()) } catch (_: Exception) {}
             return s
         }
     }

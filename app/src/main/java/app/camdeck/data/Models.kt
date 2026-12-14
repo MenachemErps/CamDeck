@@ -84,7 +84,7 @@ enum class Repeat(val label: String) { NONE("Once"), WEEKLY("Every week"), YEARL
 /**
  * An event added in CamDeck. CamDeck keeps its own copy (so it survives even without calendar
  * access) and mirrors it into the tablet's calendar as a backup ([phoneEventId], -1 = not yet).
- * Text is stored as-is (UTF-8 JSON), so Hebrew gershayim ״ and geresh ׳ are kept exactly.
+ * Text is stored as-is (UTF-8 JSON), so Hebrew gershayim and geresh (the double and single quote marks) are kept exactly.
  */
 data class CustomEvent(
     val id: String = UUID.randomUUID().toString(),
@@ -201,9 +201,17 @@ data class ZField(val key: String, val spot: ZSpot = ZSpot.UNDER_FEED, val label
     }
 }
 
+/** What a settings file that has no list of zmanim says (an old file or backup): eleven times next to the clock, as it always did. */
 val DEFAULT_ZFIELDS: List<ZField> =
     listOf("alos", "netz", "shma", "tefila", "chatzos", "minchaGedola", "plag", "shkiah", "tzeis", "nextCandles", "nextHavdalah")
         .map { ZField(it, ZSpot.CLOCK) }
+
+/**
+ * The zmanim a new install starts with: the four on the owner's own Zmanim card (Dec 14), dawn, the end of the time for the Shema, midday and
+ * sunset, all on the card (the starter home screen has the card at the bottom, [HomeLayout.starter]). Only [AppSettings]' own default; a settings
+ * file or backup that has no list still gets [DEFAULT_ZFIELDS], and a saved list is used as it is.
+ */
+val STARTER_ZFIELDS: List<ZField> = listOf("alos", "shma", "chatzos", "shkiah").map { ZField(it, ZSpot.CARD) }
 
 private fun intMapToJson(m: Map<String, Int>): JSONObject = JSONObject().also { o -> m.forEach { (k, v) -> o.put(k, v) } }
 
@@ -262,7 +270,7 @@ data class AppSettings(
     val zZip: String = "",
     val zCityId: String = "",
     val zNames: ZNames = ZNames.ENGLISH,
-    val zFields: List<ZField> = DEFAULT_ZFIELDS,
+    val zFields: List<ZField> = STARTER_ZFIELDS,
     val zPlacement: Placement = Placement.OFF,     // the optional Zmanim card
     val zDimPast: Boolean = true,
     val zFeedTextSp: Int = 15,
