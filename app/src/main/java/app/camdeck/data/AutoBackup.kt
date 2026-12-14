@@ -41,7 +41,9 @@ import java.util.UUID
  * and the detection, color-shade and photo-search choices. The home layout is in the extras.
  *
  * Backup files sit in Download/CamDeck, where any file manager can open them, so they never hold
- * the Settings PIN, the Zemer PIN or keys. Restoring keeps the tablet's current PINs and update settings.
+ * the Settings PIN, the Zemer PIN, keys or camera passwords ([BackupScrub]: each camera's password is blanked and any login inside its
+ * stream addresses is taken out). Restoring keeps the tablet's current PINs, update settings and, for every camera it already has,
+ * that camera's password and stream login. A camera that is new to the tablet needs its password typed again; the restore message says which.
  *
  * A change is in a backup file within [CHECK_MS] (5 minutes; it was 15, so a change made just before the file was copied to another tablet could
  * be missing from it). The check itself only builds the text and compares it with the last one; a file is written only when something changed.
@@ -118,10 +120,8 @@ object AutoBackup {
         }
     }
 
-    /** Settings as written to the file: no widgets (device-specific), no keys and no PIN. */
-    private fun safeSettings(): JSONObject = Prefs.current.copy(
-        widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = "", pin = ""
-    ).toJson()
+    /** Settings as written to the file: no widgets (device-specific), no keys, no PIN and no camera passwords or stream logins. */
+    private fun safeSettings(): JSONObject = BackupScrub.settings(Prefs.current).toJson()
 
     private fun extrasJson(): JSONObject = ExtraPrefs.current.toJson()
 
@@ -359,6 +359,8 @@ object AutoBackup {
         Prefs.update { current ->
             val ids = current.customEvents.associateBy { it.id }
             parsed.copy(
+                // Backup files have no camera passwords or stream logins: each camera this tablet already has keeps its own.
+                cameras = BackupScrub.restoreCameras(parsed.cameras, current.cameras),
                 customEvents = parsed.customEvents.map { ev ->
                     val prior = ids[ev.id]
                     if (prior != null && prior.phoneEventId > 0) ev.copy(phoneEventId = prior.phoneEventId)
@@ -379,6 +381,9 @@ object AutoBackup {
         }
         // The settings in use are the user's again: the red warning goes away and automatic backups resume.
         Prefs.clearLoadFailed()
+        val needPw = try { BackupScrub.needPassword(Prefs.current.cameras) } catch (_: Exception) { emptyList() }
+        val pwNote = if (needPw.isEmpty()) "" else
+            " Backup files don't hold camera passwords: type the password again for ${needPw.joinToString(", ")} in Settings \u2192 Cameras."
         // Newer settings (older backups don't have them; then nothing changes, except on a brand new install, see below).
         var extrasNote = ""
         val extrasPart = root.optJSONObject("extras")
@@ -417,6 +422,6 @@ object AutoBackup {
         val moreNote = root.optJSONObject("more")?.let { applyMore(context, it, parsed.cameras.map { c -> c.id }.toSet()) }.orEmpty()
         EventLog.log("Backup", "Backup restored: ${parsed.cameras.size} cameras, ${parsed.customEvents.size} events")
         // Do not automatically insert restored events. User can review then press Sync now.
-        return "Restored ${parsed.cameras.size} camera(s) and ${parsed.customEvents.size} event(s). Review events before syncing.$extrasNote$moreNote"
+        return "Restored ${parsed.cameras.size} camera(s) and ${parsed.customEvents.size} event(s). Review events before syncing.$pwNote$extrasNote$moreNote"
     }
 }
