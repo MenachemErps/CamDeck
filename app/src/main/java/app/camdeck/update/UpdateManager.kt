@@ -13,6 +13,7 @@ import app.camdeck.BuildConfig
 import app.camdeck.data.AppSettings
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetBudget
+import app.camdeck.util.NetRead
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +38,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * [Release.notes] is the release's text: the build writes the list of changes since the previous release there, and
  * Settings \u2192 Updates shows it as "What's new". The old placeholder text "Automated build." counts as no notes.
+ *
+ * Before installing, the download's signing key is compared with the installed app's ([UpdateSigner], review SEC-5).
  */
 object UpdateManager {
     data class Release(
@@ -61,6 +64,8 @@ object UpdateManager {
     private const val APK_NAME = "camdeck-update.apk"
     private const val PLACEHOLDER_NOTES = "Automated build."
     private const val MAX_NOTES = 6000
+    /** The release description answer is small; anything past this is refused (review BUG-5). */
+    private const val MAX_RELEASE_TEXT = 2 * 1024 * 1024
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -124,7 +129,7 @@ object UpdateManager {
                     else "No release found. Check repository name and token access.")
                 if (code == 401 || code == 403) throw IOException("GitHub refused the request (HTTP $code). Check the token.")
                 if (code !in 200..299) throw IOException("GitHub returned HTTP $code")
-                val o = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+                val o = JSONObject(NetRead.readCapped(c.inputStream, MAX_RELEASE_TEXT))
                 val tag = o.optString("tag_name")
                 val version = versionFromTag(tag)
                 if (version <= 0) throw IOException("Release tag $tag does not contain a valid vMajor.Minor.Build version")
@@ -227,6 +232,8 @@ object UpdateManager {
         }
         if (apkCode <= BuildConfig.VERSION_CODE || apkCode != rel.versionCode.toLong())
             throw IOException("APK version $apkCode does not match release ${rel.versionCode} or is not newer")
+        // SEC-5: the same signing key as the installed app, checked before the installer ever sees it.
+        UpdateSigner.require(context, out)
         EventLog.log("Update", "Downloaded ${rel.assetName} (${out.length() / 1024} KB); verified APK build $apkCode")
         return out
     }
