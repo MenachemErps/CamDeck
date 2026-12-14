@@ -49,6 +49,7 @@ import app.camdeck.info.HolidayItem
 import app.camdeck.info.TorahBits
 import app.camdeck.info.Weather
 import app.camdeck.info.WeatherRepository
+import app.camdeck.info.WeatherRules
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -117,8 +118,8 @@ private fun forecastColors(code: Int, day: Boolean, light: Boolean): ForecastCol
         !day -> if (light) 0xFFDCE8FF to 0xFFCBDDF7 else 0xFF14284A to 0xFF2A4272
         code in 95..99 -> if (light) 0xFFE3E8F0 to 0xFFD5DCE8 else 0xFF263040 to 0xFF3E4C61
         code in 71..77 || code in 85..86 -> if (light) 0xFFE5F5FF to 0xFFCFEBF5 else 0xFF15384E to 0xFF26516A
-        code in 51..67 || code in 80..82 -> if (light) 0xFFCBF1EC to 0xFFBFE4FA else 0xFF124049 to 0xFF1E4F68
-        code == 3 || code == 45 || code == 48 -> if (light) 0xFFE1EAFB to 0xFFD5E0F4 else 0xFF29384F to 0xFF3D4D69
+        code in 51..67 || code in 80..82 || code in 89..90 -> if (light) 0xFFCBF1EC to 0xFFBFE4FA else 0xFF124049 to 0xFF1E4F68
+        code == 3 || code == 45 || code == 48 || WeatherRules.isHaze(code) -> if (light) 0xFFE1EAFB to 0xFFD5E0F4 else 0xFF29384F to 0xFF3D4D69
         else -> if (light) 0xFFC9E9FF to 0xFFFFE6B1 else 0xFF123D69 to 0xFF315586
     }
     return if (light) ForecastColors(Color(sky), Color(horizon), Color(0xFF12253D), Color(0xFF344B65), Color(0xFF795000), Color(0xFF005A75))
@@ -172,9 +173,11 @@ internal fun StatTiles(stats: List<Pair<String, String>>, size: TileSize = TileS
 }
 
 /**
- * The first weather page: the sky banner (temperature and summary), then today's sun / moon / detail boxes on ONE row
- * ([WeatherTodayRow]; owner, Dec 13: keep them here, on one row, because the tablet has little height), then the
- * sideways hourly strip and the daily list.
+ * The first weather page: any US weather alerts first ([WeatherAlertsSection]), the sky banner (temperature and summary), then today's
+ * sun / moon / detail boxes on ONE row ([WeatherTodayRow]; owner, Dec 13: keep them here, on one row, because the tablet has little
+ * height), then the sideways hourly strip and the daily list.
+ *
+ * Dec 14: what falls is named for what it is (Snow, Ice, Hail, Rain), not always "Rain"; snow days show their snow depth.
  */
 @Composable
 fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
@@ -183,6 +186,8 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
     val today = w.days.firstOrNull { it.date == date }
     val rainPct = WeatherRepository.rainChanceAhead(w)
     val rainAmt = WeatherRepository.rainAmountAhead(w)
+    val rainWord = WeatherRepository.precipWordAhead(w)
+    val alerts by WeatherRepository.alerts.collectAsState()
     val updated = SimpleDateFormat(if (s.use24h) "HH:mm" else "h:mm a", Locale.US).format(Date(w.fetchedAt))
     var openDay by remember { mutableStateOf<LocalDate?>(null) }
     var showOptions by remember { mutableStateOf(false) }
@@ -200,6 +205,7 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
         val hours = w.hours.filter { !it.time.isBefore(nowHour) }.take(48)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (showOptions) ForecastSection("View") { TileSizeChips(tiles) { tiles = it } }
+            WeatherAlertsSection(alerts, s.use24h)
             BoxWithConstraints(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
                 .background(Brush.horizontalGradient(listOf(c.sky, c.horizon))).padding(horizontal = 16.dp, vertical = 12.dp)) {
                 val narrow = maxWidth < 320.dp * font
@@ -214,7 +220,7 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
                 @Composable fun Summary() {
                     Text(w.condText.ifBlank { WeatherRepository.describe(w.code, w.isDay).second }, color = c.ink, style = type.titleMedium)
                     if (today != null) Text("High ${today.max.roundToInt()}\u00B0 \u00B7 Low ${today.min.roundToInt()}\u00B0", color = c.muted, style = type.bodyMedium)
-                    Text("Rain, next 12 h: ${withAmount(rainPct, rainAmt, w.fahrenheit)}", color = c.muted, style = type.bodyMedium)
+                    Text("$rainWord, next 12 h: ${withAmount(rainPct, rainAmt, w.fahrenheit)}", color = c.muted, style = type.bodyMedium)
                 }
                 if (narrow) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { Reading(); Summary() }
                 else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -256,6 +262,7 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
                         w.days.forEachIndexed { index, d ->
                             if (index > 0) HorizontalDivider(color = colors.outlineVariant)
                             val dayName = if (d.date == date) "Today" else d.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+                            val snow = if (WeatherRules.snowWorthShowing(d.snow, w.fahrenheit)) WeatherRules.snowText(d.snow, w.fahrenheit) else ""
                             Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
                                 .clickable(role = Role.Button, onClickLabel = "Show the conditions for $dayName") { openDay = d.date }
                                 .padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -265,7 +272,10 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
                                 Column(if (roomy) Modifier.width(170.dp * font) else Modifier.weight(1f)) {
                                     Text(dayName, color = if (d.date == date) colors.primary else colors.onSurface, style = type.titleSmall)
                                     Text(WeatherRepository.describe(d.code).second, color = colors.onSurfaceVariant, style = type.bodySmall)
-                                    if (d.precipPct > 0) Text("Rain ${withAmount(d.precipPct, d.precipAmount, w.fahrenheit)}", color = rain, style = type.labelSmall)
+                                    if (d.precipPct > 0 || snow.isNotEmpty()) Text(
+                                        WeatherRules.precipWord(d.code) + " " + withAmount(d.precipPct, d.precipAmount, w.fahrenheit) +
+                                            (if (snow.isNotEmpty()) " \u00B7 $snow of snow" else ""),
+                                        color = rain, style = type.labelSmall)
                                 }
                                 Column(Modifier.weight(if (roomy) 1f else 0.8f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -291,7 +301,8 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
                 w.source.startsWith("Google") -> "Weather data: Google"
                 w.source.startsWith("US National") -> "Weather data: US National Weather Service (weather.gov)"
                 else -> "Weather data: ${w.source} \u00B7 Open-Meteo.com (CC BY 4.0)"
-            } + " \u00B7 Moon phase worked out on this tablet", color = colors.onSurfaceVariant, style = type.labelSmall)
+            } + (if (alerts.isNotEmpty()) " \u00B7 Alerts: US National Weather Service" else "") +
+                " \u00B7 Moon phase worked out on this tablet", color = colors.onSurfaceVariant, style = type.labelSmall)
         }
     }
     openDay?.let { d -> DayConditionsDialog(s, w, d) { openDay = null } }
