@@ -15,10 +15,12 @@ import com.google.mlkit.vision.label.ImageLabeler
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -27,6 +29,11 @@ import kotlin.coroutines.resumeWithException
  * Looks at the picture of a movement found on this tablet with Google ML Kit's image labeling (the model already bundled for the
  * Photo check; nothing new is added to the app) and says whether a person, an animal or a vehicle is in it ([DetectionKinds]).
  * Used only while "Tell what moved" is switched on (Settings \u2192 Cameras \u2192 What moved). Nothing leaves the tablet.
+ *
+ * What it is shown ([LookArea]): the moving part (the zoom part, or the whole picture when there is none), cut down to the camera's look area,
+ * with everything outside the look area painted grey. Image labeling names everything in the picture, so before this a person at the door was
+ * often called "Car" because the road was in the same picture. When the movement is entirely outside the look area, or what is left is too
+ * small, there is no look (null: the detection stays plain Motion).
  *
  * ML Kit gives every guess a confidence and this accepts anything from [THRESHOLD] (45%) up. An animal guess has to be at least as sure as the
  * percentage chosen in Settings (`animalMin`) to count as an animal ([DetectionKinds.classify]); 45% was low enough for a shadow or a night picture
@@ -39,7 +46,8 @@ import kotlin.coroutines.resumeWithException
  *  - the model is loaded for one look and closed right after, so it doesn't sit in the tablet's memory;
  *  - [MAX_FAILS] failures in a row switch it off until the setting is turned on again ([reset]), so a broken model can't be retried
  *    for ever;
- *  - the picture it was given is never recycled or changed (the detection still shows it); only its own crop is freed.
+ *  - the picture it was given is never recycled or changed (the detection still shows it); only its own copies (the piece, the grey-painted
+ *    piece) are freed. The cutting and painting run off the main thread, on a picture of at most 480 pixels.
  *
  * Speed: Google gives no figures for ML Kit labeling, so it is timed here. The first looks and any slow one are written to
  * Settings \u2192 Diagnostics, and [line] (shown under the switch in Settings) holds the latest result and the average. With "Movement
@@ -81,21 +89,52 @@ object DetectionLabeler {
         started = true
     }
 
-    /** The part of [b] that [f] names as a new bitmap, or null when there is no part (the whole picture is then looked at). */
-    private fun cropOf(b: Bitmap, f: Focus?): Bitmap? {
-        if (f == null || b.width < 2 || b.height < 2) return null
-        val x = (f.x1 * b.width).toInt().coerceIn(0, b.width - 1)
-        val y = (f.y1 * b.height).toInt().coerceIn(0, b.height - 1)
-        val w = ((f.x2 - f.x1) * b.width).toInt().coerceIn(1, b.width - x)
-        val h = ((f.y2 - f.y1) * b.height).toInt().coerceIn(1, b.height - y)
+    /** The part of [b] that [r] (x1, y1, x2, y2 as fractions) names, as a bitmap. It can be [b] itself when [r] covers all of it. */
+    private fun cropOf(b: Bitmap, r: FloatArray): Bitmap {
+        if (b.width < 2 || b.height < 2) return b
+        val x = (r[0] * b.width).toInt().coerceIn(0, b.width - 1)
+        val y = (r[1] * b.height).toInt().coerceIn(0, b.height - 1)
+        val w = ((r[2] - r[0]) * b.width).toInt().coerceIn(1, b.width - x)
+        val h = ((r[3] - r[1]) * b.height).toInt().coerceIn(1, b.height - y)
         return Bitmap.createBitmap(b, x, y, w, h)
     }
 
+    /** What is shown to ML Kit: [own] is a bitmap made here (freed after the look) or null to look at the picture itself; [skip]: no look. */
+    private class Prepared(val own: Bitmap?, val skip: Boolean, val why: String = "")
+
+    /** Cuts out [plan]'s region and paints everything outside its look-area boxes grey. Never changes [picture]. */
+    private fun prepare(picture: Bitmap, plan: LookArea.Plan): Prepared {
+        val r = plan.region
+        val piece = if (r != null) cropOf(picture, r) else picture
+        if (plan.boxes.isEmpty()) return Prepared(if (piece !== picture) piece else null, false)
+        val w = piece.width
+        val h = piece.height
+        if (w < LookArea.MIN_SIDE_PX || h < LookArea.MIN_SIDE_PX) {
+            if (piece !== picture) piece.recycle()
+            return Prepared(null, true, "the part of the look area with the movement is only " + w + "x" + h + " pixels")
+        }
+        val px = IntArray(w * h)
+        piece.getPixels(px, 0, w, 0, 0, w, h)
+        if (piece !== picture) piece.recycle()
+        val visible = LookArea.mask(px, w, h, plan.boxes)
+        if (!LookArea.worthLooking(visible, w, h)) {
+            return Prepared(null, true, "almost nothing of the look area is in the moving part")
+        }
+        return Prepared(Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888), false)
+    }
+
     /**
-     * What kind of thing moved in [picture] (looking only at [focus] when there is one), or null when it couldn't be told. An animal guess
-     * counts only when its confidence is at least [animalMin] (0 to 1; 0 counts every one). Never throws except to cancel.
+     * What kind of thing moved in [picture] (looking only at [focus] when there is one, and only at [look], the camera's look area, when it has
+     * one), or null when it couldn't be told. An animal guess counts only when its confidence is at least [animalMin] (0 to 1; 0 counts every
+     * one). Never throws except to cancel.
      */
-    suspend fun kindOf(context: Context, picture: Bitmap, focus: Focus?, animalMin: Float = 0f): DetectionKinds.Kind? {
+    suspend fun kindOf(
+        context: Context,
+        picture: Bitmap,
+        focus: Focus?,
+        animalMin: Float = 0f,
+        look: List<MotionZone> = emptyList(),
+    ): DetectionKinds.Kind? {
         if (off) {
             DebugLog.d(DebugArea.MOTION) { "A look was skipped: naming switched itself off after repeated errors" }
             return null
@@ -105,14 +144,25 @@ object DetectionLabeler {
             return null
         }
         var labeler: ImageLabeler? = null
-        var crop: Bitmap? = null
+        var own: Bitmap? = null
         val t0 = SystemClock.elapsedRealtime()
         try {
             start(context)
-            crop = cropOf(picture, focus)
+            val plan = LookArea.plan(focus?.let { floatArrayOf(it.x1, it.y1, it.x2, it.y2) }, look)
+            if (plan.skip) {
+                DebugLog.d(DebugArea.MOTION) { "No look: the movement is outside the look area, so it stays plain Motion" }
+                return null
+            }
+            val prepared = withContext(Dispatchers.Default) { prepare(picture, plan) }
+            own = prepared.own
+            if (prepared.skip) {
+                DebugLog.d(DebugArea.MOTION) { "No look: " + prepared.why + ", so it stays plain Motion" }
+                return null
+            }
+            val input: Bitmap = prepared.own ?: picture
             val l = ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(THRESHOLD).build())
             labeler = l
-            val labels = withTimeoutOrNull(WAIT_MS) { l.process(InputImage.fromBitmap(crop ?: picture, 0)).awaitTask() }
+            val labels = withTimeoutOrNull(WAIT_MS) { l.process(InputImage.fromBitmap(input, 0)).awaitTask() }
             if (labels == null) {
                 noteFailure("it took longer than " + WAIT_MS / 1000 + " s")
                 return null
@@ -120,7 +170,7 @@ object DetectionLabeler {
             fails = 0
             val items = labels.map { it.text to it.confidence }
             val kind = DetectionKinds.classify(items, animalMin)
-            note(items, kind, SystemClock.elapsedRealtime() - t0, crop != null, animalMin)
+            note(items, kind, SystemClock.elapsedRealtime() - t0, plan.region != null, plan.boxes.isNotEmpty(), animalMin)
             return kind
         } catch (e: CancellationException) {
             throw e
@@ -133,7 +183,7 @@ object DetectionLabeler {
             } catch (_: Throwable) {
             }
             try {
-                val c = crop
+                val c = own
                 if (c != null && c !== picture) c.recycle()
             } catch (_: Throwable) {
             }
@@ -141,7 +191,7 @@ object DetectionLabeler {
         }
     }
 
-    private fun note(items: List<Pair<String, Float>>, kind: DetectionKinds.Kind, ms: Long, cropped: Boolean, animalMin: Float) {
+    private fun note(items: List<Pair<String, Float>>, kind: DetectionKinds.Kind, ms: Long, cropped: Boolean, masked: Boolean, animalMin: Float) {
         looks++
         totalMs += ms
         val text = LabelText.line(items.map { LabelText.Item(it.first, it.second) }, 4)
@@ -150,7 +200,8 @@ object DetectionLabeler {
             EventLog.log(TAG, "Looked at a movement picture: " + text + " -> " + kind.name.lowercase() + " (" + ms + " ms)")
         }
         DebugLog.d(DebugArea.MOTION) {
-            "Look " + looks + ": " + text + " -> " + kind.name.lowercase() + " in " + ms + " ms (" + (if (cropped) "the moving part" else "the whole picture") +
+            "Look " + looks + ": " + text + " -> " + kind.name.lowercase() + " in " + ms + " ms (" + (if (cropped) "a part of the picture" else "the whole picture") +
+                (if (masked) ", only the look area" else "") +
                 "; " + items.size + " label(s) at 45% or more; animal guesses under " + Math.round(animalMin * 100) + "% not counted)"
         }
     }
