@@ -70,7 +70,8 @@ class PrivateAlbumIdsTest {
 
     @Test fun searchBodySendsOnlyTheAlbumAndPage() {
         val b = PrivateAlbumIds.searchBody("x", 2)
-        assertEquals(setOf("albumIds", "page", "size", "withExif"), b.keySet())
+        // keys(), not keySet(): the tests compile against Android's org.json, which has no keySet().
+        assertEquals(setOf("albumIds", "page", "size", "withExif"), b.keys().asSequence().toSet())
         assertEquals("x", b.getJSONArray("albumIds").getString(0))
     }
 }
