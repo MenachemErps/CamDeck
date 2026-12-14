@@ -44,8 +44,9 @@ import com.hierynomus.smbj.share.File as SmbFile
  *  - **Making the copies** ([ensure]): when a picture is first needed (it is on screen, next in the slideshow, or the overnight
  *    preload reaches it) its file is read once, and a small and a large copy are saved in the app's cache. One picture at a time
  *    (a lock), a file over [MAX_FILE_BYTES] is refused, only one decode in memory, the answer to an out-of-memory error is to skip
- *    that picture. A network file is read in paced pieces ([NetBudget.bulk]) so the cameras keep their bandwidth. So a folder of
- *    big pictures is read a few at a time over the day, never all at once.
+ *    that picture, both while decoding and while reading the file itself (review PF-1: reading a big file into memory could fail
+ *    before the decode, and that error wasn't caught). A network file is read in paced pieces ([NetBudget.bulk]) so the cameras keep
+ *    their bandwidth. So a folder of big pictures is read a few at a time over the day, never all at once.
  *  - **Read only**: nothing is ever written to, renamed or deleted in the folder. A network share is the one saved under Settings
  *    \u2192 Music (so its encrypted login and the SMB 3 settings are the ones already there); a tablet folder is read through Android's
  *    folder picker, with only the permission you gave.
@@ -380,6 +381,8 @@ object PhotoFiles {
             }
         } catch (_: Exception) {
             null
+        } catch (_: OutOfMemoryError) {
+            null
         }
         val fromCamera = PhotoFileRules.parseExifDate(exifDate)
         DebugLog.d(DebugArea.PHOTOS) { "Date taken for " + e.name + ": " + (if (fromCamera != null) "the camera's own date" else "no usable camera date, using the file's date") }
@@ -419,7 +422,8 @@ object PhotoFiles {
 
     /**
      * Makes the small and the large copy of picture [id] into [thumb] and [preview] when they aren't there. Blocking (an IO thread),
-     * one picture at a time. Throws an [IOException] when the picture can't be read; nothing is left half-written.
+     * one picture at a time. Throws an [IOException] when the picture can't be read; nothing is left half-written. Running out of
+     * memory while reading the file is a skipped picture too (an [IOException]), never an error that closes the app.
      */
     fun ensure(context: Context, id: String, thumb: File, preview: File) {
         synchronized(buildLock) {
@@ -430,7 +434,12 @@ object PhotoFiles {
                 DebugLog.d(DebugArea.PHOTOS) { "Picture " + id.take(8) + " is no longer in the list" }
                 throw IOException("That picture is no longer in the list.")
             }
-            val bytes = read(context, ref, MAX_FILE_BYTES, true)
+            val bytes = try {
+                read(context, ref, MAX_FILE_BYTES, true)
+            } catch (_: OutOfMemoryError) {
+                EventLog.log(TAG, "Not enough memory to read a picture; skipped")
+                throw IOException("That picture is too large for the memory left.")
+            }
             if (bytes == null) {
                 DebugLog.d(DebugArea.PHOTOS) { "Picture " + id.take(8) + ": too large or couldn't be read (" + ms(t0) + " ms)" }
                 throw IOException("That picture is too large or couldn't be read.")
