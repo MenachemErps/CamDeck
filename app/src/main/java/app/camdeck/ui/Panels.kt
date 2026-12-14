@@ -745,7 +745,14 @@ internal fun NavText(label: String, onClick: () -> Unit) {
     }
 }
 
-/** Filled tonal day: today uses the primary container, holidays the teal container, Shabbos a raised surface. No outlines. */
+/** A holiday day that has already passed is drawn at this share of its strength (a little softer than the days to come). It was 55%, which on the theme's accent looked washed out. */
+private const val PAST_HOLIDAY_FADE = 0.8f
+
+/**
+ * Filled tonal day: today uses its own color ([TintSlot.CAL_TODAY], the primary container by default), holidays the holiday color
+ * ([TintSlot.CAL_DAYS], the tertiary container by default) and Shabbos its own ([TintSlot.CAL_SHABBOS], a soft shade of the text color by default).
+ * All three can be changed in Settings \u2192 Display \u2192 Colors, color and strength. No outlines.
+ */
 @Composable
 private fun DayCell(cell: MonthCell?, shabbos: Boolean, today: LocalDate, holidays: List<HolidayItem>?, hasEvent: Boolean,
     hasCustom: Boolean, hebrewLetters: Boolean, modifier: Modifier) {
@@ -758,16 +765,19 @@ private fun DayCell(cell: MonthCell?, shabbos: Boolean, today: LocalDate, holida
             val holiday = holidays?.any { it.category == "holiday" } == true
             val roshChodesh = holidays?.any { it.category == "roshchodesh" } == true
             val shape = MaterialTheme.shapes.small
+            val todayColors = blockColors(TintSlot.CAL_TODAY)
+            val shabbosColors = blockColors(TintSlot.CAL_SHABBOS)
             val bg = when {
-                isToday -> colors.primaryContainer
+                isToday -> todayColors.fill
                 // Multiply, so a holiday color chosen below 100% strength keeps its see-through look.
-                major -> colors.tertiaryContainer.let { it.copy(alpha = it.alpha * if (past) 0.55f else 1f) }
-                shabbos -> colors.surfaceContainerHigh
+                major -> colors.tertiaryContainer.let { it.copy(alpha = it.alpha * if (past) PAST_HOLIDAY_FADE else 1f) }
+                shabbos -> shabbosColors.fill
                 else -> Color.Transparent
             }
             val ink = when {
-                isToday -> colors.onPrimaryContainer
+                isToday -> todayColors.ink
                 major -> colors.onTertiaryContainer
+                shabbos && tintCustom(TintSlot.CAL_SHABBOS) -> shabbosColors.ink
                 past -> colors.onSurfaceVariant
                 else -> colors.onSurface
             }
