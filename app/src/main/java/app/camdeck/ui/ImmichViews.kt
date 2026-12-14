@@ -60,10 +60,12 @@ import app.camdeck.info.HebSpanPrefs
 import app.camdeck.info.HebrewDate
 import app.camdeck.info.HebrewWeek
 import app.camdeck.info.ImmichMemories
+import app.camdeck.info.PhotoCheckPrefs
 import app.camdeck.info.PhotoFiles
 import app.camdeck.info.PhotoGuard
 import app.camdeck.info.PhotoLabelPrefs
 import app.camdeck.info.PhotoLabels
+import app.camdeck.info.PhotoRules
 import app.camdeck.info.PhotoSource
 import app.camdeck.info.PhotoSourcePrefs
 import app.camdeck.util.NetworkMonitor
@@ -125,7 +127,15 @@ fun ImmichCard(modifier: Modifier) {
     val srcCfg by PhotoSourcePrefs.config.collectAsState()
     val immichSource = srcCfg.source == PhotoSource.IMMICH
     val configured = remember(keyTick, x.immichUrl, srcCfg) { ImmichMemories.configured() }
-    LaunchedEffect(x.immichUrl, x.immichRange, x.immichMode, keyTick, online, srcCfg.source) {
+    LaunchedEffect(x.immichUrl, x.immichRange, x.immichMode, x.immichCheck, keyTick, online, srcCfg.source) {
+        // The Photo check's remembered answers were made with other rules (a rule changed, or an app update changed them): every
+        // picture is checked again once, before the usual updates go on. Marked only after that update ran.
+        if (x.immichCheck && PhotoCheckPrefs.needsRecheck()) {
+            val tag = PhotoCheckPrefs.config.value.tag()
+            ImmichMemories.forgetChecks()
+            ImmichMemories.refresh(context, force = true)
+            PhotoCheckPrefs.markChecked(tag)
+        }
         while (true) {
             ImmichMemories.refresh(context)
             delay(30 * 60_000L)
@@ -442,11 +452,12 @@ fun ImmichSettings() {
     val privAlbum by ImmichMemories.privateAlbum.collectAsState()
     val privProblem by ImmichMemories.privateProblem.collectAsState()
     val checkN by ImmichMemories.checkHidden.collectAsState()
-    remember { PhotoLabelPrefs.load(); HebSpanPrefs.load(); PhotoSourcePrefs.load(); true }
+    remember { PhotoLabelPrefs.load(); HebSpanPrefs.load(); PhotoSourcePrefs.load(); PhotoCheckPrefs.load(); true }
     val labelsOn by PhotoLabelPrefs.on.collectAsState()
     val span by HebSpanPrefs.span.collectAsState()
     val spanMin by HebSpanPrefs.min.collectAsState()
     val srcCfg by PhotoSourcePrefs.config.collectAsState()
+    val rules by PhotoCheckPrefs.config.collectAsState()
     val immichSource = srcCfg.source == PhotoSource.IMMICH
     LaunchedEffect(Unit) {
         ImmichMemories.loadHiddenCount()
@@ -458,6 +469,15 @@ fun ImmichSettings() {
     LaunchedEffect(x.immichHebYears, x.immichHebPerYear, span, spanMin) {
         delay(1_500)
         ImmichMemories.refresh(context)
+    }
+    // A change to the Photo check's rules checks every picture again once, a moment after the last change (not once per slider step).
+    LaunchedEffect(rules, x.immichCheck) {
+        if (!x.immichCheck || !PhotoCheckPrefs.needsRecheck()) return@LaunchedEffect
+        delay(1_500)
+        val tag = rules.tag()
+        ImmichMemories.forgetChecks()
+        ImmichMemories.refresh(context, force = true)
+        PhotoCheckPrefs.markChecked(tag)
     }
     val hasKey = remember(keyTick) { ImmichMemories.hasKey() }
     var url by remember { mutableStateOf(x.immichUrl) }
@@ -634,13 +654,41 @@ fun ImmichSettings() {
                     scope.launch { ImmichMemories.refresh(context, force = true) }
                 }, enabled = !st.loading) { Text("Check again now") }
             }
+            ThinDivider()
+            Text("Keep off pictures the tablet labels as", color = Palette.Text, style = MaterialTheme.typography.titleSmall)
+            PhotoRules.Private.entries.forEach { p ->
+                SwitchRow(p.text, null, p !in rules.off) { on ->
+                    PhotoCheckPrefs.update { c -> c.copy(off = if (on) c.off - p else c.off + p) }
+                }
+            }
+            Hint("These are the words the tablet's model itself uses for such pictures. Each counts at the level above. Turn one off if it keeps ordinary pictures off (Bathroom, for example).")
+            ThinDivider()
+            SwitchRow(
+                "Strict: bare skin",
+                "Also keeps off a picture with a lot of skin and no clothing seen, such as a bath close-up with no tub in it. Some face close-ups are kept off too.",
+                rules.bareSkin
+            ) { v -> PhotoCheckPrefs.update { it.copy(bareSkin = v) } }
+            if (rules.bareSkin) {
+                SliderRow("Skin at least", rules.skinPercent, PhotoRules.MIN_SKIN..PhotoRules.MAX_SKIN, 1, { "$it%" }) { v ->
+                    PhotoCheckPrefs.update { it.copy(skinPercent = v) }
+                }
+                SliderRow("Clothing counts from", rules.clothingPercent, PhotoRules.MIN_CLOTHING..PhotoRules.MAX_CLOTHING, 5, { "$it%" }) { v ->
+                    PhotoCheckPrefs.update { it.copy(clothingPercent = v) }
+                }
+                Hint(
+                    "Kept off when the tablet says Skin (or Flesh) at least as sure as the first number and no clothing word (Shirt, Sleeve, Dress, " +
+                        "Jacket, Hat and the like) at least as sure as the second. Lower skin or higher clothing keeps more off. Turn on Picture labels " +
+                        "below to see what it says about a picture."
+                )
+            }
         }
         Hint(
             "Uses Google ML Kit on this tablet: the pictures never leave it (Google receives only usage statistics about the " +
                 "feature). When the photos change (at midnight), the new pictures are checked before they are shown; the old ones stay " +
                 "on screen meanwhile. A picture that can't be checked isn't shown. Each picture is checked once and the answer " +
-                "remembered. Lower = keeps more off (and some ordinary pictures too); higher = keeps fewer off. It can miss a picture, " +
-                "so Hide and the private album still work alongside it. When Off, nothing of it runs on the tablet."
+                "remembered; changing what keeps a picture off checks them all again once. Lower = keeps more off (and some ordinary " +
+                "pictures too); higher = keeps fewer off. The model describes everyday things, not bath pictures as such, so it can miss " +
+                "one: Hide and the private album still work alongside it. When Off, nothing of it runs on the tablet."
         )
     }
     SectionHeader("Picture labels", "A small info button in the photo viewer that shows what the tablet recognises in the picture.")
