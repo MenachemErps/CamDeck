@@ -95,9 +95,14 @@ data class ZemerConfig(
  *
  * A change made before the saved settings could be read (storage not ready yet) is refused and logged. Before, it was applied to the
  * defaults and saved, which wiped the saved PIN and approved list, and so the Zemer lock.
+ *
+ * A saved copy that can't be read at all is copied aside first ("zemer_cfg_corrupt", kept, never replaced by a later failure) and the
+ * event log says so. Before, the defaults were used and the next change saved them over it, so the PIN and approved list were lost
+ * with no copy left.
  */
 object ZemerPrefs {
     private const val KEY = "zemer_cfg"
+    private const val CORRUPT = "zemer_cfg_corrupt"
 
     private val _config = MutableStateFlow(ZemerConfig())
     val config: StateFlow<ZemerConfig> = _config
@@ -108,7 +113,25 @@ object ZemerPrefs {
         synchronized(this) {
             if (loaded) return
             loaded = true
-            _config.value = try { Prefs.getCache(KEY)?.let { ZemerConfig.fromJson(JSONObject(it)) } ?: ZemerConfig() } catch (_: Exception) { ZemerConfig() }
+            val raw = try { Prefs.getCache(KEY) } catch (_: Exception) { null }
+            _config.value = if (raw == null) {
+                ZemerConfig()
+            } else {
+                try {
+                    ZemerConfig.fromJson(JSONObject(raw))
+                } catch (_: Exception) {
+                    keepCorrupt(raw)
+                    ZemerConfig()
+                }
+            }
+        }
+    }
+
+    private fun keepCorrupt(raw: String) {
+        try {
+            if (Prefs.getCache(CORRUPT) == null) Prefs.putCache(CORRUPT, raw)
+            EventLog.log("Zemer", "The saved Zemer settings couldn't be read. The original is kept as $CORRUPT; set the Zemer PIN and approved artists again.")
+        } catch (_: Exception) {
         }
     }
 

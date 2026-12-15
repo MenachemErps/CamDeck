@@ -3,6 +3,7 @@ package app.camdeck.data
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import app.camdeck.AppState
+import app.camdeck.util.EventLog
 import org.json.JSONObject
 
 enum class DeckTheme { DARK, LIGHT, SYSTEM }
@@ -93,8 +94,10 @@ data class Extras(
             return Extras(
                 musicPlacement = enumOr(o.optString("musicPlacement"), d.musicPlacement),
                 musicShabbosBlock = o.optBoolean("musicShabbosBlock", d.musicShabbosBlock),
-                musicBlockBeforeMin = o.optInt("musicBlockBeforeMin", d.musicBlockBeforeMin),
-                musicBlockAfterMin = o.optInt("musicBlockAfterMin", d.musicBlockAfterMin),
+                // Never negative: a negative margin would start the music lock after candle lighting or end it before havdalah.
+                // Settings offers 0 to 60; the upper bound here is only a sanity limit.
+                musicBlockBeforeMin = o.optInt("musicBlockBeforeMin", d.musicBlockBeforeMin).coerceIn(0, 180),
+                musicBlockAfterMin = o.optInt("musicBlockAfterMin", d.musicBlockAfterMin).coerceIn(0, 180),
                 zShabbosDays = o.optInt("zShabbosDays", d.zShabbosDays),
                 zMotzeiMin = o.optInt("zMotzeiMin", d.zMotzeiMin).coerceIn(0, 90),
                 vortTestMode = o.optBoolean("vortTestMode", d.vortTestMode),
@@ -127,6 +130,11 @@ data class Extras(
     }
 }
 
+/**
+ * The newer settings. A saved copy that can't be read is first copied aside ("extras_corrupt", kept, never replaced by a later
+ * failure) and the event log says so; before, the defaults were used and the next change saved them over it, so the home layout,
+ * colors and music lock times were lost with no copy left.
+ */
 object ExtraPrefs {
     private val fallback: MutableState<Extras> = mutableStateOf(Extras())
     @Volatile private var holder: MutableState<Extras>? = null
@@ -143,6 +151,7 @@ object ExtraPrefs {
             val v = try {
                 if (raw == null) Extras(homeTiles = if (fresh) HomeLayout.starter() else emptyList()) else Extras.fromJson(JSONObject(raw))
             } catch (_: Exception) {
+                if (raw != null) keepCorrupt(raw)
                 Extras()
             }
             val s = mutableStateOf(v)
@@ -150,6 +159,14 @@ object ExtraPrefs {
             // Saved at once, so the starter screen stays what it is even if a camera is added before anything else is changed.
             if (fresh) try { Prefs.putCache("extras", v.toJson().toString()) } catch (_: Exception) {}
             return s
+        }
+    }
+
+    private fun keepCorrupt(raw: String) {
+        try {
+            if (Prefs.getCache("extras_corrupt") == null) Prefs.putCache("extras_corrupt", raw)
+            EventLog.log("Settings", "The saved layout and newer settings couldn't be read. The original is kept as extras_corrupt; restore a backup in Settings \u2192 Backup to put them back.")
+        } catch (_: Exception) {
         }
     }
 
