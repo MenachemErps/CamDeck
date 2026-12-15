@@ -75,6 +75,8 @@ data class ZemerNasConfig(
  *    Shabbos / Yom Tov; switching it off stops the copy at the next piece;
  *  - only one copy runs at a time ([runLock]): before, Copy now and the automatic run could both copy the same song at once, and the
  *    one that failed deleted the other's half-written file;
+ *  - a run that can't copy anything stops early: after [GIVE_UP_AFTER] failures in a row with nothing copied yet, the rest is left for
+ *    the next run. Before, a NAS that refused every file (Dec 14) had all 603 songs uploaded and thrown away, one after another, for an hour;
  *  - every error is caught and shown on the card; a failed file is retried on a later run; the app is never brought down;
  *  - nothing is ever deleted by this job. Removing songs from the tablet is a separate step ([deletable]) that only offers songs whose
  *    NAS copy was checked, is unchanged on the tablet, and is still on the NAS at the right size, and Android itself asks to confirm.
@@ -86,7 +88,7 @@ data class ZemerNasConfig(
  *
  * How often ([ZemerNasSchedule]): every 6 hours once everything is copied (one look at the tablet's music list, no NAS connection).
  * While songs are waiting it looks sooner: hourly during Shabbos (clock only) and after a run that made progress, and 2, 4, then 6
- * hours after runs that copied nothing (NAS off). Copy now runs at once.
+ * hours after runs that copied nothing (NAS off, or every file refused). Copy now runs at once.
  */
 object ZemerNasCopy {
     private const val TAG = "ZemerNAS"
@@ -94,6 +96,8 @@ object ZemerNasCopy {
     private const val LEDGER = "zemer_nas_ledger"
     private const val FIRST_MS = 5 * 60_000L
     private const val BUF = 64 * 1024
+    /** A run that copied nothing stops after this many failures in a row. */
+    private const val GIVE_UP_AFTER = 3
 
     data class Status(
         val running: Boolean = false,
@@ -265,6 +269,8 @@ object ZemerNasCopy {
         EventLog.log(TAG, "Copy started ($why): ${todo.size} song(s)")
         var done = 0
         var failed = 0
+        var failRun = 0
+        var gaveUp: String? = null
         val root = RipNas.join(dest.folder, cfg.folder)
         val cancelled = { !_config.value.on || MusicPlayer.state.value.lockUntil != null }
         // Checked once per file too, so a copy that runs into Shabbos stops there.
@@ -289,11 +295,20 @@ object ZemerNasCopy {
                         saveLedger(l)
                         folders += c.folder
                         done++
+                        failRun = 0
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
                         failed++
+                        failRun++
                         EventLog.log(TAG, "Couldn't copy \"${c.song.title}\": " + (e.message ?: e.javaClass.simpleName))
+                        // Nothing has worked yet and the last few all failed: the rest would most likely fail the same way, each after
+                        // a full upload. Stop now and leave them for the next run.
+                        if (done == 0 && failRun >= GIVE_UP_AFTER) {
+                            gaveUp = "Stopped: the first $failRun songs all failed (" + RipNas.friendly(e) + "). It tries again later."
+                            EventLog.log(TAG, "Stopped after $failRun failures in a row with nothing copied; the rest waits for the next run")
+                            break
+                        }
                     }
                 }
                 // A cover for every album folder that got songs and has none yet.
@@ -315,7 +330,7 @@ object ZemerNasCopy {
         val copied = songs.count { l.mayDelete(it) }
         _status.value = Status(
             running = false,
-            text = "Copied $done" + (if (failed > 0) ", $failed failed (tried again later)" else "") + ".",
+            text = gaveUp ?: ("Copied $done" + (if (failed > 0) ", $failed failed (tried again later)" else "") + "."),
             copied = copied, onTablet = songs.size, lastRun = System.currentTimeMillis(),
         )
         EventLog.log(TAG, "Copy done: $done copied, $failed failed")

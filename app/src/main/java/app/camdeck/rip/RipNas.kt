@@ -28,6 +28,10 @@ import java.util.concurrent.TimeUnit
  * A file is written under a name ending in ".part" (which no music player lists), checked to be exactly the size that was sent,
  * and only then renamed to its real name. A crash or a dropped connection therefore never leaves a half-written track that
  * looks finished. Everything written is paced by [NetBudget.bulk], so the camera video keeps its Wi-Fi.
+ *
+ * The ".part" file is opened with FILE_READ_ATTRIBUTES as well as write and delete access. The size check after writing asks the
+ * server for the file's information on that same handle, and GENERIC_WRITE doesn't include reading attributes: a NAS that enforces
+ * this (Dec 14 log) answered STATUS_ACCESS_DENIED to every size check, so every file was uploaded in full and then thrown away.
  */
 object RipNas {
     class Link(val conn: Connection, val session: Session, val disk: DiskShare) : Closeable {
@@ -140,7 +144,8 @@ object RipNas {
         try {
             f = disk.openFile(
                 part,
-                EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE),
+                // FILE_READ_ATTRIBUTES: needed for the size check below (QueryInfo on this handle).
+                EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE, AccessMask.FILE_READ_ATTRIBUTES),
                 EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
                 EnumSet.noneOf(SMB2ShareAccess::class.java),
                 SMB2CreateDisposition.FILE_OVERWRITE_IF,
