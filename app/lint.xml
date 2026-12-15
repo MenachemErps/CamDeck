@@ -59,4 +59,11 @@
     <issue id="SetTextI18n">
         <ignore path="src/main/java/app/camdeck/ui/Panels.kt" />
     </issue>
+
+    <!--
+      Style only: suggests shorter Kotlin helpers (toUri(), SharedPreferences.edit { }, Bitmap.scale ...) for code that already
+      works the same way. Rewriting ~55 places across settings storage and the crash guard would add risk for no change in what
+      the app does, so the check is off (owner, Dec 15).
+    -->
+    <issue id="UseKtx" severity="ignore" />
 </lint>
