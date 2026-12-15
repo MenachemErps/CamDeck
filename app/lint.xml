@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Lint findings that were checked by hand and are not problems. Each entry says why. Anything not listed here is still
+  reported as before (new ones fail the build; existing ones are in lint-baseline.xml).
+-->
+<lint>
+    <!--
+      84 findings. Both files already opt in to Media3's unstable API at the top (@file:OptIn(UnstableApi::class)). Lint only
+      recognises the androidx.annotation form of the marker, not Kotlin's own, so it reports every use, including the marker
+      line itself.
+    -->
+    <issue id="UnsafeOptInUsageError">
+        <ignore path="src/main/java/app/camdeck/music/MusicPlayer.kt" />
+        <ignore path="src/main/java/app/camdeck/music/SmbDataSource.kt" />
+    </issue>
+
+    <!-- MusicStrip's 15-second tick does assign the value (value++); lint doesn't recognise ++ as an assignment. -->
+    <issue id="ProduceStateDoesNotAssignValue">
+        <ignore path="src/main/java/app/camdeck/ui/MusicStrip.kt" />
+    </issue>
+
+    <!--
+      Both keep only context.applicationContext, which lives as long as the app itself, so nothing (no screen, no service) is
+      kept alive by it.
+    -->
+    <issue id="StaticFieldLeak">
+        <ignore path="src/main/java/app/camdeck/music/BluetoothAudio.kt" />
+        <ignore path="src/main/java/app/camdeck/zemer/ZemerRemote.kt" />
+    </issue>
+</lint>
