@@ -42,7 +42,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ProtectEventsSettings(s: AppSettings) {
     val context = LocalContext.current
-    remember { ProtectPrefs.init(context) }
+    remember { ProtectPrefs.init(context); true }
     val cfg by ProtectPrefs.config.collectAsState()
     val status by ProtectEvents.status.collectAsState()
     val cams by ProtectEvents.cameras.collectAsState()
