@@ -90,6 +90,14 @@ data class ProtectConfig(
     fun linkFor(cameraId: String): String = links[cameraId] ?: "*"
 }
 
+/**
+ * The UniFi detection settings.
+ *
+ * A damaged camera-links entry is skipped on its own (every camera then uses all Protect cameras, as with no links set). Before, it made
+ * the whole read fail, the defaults were used, and the next change in Settings saved them over the file, erasing the API key too.
+ * If the file can't be read at all, nothing is ever saved over it until the app restarts: changes still apply on screen, and the log
+ * says so.
+ */
 object ProtectPrefs {
     private const val FILE = "protect_events"
 
@@ -99,6 +107,10 @@ object ProtectPrefs {
     val config: StateFlow<ProtectConfig> = _config
     @Volatile private var loaded = false
     @Volatile private var appContext: Context? = null
+
+    /** True when the saved settings couldn't be read: then nothing is written, so they aren't replaced by the defaults. */
+    @Volatile private var readFailed = false
+    @Volatile private var readFailedLogged = false
 
     /** Reads the saved settings once. Safe to call from every screen that needs them. */
     fun init(context: Context) {
@@ -110,10 +122,11 @@ object ProtectPrefs {
             _config.value = try {
                 read(app)
             } catch (e: Exception) {
-                EventLog.log("UniFi", "Couldn't read the detection settings (${e.javaClass.simpleName}); using defaults")
+                readFailed = true
+                EventLog.log("UniFi", "Couldn't read the detection settings (${e.javaClass.simpleName}); using defaults and leaving the saved ones as they are")
                 ProtectConfig()
             }
-            lockOldKey(app)
+            if (!readFailed) lockOldKey(app)
             loaded = true
         }
     }
@@ -134,6 +147,13 @@ object ProtectPrefs {
         val next = change(_config.value)
         _config.value = next
         val app = appContext ?: return
+        if (readFailed) {
+            if (!readFailedLogged) {
+                readFailedLogged = true
+                EventLog.log("UniFi", "Detection settings changed but not saved: the saved ones couldn't be read, so they are kept as they are")
+            }
+            return
+        }
         try {
             write(app, next)
         } catch (e: Exception) {
@@ -179,8 +199,14 @@ object ProtectPrefs {
         val links = mutableMapOf<String, String>()
         val raw = sp.getString("links", null)
         if (!raw.isNullOrBlank()) {
-            val o = JSONObject(raw)
-            o.keys().forEach { k -> links[k] = o.optString(k, "*") }
+            // A damaged links entry is skipped on its own; it must not make the API key and the rest look unreadable.
+            try {
+                val o = JSONObject(raw)
+                o.keys().forEach { k -> links[k] = o.optString(k, "*") }
+            } catch (_: Exception) {
+                links.clear()
+                EventLog.log("UniFi", "The saved camera links couldn't be read; every camera shows all Protect cameras until they are set again")
+            }
         }
         // The key is saved locked. One that can't be unlocked (the key store isn't ready, a reinstall, another tablet) comes
         // back blank, but its locked text is held and written back as it was, so it isn't lost.
