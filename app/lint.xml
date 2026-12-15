@@ -40,4 +40,23 @@
     <issue id="ApplySharedPref">
         <ignore path="src/main/java/app/camdeck/kiosk/CrashGuard.kt" />
     </issue>
+
+    <!--
+      rememberMusicReady is a private one-time setup step that the music screen calls once; the name says when it runs. Renaming it
+      changes nothing the app does.
+    -->
+    <issue id="ComposableNaming">
+        <ignore path="src/main/java/app/camdeck/ui/MusicViews.kt" />
+    </issue>
+
+    <!-- The display is a kiosk: it must fill the screen and never run in split-screen or a small window. -->
+    <issue id="NonResizeableActivity" severity="ignore" />
+
+    <!-- Built for ARM tablets only (arm64-v8a, armeabi-v7a); ChromeOS / x86 is not a target and the video library would double in size. -->
+    <issue id="ChromeOsAbiSupport" severity="ignore" />
+
+    <!-- The app is English only; the one fallback text for a broken Android widget has no translation to load. -->
+    <issue id="SetTextI18n">
+        <ignore path="src/main/java/app/camdeck/ui/Panels.kt" />
+    </issue>
 </lint>

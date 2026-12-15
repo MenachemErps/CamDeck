@@ -175,9 +175,9 @@ private fun MpAlbumTile(
     onOpen: () -> Unit,
     onPlay: () -> Unit,
     onPin: () -> Unit,
+    modifier: Modifier = Modifier,
     onForget: (() -> Unit)? = null,
     copies: Int = 1,
-    modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val first = tracks.first()
