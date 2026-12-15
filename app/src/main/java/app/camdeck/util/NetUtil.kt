@@ -22,6 +22,11 @@ object NetUtil {
     private fun reasonOf(body: String?): String =
         body?.let { Regex("\"message\"\\s*:\\s*\"([^\"]+)").find(it)?.groupValues?.get(1) }.orEmpty().take(240)
 
+    /** SEC-4: plain http only to the home network ([CleartextRule]); every internet service CamDeck uses is https. */
+    private fun requireSecure(url: String) {
+        if (!CleartextRule.allowed(url)) throw IOException("Plain http to an internet address isn't allowed; https is needed.")
+    }
+
     fun endpoint(url: String): Endpoint? {
         val u = try { Uri.parse(url.trim()) } catch (_: Exception) { return null }
         val host = u.host?.takeIf { it.isNotBlank() } ?: return null
@@ -117,9 +122,11 @@ object NetUtil {
      * POST a JSON body and return the response. Used for the invitation scanner. [timeoutMs] is
      * long because vision models can take a while on a large photo. Secrets go in [headers], never
      * in the address, so they can't end up in an error message. The answer is read with a size cap ([NetRead], review BUG-5).
+     * Plain http is refused unless the address is on the home network ([requireSecure], SEC-4).
      */
     suspend fun httpPostJson(url: String, body: String, headers: Map<String, String>, timeoutMs: Int = 120_000): String =
         withContext(Dispatchers.IO) {
+            requireSecure(url)
             val bytes = body.toByteArray(Charsets.UTF_8)
             val c = URL(url).openConnection() as HttpURLConnection
             c.connectTimeout = 15_000
@@ -144,8 +151,12 @@ object NetUtil {
             }
         }
 
-    /** GET [url] and return the body. [headers] are added to (or replace) the defaults. The answer is read with a size cap. */
+    /**
+     * GET [url] and return the body. [headers] are added to (or replace) the defaults. The answer is read with a size cap.
+     * Plain http is refused unless the address is on the home network ([requireSecure], SEC-4).
+     */
     suspend fun httpGet(url: String, headers: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
+        requireSecure(url)
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 10_000
         c.readTimeout = 15_000
