@@ -89,7 +89,10 @@ object MotionJson {
         return o.toString()
     }
 
-    fun decode(text: String?): Map<String, MotionCamera> {
+    fun decode(text: String?): Map<String, MotionCamera> = decodeOrNull(text) ?: emptyMap()
+
+    /** Like [decode], but null when [text] is there and can't be read at all (so the caller can keep it instead of overwriting it). */
+    fun decodeOrNull(text: String?): Map<String, MotionCamera>? {
         if (text.isNullOrBlank()) return emptyMap()
         return try {
             val o = JSONObject(text)
@@ -97,7 +100,7 @@ object MotionJson {
             o.keys().forEach { id -> o.optJSONObject(id)?.let { out[id] = camera(it) } }
             out
         } catch (_: Exception) {
-            emptyMap()
+            null
         }
     }
 
@@ -131,10 +134,15 @@ object MotionJson {
 /**
  * Settings for motion detection on this tablet, in their own preferences file so they can never disturb the main
  * settings. Keyed by the CamDeck camera's id. Everything is off until switched on for a camera.
+ *
+ * A saved copy that can't be read is first copied aside ("cameras_corrupt" in the same file, kept, never replaced by a later failure)
+ * and the event log says so. Before, the defaults were used and the next change saved them over it, so every camera's zones, line
+ * and look area were lost with no copy left.
  */
 object LocalMotionPrefs {
     private const val FILE = "motion_detect"
     private const val KEY = "cameras"
+    private const val CORRUPT = "cameras_corrupt"
     private val _config = MutableStateFlow<Map<String, MotionCamera>>(emptyMap())
     val config: StateFlow<Map<String, MotionCamera>> = _config
     @Volatile private var loaded = false
@@ -147,7 +155,13 @@ object LocalMotionPrefs {
             val app = context.applicationContext
             appContext = app
             _config.value = try {
-                MotionJson.decode(app.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY, null))
+                val sp = app.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                val raw = sp.getString(KEY, null)
+                MotionJson.decodeOrNull(raw) ?: run {
+                    if (!sp.contains(CORRUPT)) sp.edit().putString(CORRUPT, raw).apply()
+                    EventLog.log("Motion", "The saved motion settings couldn't be read. The original is kept as $CORRUPT; draw the zones again.")
+                    emptyMap()
+                }
             } catch (e: Exception) {
                 EventLog.log("Motion", "Couldn't read the motion settings (" + e.javaClass.simpleName + "); using defaults")
                 emptyMap()
