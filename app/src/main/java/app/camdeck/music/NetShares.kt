@@ -85,6 +85,9 @@ data class NetShare(
  * opened Settings → Music or saved a share at the same moment, and Android could close the app as
  * "not responding". Closing a connection now happens in the background.
  *
+ * A saved list that can't be read is copied aside first ("smb_shares_corrupt", kept, never replaced by a later failure) and the
+ * event log says so. Before, it came back empty and the next save of a share wrote over it, losing every other share.
+ *
  * Scanning:
  *  - a subfolder the account can't open (or that vanished mid-scan) is skipped instead of failing the whole share;
  *  - NAS housekeeping folders (Synology @eaDir and #recycle, QNAP @Recycle, Windows recycle bins) are not searched, so
@@ -130,6 +133,11 @@ object NetShares {
                 val a = JSONArray(raw)
                 (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(NetShare::fromJson) }
             } catch (_: Exception) {
+                try {
+                    if (Prefs.getCache("smb_shares_corrupt") == null) Prefs.putCache("smb_shares_corrupt", raw)
+                    EventLog.log("Music", "The saved network shares couldn't be read. The original is kept as smb_shares_corrupt; add the shares again in Settings \u2192 Music.")
+                } catch (_: Exception) {
+                }
                 emptyList()
             }
         }
