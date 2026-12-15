@@ -75,8 +75,12 @@ data class ZemerNasConfig(
  *    Shabbos / Yom Tov; switching it off stops the copy at the next piece;
  *  - only one copy runs at a time ([runLock]): before, Copy now and the automatic run could both copy the same song at once, and the
  *    one that failed deleted the other's half-written file;
- *  - a run that can't copy anything stops early: after [GIVE_UP_AFTER] failures in a row with nothing copied yet, the rest is left for
- *    the next run. Before, a NAS that refused every file (Dec 14) had all 603 songs uploaded and thrown away, one after another, for an hour;
+ *  - the copy has an NAS connection of its own ([RipNas.connect]); if it drops anyway (the NAS restarted, Wi-Fi blinked), it connects
+ *    again and retries that song, up to [MAX_RECONNECTS] times a run. Before, one dropped connection failed every song left in a second
+ *    (Dec 15 log: 456 "DiskShare has already been closed");
+ *  - a run that keeps failing stops early: after [GIVE_UP_AFTER] failures in a row with nothing copied yet, or [GIVE_UP_AFTER_PROGRESS]
+ *    after some songs went through; the rest is left for the next run. Before, a NAS that refused every file (Dec 14) had all 603
+ *    songs uploaded and thrown away, one after another, for an hour;
  *  - every error is caught and shown on the card; a failed file is retried on a later run; the app is never brought down;
  *  - nothing is ever deleted by this job. Removing songs from the tablet is a separate step ([deletable]) that only offers songs whose
  *    NAS copy was checked, is unchanged on the tablet, and is still on the NAS at the right size, and Android itself asks to confirm.
@@ -98,6 +102,10 @@ object ZemerNasCopy {
     private const val BUF = 64 * 1024
     /** A run that copied nothing stops after this many failures in a row. */
     private const val GIVE_UP_AFTER = 3
+    /** A run that did copy some songs stops after this many failures in a row. */
+    private const val GIVE_UP_AFTER_PROGRESS = 5
+    /** How often one run connects again after the NAS connection dropped. */
+    private const val MAX_RECONNECTS = 3
 
     data class Status(
         val running: Boolean = false,
@@ -277,8 +285,9 @@ object ZemerNasCopy {
         val stopNow = { cancelled() || shabbos() }
         var stoppedForShabbos = false
         try {
-            RipNas.connect(dest, pw).use { link ->
-                val disk = link.disk
+            var link = RipNas.connect(dest, pw)
+            try {
+                var reconnects = 0
                 val plan = ZemerNasPlan.plan(todo, root)
                 val folders = LinkedHashSet<String>()
                 for ((i, c) in plan.withIndex()) {
@@ -288,25 +297,43 @@ object ZemerNasCopy {
                         break
                     }
                     set("Copying ${i + 1} of ${plan.size}: ${c.song.title}")
-                    try {
-                        RipNas.ensureDir(disk, c.folder)
-                        val path = copyOne(context, disk, c, cancelled)
-                        l.put(c.song, path, verified = true)
+                    var path: String? = null
+                    fun attempt(lk: RipNas.Link): Throwable? = try {
+                        RipNas.ensureDir(lk.disk, c.folder)
+                        path = copyOne(context, lk.disk, c, cancelled)
+                        null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        e
+                    }
+                    var err = attempt(link)
+                    // The connection itself dropped (not just this one file): connect again and try this song once more.
+                    if (err != null && reconnects < MAX_RECONNECTS && RipNas.connectionLost(err, link)) {
+                        reconnects++
+                        EventLog.log(TAG, "The NAS connection dropped (" + RipNas.friendly(err) + "); connecting again ($reconnects of $MAX_RECONNECTS)")
+                        try { link.close() } catch (_: Exception) {}
+                        link = RipNas.connect(dest, pw)
+                        err = attempt(link)
+                    }
+                    val p = path
+                    if (err == null && p != null) {
+                        l.put(c.song, p, verified = true)
                         saveLedger(l)
                         folders += c.folder
                         done++
                         failRun = 0
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
+                    } else {
+                        val e = err ?: IOException("Unknown error")
                         failed++
                         failRun++
                         EventLog.log(TAG, "Couldn't copy \"${c.song.title}\": " + (e.message ?: e.javaClass.simpleName))
-                        // Nothing has worked yet and the last few all failed: the rest would most likely fail the same way, each after
-                        // a full upload. Stop now and leave them for the next run.
-                        if (done == 0 && failRun >= GIVE_UP_AFTER) {
-                            gaveUp = "Stopped: the first $failRun songs all failed (" + RipNas.friendly(e) + "). It tries again later."
-                            EventLog.log(TAG, "Stopped after $failRun failures in a row with nothing copied; the rest waits for the next run")
+                        // Several in a row failed: the rest would most likely fail the same way. Stop and leave them for the next run:
+                        // after [GIVE_UP_AFTER] with nothing copied yet, after [GIVE_UP_AFTER_PROGRESS] once some songs went through.
+                        val limit = if (done == 0) GIVE_UP_AFTER else GIVE_UP_AFTER_PROGRESS
+                        if (failRun >= limit) {
+                            gaveUp = "Stopped: $failRun songs in a row failed (" + RipNas.friendly(e) + "). It tries again later."
+                            EventLog.log(TAG, "Stopped after $failRun failures in a row; the rest waits for the next run")
                             break
                         }
                     }
@@ -314,8 +341,10 @@ object ZemerNasCopy {
                 // A cover for every album folder that got songs and has none yet.
                 for (f in folders) {
                     if (cancelled()) break
-                    try { writeCover(context, disk, f, plan.filter { it.folder == f }.map { it.song }, cancelled) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                    try { writeCover(context, link.disk, f, plan.filter { it.folder == f }.map { it.song }, cancelled) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
                 }
+            } finally {
+                try { link.close() } catch (_: Exception) {}
             }
         } catch (e: CancellationException) {
             throw e
