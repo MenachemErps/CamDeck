@@ -73,6 +73,10 @@ data class AiRoute(val name: String, val provider: VisionProvider, val model: St
  * left out of the list, but its whole entry is held ("ai:<id>") and written back unchanged on every save, so it isn't lost;
  * the original text is also kept once as "ai_backups_locked", and Settings says so.
  *
+ * A saved list that can't be read at all (review AK-1): before, it came back as an empty list, and the next change in Settings
+ * saved that empty list over it, so every backup key was lost. Now the unreadable text is first copied to "ai_backups_corrupt"
+ * (kept, never overwritten by a later failure) and the event log says so, before anything else can be saved.
+ *
  * When a key fails in a way that won't fix itself in seconds (out of credits, quota used up, key
  * refused), it "rests" for a while: later requests go straight to the next key instead of waiting
  * for the same failure again. The last key in the list is always tried, rest or not.
@@ -80,6 +84,7 @@ data class AiRoute(val name: String, val provider: VisionProvider, val model: St
 object AiKeys {
     const val MAX = 6
     private const val CACHE = "ai_backups"
+    private const val CORRUPT = "ai_backups_corrupt"
 
     private val _backups = MutableStateFlow<List<AiBackup>>(emptyList())
     @Volatile private var loaded = false
@@ -94,8 +99,8 @@ object AiKeys {
         if (loaded || !Prefs.ready) return
         synchronized(this) {
             if (loaded) return
+            val raw = try { Prefs.getCache(CACHE) } catch (_: Exception) { null } ?: "[]"
             _backups.value = try {
-                val raw = Prefs.getCache(CACHE) ?: "[]"
                 val a = JSONArray(raw)
                 var locked = 0
                 var plain = false
@@ -126,9 +131,19 @@ object AiKeys {
                 if (plain) persist(list)
                 list
             } catch (_: Exception) {
+                keepCorrupt(raw)
                 emptyList()
             }
             loaded = true
+        }
+    }
+
+    /** AK-1: the unreadable list is copied aside (once; a later failure never replaces the first copy) before anything can be saved over it. */
+    private fun keepCorrupt(raw: String) {
+        try {
+            if (Prefs.getCache(CORRUPT) == null) Prefs.putCache(CORRUPT, raw)
+            EventLog.log("AI", "The saved backup AI keys couldn't be read. The original is kept as $CORRUPT; restore your key backup in Settings \u2192 Backup to put them back.")
+        } catch (_: Exception) {
         }
     }
 
