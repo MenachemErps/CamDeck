@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,7 +66,7 @@ fun ZemerNasSettings() {
     var editLogin by remember { mutableStateOf(false) }
     var deleteMsg by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
-    var pendingCount by remember { mutableStateOf(0) }
+    var pendingCount by remember { mutableIntStateOf(0) }
     // After Copy now with removal on: ask Android once, when the copy finishes.
     var askAfterCopy by remember { mutableStateOf(false) }
     val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
