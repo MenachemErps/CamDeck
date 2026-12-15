@@ -27,4 +27,17 @@
         <ignore path="src/main/java/app/camdeck/music/BluetoothAudio.kt" />
         <ignore path="src/main/java/app/camdeck/zemer/ZemerRemote.kt" />
     </issue>
+
+    <!--
+      Lint's suggested StorageManager.getAllocatableBytes also counts space Android could clear, so it reports more free space.
+      For the network-music cache limit, the plain usableSpace (less, never more) is the safe side.
+    -->
+    <issue id="UsableSpace">
+        <ignore path="src/main/java/app/camdeck/music/MusicCache.kt" />
+    </issue>
+
+    <!-- The crash guard saves with commit() on purpose: when a crash is recorded the process is about to die, so apply() could be lost. -->
+    <issue id="ApplySharedPref">
+        <ignore path="src/main/java/app/camdeck/kiosk/CrashGuard.kt" />
+    </issue>
 </lint>

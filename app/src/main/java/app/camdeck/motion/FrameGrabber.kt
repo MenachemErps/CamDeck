@@ -1,7 +1,6 @@
 package app.camdeck.motion
 
 import android.graphics.Bitmap
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
@@ -9,7 +8,6 @@ import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
-import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -23,6 +21,8 @@ class GrabResult(val bitmap: Bitmap?, val error: String = "")
  * stream is opened: the cost is one copy of the video surface scaled down to [grab]'s width. Main thread only.
  *
  * Never throws: any problem comes back as a [GrabResult] with an error, so the caller can back off.
+ *
+ * PixelCopy needs Android 7; CamDeck itself needs Android 8 (minSdk 26), so it is always there and isn't checked for.
  */
 object FrameGrabber {
     private val main = Handler(Looper.getMainLooper())
@@ -53,7 +53,6 @@ object FrameGrabber {
                     GrabResult(out)
                 }
                 is SurfaceView -> {
-                    if (Build.VERSION.SDK_INT < 24) return GrabResult(null, "needs Android 7 or newer")
                     if (!v.holder.surface.isValid) return GrabResult(null, "the video surface isn't ready")
                     // On a timeout the bitmap is left to the garbage collector: the copy may still be writing to it.
                     val code = withTimeoutOrNull(1_500L) { copy(v, out) } ?: return GrabResult(null, "the picture didn't arrive in time")
@@ -68,7 +67,6 @@ object FrameGrabber {
         }
     }
 
-    @RequiresApi(24)
     private suspend fun copy(v: SurfaceView, out: Bitmap): Int = suspendCancellableCoroutine { cont ->
         try {
             PixelCopy.request(v, out, { code -> if (cont.isActive) cont.resume(code) }, main)

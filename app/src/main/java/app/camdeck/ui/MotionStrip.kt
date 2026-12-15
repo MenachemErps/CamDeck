@@ -91,7 +91,7 @@ private val STRIP_TOP = 40.dp
 @Composable
 fun ProtectEventsRunner() {
     val context = LocalContext.current
-    remember { ProtectPrefs.init(context); LocalMotionPrefs.init(context) }
+    remember { ProtectPrefs.init(context); LocalMotionPrefs.init(context); true }
     val cfg by ProtectPrefs.config.collectAsState()
     val motion by LocalMotionPrefs.config.collectAsState()
     val started by AppState.activityStarted.collectAsState()

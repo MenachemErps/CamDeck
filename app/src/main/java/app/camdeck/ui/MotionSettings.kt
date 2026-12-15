@@ -83,7 +83,7 @@ private val LOOK_COLOR = Color(0xFF81C784)
 @Composable
 fun MotionDetectionSettings(s: AppSettings) {
     val context = LocalContext.current
-    remember { LocalMotionPrefs.init(context); ProtectPrefs.init(context) }
+    remember { LocalMotionPrefs.init(context); ProtectPrefs.init(context); true }
     val all by LocalMotionPrefs.config.collectAsState()
     val status by LocalMotion.status.collectAsState()
     SectionHeader(

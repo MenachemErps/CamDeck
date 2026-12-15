@@ -126,7 +126,7 @@ object PipPrefs {
 @Composable
 fun PipOverlay(mainId: String, settings: AppSettings, modifier: Modifier) {
     val context = LocalContext.current
-    remember { PipPrefs.init(context); ProtectPrefs.init(context) }
+    remember { PipPrefs.init(context); ProtectPrefs.init(context); true }
     val cfg by PipPrefs.config.collectAsState()
     val timer by ProtectPrefs.config.collectAsState()
     val cam = settings.cameras.firstOrNull { it.id == cfg.cameraId && it.url.isNotBlank() } ?: return
@@ -247,7 +247,7 @@ private fun PipVideo(camera: CameraConfig, url: String, settings: AppSettings, s
 @Composable
 fun PipSettings(s: AppSettings) {
     val context = LocalContext.current
-    remember { PipPrefs.init(context); ProtectPrefs.init(context) }
+    remember { PipPrefs.init(context); ProtectPrefs.init(context); true }
     val cfg by PipPrefs.config.collectAsState()
     val timer by ProtectPrefs.config.collectAsState()
     SectionHeader("Small second camera", "A small live picture of another camera in a corner of the main camera.")
