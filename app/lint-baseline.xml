@@ -1,0 +1,2119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<issues format="6" by="lint 8.11.1" type="baseline" client="gradle" dependencies="false" name="AGP (8.11.1)" variant="all" version="8.11.1">
+
+    <issue
+        id="ApplySharedPref"
+        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+        errorLine1="            .commit()"
+        errorLine2="             ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/kiosk/CrashGuard.kt"
+            line="112"
+            column="14"/>
+    </issue>
+
+    <issue
+        id="ApplySharedPref"
+        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+        errorLine1="            sp?.edit()?.remove(SALT)?.remove(HASH)?.remove(LEN)?.commit()"
+        errorLine2="                                                                 ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightPin.kt"
+            line="153"
+            column="66"/>
+    </issue>
+
+    <issue
+        id="ApplySharedPref"
+        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+        errorLine1="        sp?.edit()?.putStringSet(&quot;owned_$deviceId&quot;, HashSet(ids))?.commit()"
+        errorLine2="                                                                   ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="194"
+            column="68"/>
+    </issue>
+
+    <issue
+        id="ApplySharedPref"
+        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+        errorLine1="        sp?.edit()?.putStringSet(&quot;test_$deviceId&quot;, HashSet(ids))?.commit()"
+        errorLine2="                                                                  ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="199"
+            column="67"/>
+    </issue>
+
+    <issue
+        id="ApplySharedPref"
+        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+        errorLine1="        sp?.edit()?.putLong(&quot;test_until_$deviceId&quot;, at)?.commit()"
+        errorLine2="                                                         ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="205"
+            column="58"/>
+    </issue>
+
+    <issue
+        id="OldTargetApi"
+        message="Not targeting the latest versions of Android; compatibility modes apply. Consider testing and updating this version. Consult the `android.os.Build.VERSION_CODES` javadoc for details."
+        errorLine1="        targetSdk = 35"
+        errorLine2="        ~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="16"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="AndroidGradlePluginVersion"
+        message="A newer version of Gradle than 8.14.3 is available: 8.14.9"
+        errorLine1="distributionUrl=https\://services.gradle.org/distributions/gradle-8.14.3-bin.zip"
+        errorLine2="                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="$HOME/work/CamDeck/CamDeck/gradle/wrapper/gradle-wrapper.properties"
+            line="3"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.activity:activity-compose than 1.10.1 is available: 1.13.0"
+        errorLine1="    implementation(&quot;androidx.activity:activity-compose:1.10.1&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="100"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.core:core-ktx than 1.16.0 is available: 1.19.1"
+        errorLine1="    implementation(&quot;androidx.core:core-ktx:1.16.0&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="101"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.lifecycle:lifecycle-runtime-ktx than 2.9.1 is available: 2.11.1"
+        errorLine1="    implementation(&quot;androidx.lifecycle:lifecycle-runtime-ktx:2.9.1&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="102"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.exifinterface:exifinterface than 1.3.7 is available: 1.4.2"
+        errorLine1="    implementation(&quot;androidx.exifinterface:exifinterface:1.3.7&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="106"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.camera:camera-camera2 than 1.4.2 is available: 1.7.0"
+        errorLine1="    implementation(&quot;androidx.camera:camera-camera2:1.4.2&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="108"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.camera:camera-lifecycle than 1.4.2 is available: 1.7.0"
+        errorLine1="    implementation(&quot;androidx.camera:camera-lifecycle:1.4.2&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="109"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.camera:camera-view than 1.4.2 is available: 1.7.0"
+        errorLine1="    implementation(&quot;androidx.camera:camera-view:1.4.2&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="110"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.media3:media3-exoplayer than 1.8.0 is available: 1.11.1"
+        errorLine1="    implementation(&quot;androidx.media3:media3-exoplayer:1.8.0&quot;)         // Apache-2.0"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="114"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.media3:media3-exoplayer-rtsp than 1.8.0 is available: 1.11.1"
+        errorLine1="    implementation(&quot;androidx.media3:media3-exoplayer-rtsp:1.8.0&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="115"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.media3:media3-ui than 1.8.0 is available: 1.11.1"
+        errorLine1="    implementation(&quot;androidx.media3:media3-ui:1.8.0&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="116"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.media3:media3-session than 1.8.0 is available: 1.11.1"
+        errorLine1="    implementation(&quot;androidx.media3:media3-session:1.8.0&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="118"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of org.jetbrains.kotlinx:kotlinx-coroutines-android than 1.10.2 is available: 1.11.0"
+        errorLine1="    implementation(&quot;org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2&quot;)"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="103"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of org.videolan.android:libvlc-all than 3.6.0 is available: 3.7.8"
+        errorLine1="    implementation(&quot;org.videolan.android:libvlc-all:3.6.0&quot;)          // LGPL-2.1"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="113"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of com.squareup.okhttp3:okhttp than 4.12.0 is available: 5.5.1"
+        errorLine1="    implementation(&quot;com.squareup.okhttp3:okhttp:4.12.0&quot;)             // Apache-2.0"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="124"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="NewerVersionAvailable"
+        message="A newer version of org.json:json than 20240303 is available: 20261213"
+        errorLine1="    testImplementation(&quot;org.json:json:20240303&quot;)"
+        errorLine2="                       ~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="134"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="NonResizeableActivity"
+        message="Expecting `android:resizeableActivity=&quot;true&quot;` for this activity so the user can take advantage of the multi-window environment on all devices. NOTE: beginning with Android 12, all apps run in multi-window mode on large screen devices."
+        errorLine1="            android:resizeableActivity=&quot;false&quot;"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/AndroidManifest.xml"
+            line="94"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="@file:OptIn(androidx.media3.common.util.UnstableApi::class)"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="1"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            .setMediaSourceFactory(DefaultMediaSourceFactory(MusicDataSourceFactory(ctx)))"
+        errorLine2="                                   ~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="545"
+            column="36"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 240_000, 1_500, 3_000).build())"
+        errorLine2="             ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="550"
+            column="14"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 240_000, 1_500, 3_000).build())"
+        errorLine2="                                               ~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="550"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 240_000, 1_500, 3_000).build())"
+        errorLine2="                                                         ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="550"
+            column="58"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 240_000, 1_500, 3_000).build())"
+        errorLine2="                                                                                                             ~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="550"
+            column="110"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            val guarded = object : ForwardingPlayer(p) {"
+        errorLine2="                ~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="617"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            val guarded = object : ForwardingPlayer(p) {"
+        errorLine2="                          ^">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="617"
+            column="27"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            val guarded = object : ForwardingPlayer(p) {"
+        errorLine2="                                   ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="617"
+            column="36"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            val guarded = object : ForwardingPlayer(p) {"
+        errorLine2="                                   ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="617"
+            column="36"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun play() { if (!refuseIfLocked()) super.play() }"
+        errorLine2="                             ~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="618"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun play() { if (!refuseIfLocked()) super.play() }"
+        errorLine2="                                                                   ~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="618"
+            column="68"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun setPlayWhenReady(playWhenReady: Boolean) {"
+        errorLine2="                             ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="619"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                    if (!playWhenReady || !refuseIfLocked()) super.setPlayWhenReady(playWhenReady)"
+        errorLine2="                                                                   ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="620"
+            column="68"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToNext() { if (!refuseIfLocked()) super.seekToNext() }"
+        errorLine2="                             ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="622"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToNext() { if (!refuseIfLocked()) super.seekToNext() }"
+        errorLine2="                                                                         ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="622"
+            column="74"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToPrevious() { if (!refuseIfLocked()) super.seekToPrevious() }"
+        errorLine2="                             ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="623"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToPrevious() { if (!refuseIfLocked()) super.seekToPrevious() }"
+        errorLine2="                                                                             ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="623"
+            column="78"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToNextMediaItem() { if (!refuseIfLocked()) super.seekToNextMediaItem() }"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="624"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToNextMediaItem() { if (!refuseIfLocked()) super.seekToNextMediaItem() }"
+        errorLine2="                                                                                  ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="624"
+            column="83"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToPreviousMediaItem() { if (!refuseIfLocked()) super.seekToPreviousMediaItem() }"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="625"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToPreviousMediaItem() { if (!refuseIfLocked()) super.seekToPreviousMediaItem() }"
+        errorLine2="                                                                                      ~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="625"
+            column="87"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekTo(positionMs: Long) { if (!refuseIfLocked()) super.seekTo(positionMs) }"
+        errorLine2="                             ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="626"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekTo(positionMs: Long) { if (!refuseIfLocked()) super.seekTo(positionMs) }"
+        errorLine2="                                                                                     ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="626"
+            column="86"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekTo(mediaItemIndex: Int, positionMs: Long) { if (!refuseIfLocked()) super.seekTo(mediaItemIndex, positionMs) }"
+        errorLine2="                             ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="627"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekTo(mediaItemIndex: Int, positionMs: Long) { if (!refuseIfLocked()) super.seekTo(mediaItemIndex, positionMs) }"
+        errorLine2="                                                                                                          ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="627"
+            column="107"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToDefaultPosition() { if (!refuseIfLocked()) super.seekToDefaultPosition() }"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="628"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToDefaultPosition() { if (!refuseIfLocked()) super.seekToDefaultPosition() }"
+        errorLine2="                                                                                    ~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="628"
+            column="85"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToDefaultPosition(mediaItemIndex: Int) { if (!refuseIfLocked()) super.seekToDefaultPosition(mediaItemIndex) }"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="629"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekToDefaultPosition(mediaItemIndex: Int) { if (!refuseIfLocked()) super.seekToDefaultPosition(mediaItemIndex) }"
+        errorLine2="                                                                                                       ~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="629"
+            column="104"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekBack() { if (!refuseIfLocked()) super.seekBack() }"
+        errorLine2="                             ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="630"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekBack() { if (!refuseIfLocked()) super.seekBack() }"
+        errorLine2="                                                                       ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="630"
+            column="72"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekForward() { if (!refuseIfLocked()) super.seekForward() }"
+        errorLine2="                             ~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="631"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                override fun seekForward() { if (!refuseIfLocked()) super.seekForward() }"
+        errorLine2="                                                                          ~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="631"
+            column="75"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        p.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(placed.toIntArray(), System.nanoTime()))"
+        errorLine2="          ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="804"
+            column="11"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        p.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(placed.toIntArray(), System.nanoTime()))"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="804"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        p?.pauseAtEndOfMediaItems = sleepEndOfTrack"
+        errorLine2="           ~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="1021"
+            column="12"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        p.pauseAtEndOfMediaItems = false"
+        errorLine2="          ~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="1031"
+            column="11"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="@file:OptIn(androidx.media3.common.util.UnstableApi::class)"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="1"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="class SmbDataSource : BaseDataSource(true) {"
+        errorLine2="                      ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="52"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="class SmbDataSource : BaseDataSource(true) {"
+        errorLine2="                      ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="52"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun open(dataSpec: DataSpec): Long {"
+        errorLine2="                 ~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="67"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun open(dataSpec: DataSpec): Long {"
+        errorLine2="                                ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="67"
+            column="33"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        uri = dataSpec.uri"
+        errorLine2="        ~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="68"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        uri = dataSpec.uri"
+        errorLine2="                       ~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="68"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        transferInitializing(dataSpec)"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="69"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        val id = dataSpec.uri.authority ?: throw IOException(&quot;Bad network address&quot;)"
+        errorLine2="                          ~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="70"
+            column="27"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        position = dataSpec.position"
+        errorLine2="        ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="71"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        position = dataSpec.position"
+        errorLine2="                            ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="71"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        val saved = try { MusicCache.cached(dataSpec.uri) } catch (_: Exception) { null }"
+        errorLine2="                                                     ~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="74"
+            column="54"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            try { MusicCache.verifyLater(dataSpec.uri, size) } catch (_: Exception) {}"
+        errorLine2="                                                  ~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="84"
+            column="51"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                val (opened, s) = openRemote(dataSpec.uri)"
+        errorLine2="                                                      ~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="88"
+            column="55"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            if (position == 0L &amp;&amp; dataSpec.length == C.LENGTH_UNSET.toLong()) {"
+        errorLine2="                                           ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="102"
+            column="44"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                writer = try { MusicCache.beginWrite(dataSpec.uri, size, mtimeOf(f)) } catch (_: Exception) { null }"
+        errorLine2="                                                              ~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="103"
+            column="63"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) min(dataSpec.length, size - position) else size - position"
+        errorLine2="                                 ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="106"
+            column="34"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) min(dataSpec.length, size - position) else size - position"
+        errorLine2="                                                                                 ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="106"
+            column="82"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        transferStarted(dataSpec)"
+        errorLine2="        ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="108"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    private fun pastEnd(): IOException = DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)"
+        errorLine2="                                         ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="112"
+            column="42"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {"
+        errorLine2="                 ~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="150"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        if (remaining == 0L) return C.RESULT_END_OF_INPUT"
+        errorLine2="                                      ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="152"
+            column="39"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            if (n &lt;= 0) return C.RESULT_END_OF_INPUT"
+        errorLine2="                                 ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="158"
+            column="34"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            if (bufLen == 0 || position >= bufStart + bufLen) return C.RESULT_END_OF_INPUT"
+        errorLine2="                                                                       ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="161"
+            column="72"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        bytesTransferred(n)"
+        errorLine2="        ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="167"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun getUri(): Uri? = uri"
+        errorLine2="                 ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="171"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun close() {"
+        errorLine2="                 ~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="173"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            transferEnded()"
+        errorLine2="            ~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="184"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun createDataSource(): DataSource = RoutingDataSource(defaults.createDataSource())"
+        errorLine2="                 ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="280"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun createDataSource(): DataSource = RoutingDataSource(defaults.createDataSource())"
+        errorLine2="                                                                             ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="280"
+            column="78"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun addTransferListener(transferListener: TransferListener) {"
+        errorLine2="                 ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="287"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun addTransferListener(transferListener: TransferListener) {"
+        errorLine2="                                                       ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="287"
+            column="56"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        local.addTransferListener(transferListener)"
+        errorLine2="              ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="288"
+            column="15"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        smb.addTransferListener(transferListener)"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="289"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun open(dataSpec: DataSpec): Long {"
+        errorLine2="                 ~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="292"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun open(dataSpec: DataSpec): Long {"
+        errorLine2="                                ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="292"
+            column="33"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        val ds = if (dataSpec.uri.scheme.equals(&quot;smb&quot;, ignoreCase = true)) smb else local"
+        errorLine2="                              ~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="293"
+            column="31"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        return ds.open(dataSpec)"
+        errorLine2="                  ~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="295"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun read(buffer: ByteArray, offset: Int, length: Int): Int ="
+        errorLine2="                 ~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="298"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        (active ?: throw IOException(&quot;Not open&quot;)).read(buffer, offset, length)"
+        errorLine2="                                                  ~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="299"
+            column="51"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun getUri(): Uri? = active?.uri"
+        errorLine2="                 ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="301"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun getUri(): Uri? = active?.uri"
+        errorLine2="                                          ~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="301"
+            column="43"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun getResponseHeaders(): Map&lt;String, List&lt;String>> = active?.responseHeaders ?: emptyMap()"
+        errorLine2="                 ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="303"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun getResponseHeaders(): Map&lt;String, List&lt;String>> = active?.responseHeaders ?: emptyMap()"
+        errorLine2="                                                                           ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="303"
+            column="76"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    override fun close() {"
+        errorLine2="                 ~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="305"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        try { active?.close() } finally { active = null }"
+        errorLine2="                      ~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/SmbDataSource.kt"
+            line="306"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="ComposableNaming"
+        message="Composable functions that return Unit should start with an uppercase letter"
+        errorLine1="private fun rememberMusicReady() {"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/MusicViews.kt"
+            line="263"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ModifierParameter"
+        message="Modifier parameter should be the first optional parameter"
+        errorLine1="    modifier: Modifier = Modifier,"
+        errorLine2="    ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/MusicHome.kt"
+            line="180"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="ProduceStateDoesNotAssignValue"
+        message="produceState calls should assign `value` inside the producer lambda"
+        errorLine1="    val tick by produceState(0) {"
+        errorLine2="                ~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/MusicStrip.kt"
+            line="87"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="RememberReturnType"
+        message="`remember` calls must not return `Unit`"
+        errorLine1="    remember { LocalMotionPrefs.init(context); ProtectPrefs.init(context) }"
+        errorLine2="    ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/MotionSettings.kt"
+            line="86"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="RememberReturnType"
+        message="`remember` calls must not return `Unit`"
+        errorLine1="    remember { ProtectPrefs.init(context); LocalMotionPrefs.init(context) }"
+        errorLine2="    ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/MotionStrip.kt"
+            line="94"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="RememberReturnType"
+        message="`remember` calls must not return `Unit`"
+        errorLine1="    remember { PipPrefs.init(context); ProtectPrefs.init(context) }"
+        errorLine2="    ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/Pip.kt"
+            line="129"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="RememberReturnType"
+        message="`remember` calls must not return `Unit`"
+        errorLine1="    remember { PipPrefs.init(context); ProtectPrefs.init(context) }"
+        errorLine2="    ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/Pip.kt"
+            line="250"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="RememberReturnType"
+        message="`remember` calls must not return `Unit`"
+        errorLine1="    remember { ProtectPrefs.init(context) }"
+        errorLine2="    ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/ProtectSettings.kt"
+            line="45"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="Aligned16KB"
+        message="The native library `arm64-v8a/libc++_shared.so` (from `org.videolan.android:libvlc-all:3.6.0`) is not 16 KB aligned"
+        errorLine1="    implementation(&quot;org.videolan.android:libvlc-all:3.6.0&quot;)          // LGPL-2.1"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="113"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="Aligned16KB"
+        message="The native library `arm64-v8a/libc++_shared.so` (from `org.videolan.android:libvlc-all:3.6.0`) is not 16 KB aligned">
+        <location
+            file="$GRADLE_USER_HOME/caches/8.14.3/transforms/779c58577b2757c851c63ba2e783bd54/transformed/libvlc-all-3.6.0/jni/arm64-v8a/libc++_shared.so"/>
+    </issue>
+
+    <issue
+        id="ChromeOsAbiSupport"
+        message="Missing x86_64 ABI support for ChromeOS"
+        errorLine1="            abiFilters += listOf(&quot;arm64-v8a&quot;, &quot;armeabi-v7a&quot;)"
+        errorLine2="                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle.kts"
+            line="21"
+            column="27"/>
+    </issue>
+
+    <issue
+        id="TrustAllX509TrustManager"
+        message="`checkClientTrusted` is empty, which could cause insecure network traffic due to trusting arbitrary TLS/SSL certificates presented by peers"
+        errorLine1="                override fun checkClientTrusted(chain: Array&lt;out X509Certificate>?, authType: String?) {}"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/protect/ProtectEvents.kt"
+            line="537"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="TrustAllX509TrustManager"
+        message="`checkServerTrusted` is empty, which could cause insecure network traffic due to trusting arbitrary TLS/SSL certificates presented by peers"
+        errorLine1="                override fun checkServerTrusted(chain: Array&lt;out X509Certificate>?, authType: String?) {}"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/protect/ProtectEvents.kt"
+            line="538"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="CustomX509TrustManager"
+        message="Implementing a custom `X509TrustManager` is error-prone and likely to be insecure. It is likely to disable certificate validation altogether, and is non-trivial to implement correctly without calling Android&apos;s default implementation."
+        errorLine1="            val tm = object : X509TrustManager {"
+        errorLine2="                     ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/protect/ProtectEvents.kt"
+            line="536"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="ObsoleteSdkInt"
+        message="Unnecessary; `SDK_INT` is never &lt; 26"
+        errorLine1="                    if (Build.VERSION.SDK_INT &lt; 24) return GrabResult(null, &quot;needs Android 7 or newer&quot;)"
+        errorLine2="                        ~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/motion/FrameGrabber.kt"
+            line="56"
+            column="25"/>
+    </issue>
+
+    <issue
+        id="ObsoleteSdkInt"
+        message="Unnecessary; `SDK_INT` is always >= 24"
+        errorLine1="    @RequiresApi(24)"
+        errorLine2="    ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/motion/FrameGrabber.kt"
+            line="71"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="ObsoleteSdkInt"
+        message="This folder configuration (`v26`) is unnecessary; `minSdkVersion` is 26. Merge all the resources in this folder into `mipmap-anydpi`.">
+        <location
+            file="src/main/res/mipmap-anydpi-v26"/>
+    </issue>
+
+    <issue
+        id="StaticFieldLeak"
+        message="Do not place Android context classes in static fields (static reference to `BluetoothAudio` which has field `appCtx` pointing to `Context`); this is a memory leak"
+        errorLine1="/**"
+        errorLine2="^">
+        <location
+            file="src/main/java/app/camdeck/music/BluetoothAudio.kt"
+            line="30"
+            column="1"/>
+    </issue>
+
+    <issue
+        id="StaticFieldLeak"
+        message="Do not place Android context classes in static fields; this is a memory leak"
+        errorLine1="    private var appCtx: Context? = null"
+        errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/BluetoothAudio.kt"
+            line="64"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="StaticFieldLeak"
+        message="Do not place Android context classes in static fields (static reference to `ZemerRemote` which has field `app` pointing to `Context`); this is a memory leak"
+        errorLine1="/**"
+        errorLine2="^">
+        <location
+            file="src/main/java/app/camdeck/zemer/ZemerRemote.kt"
+            line="82"
+            column="1"/>
+    </issue>
+
+    <issue
+        id="StaticFieldLeak"
+        message="Do not place Android context classes in static fields; this is a memory leak"
+        errorLine1="    private var app: Context? = null"
+        errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/zemer/ZemerRemote.kt"
+            line="164"
+            column="5"/>
+    </issue>
+
+    <issue
+        id="AutoboxingStateCreation"
+        message="Prefer `mutableIntStateOf` instead of `mutableStateOf`"
+        errorLine1="    var pendingCount by remember { mutableStateOf(0) }"
+        errorLine2="                                   ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/ZemerNasViews.kt"
+            line="68"
+            column="36"/>
+    </issue>
+
+    <issue
+        id="UsableSpace"
+        message="Consider also using `StorageManager#getAllocatableBytes` and `allocateBytes` which will consider clearable cached data"
+        errorLine1="        val free = root()?.usableSpace ?: 0L"
+        errorLine2="                           ~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicCache.kt"
+            line="122"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="UsableSpace"
+        message="Consider also using `StorageManager#getAllocatableBytes` and `allocateBytes` which will consider clearable cached data"
+        errorLine1="            val free = d.usableSpace"
+        errorLine2="                         ~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/rip/RipRunner.kt"
+            line="268"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="UseOfNonLambdaOffsetOverload"
+        message="State backed values should use the lambda overload of Modifier.offset"
+        errorLine1="            Box(Modifier.zIndex(if (dragging) 2f else 0f).offset(ax, ay).size(pw(t.w), ph(t.h))) {"
+        errorLine2="                                                          ~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/HomeGrid.kt"
+            line="273"
+            column="59"/>
+    </issue>
+
+    <issue
+        id="MonochromeLauncherIcon"
+        message="The application adaptive icon is missing a monochrome tag"
+        errorLine1="&lt;adaptive-icon xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;>"
+        errorLine2="^">
+        <location
+            file="src/main/res/mipmap-anydpi-v26/ic_launcher.xml"
+            line="2"
+            column="1"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="    return Intent(Intent.ACTION_SENDTO, Uri.parse(&quot;mailto:&quot; + FEEDBACK_EMAIL))"
+        errorLine2="                                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/AboutSection.kt"
+            line="32"
+            column="41"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `Bitmap.scale` instead?"
+        errorLine1="        return Bitmap.createScaledBitmap("
+        errorLine2="               ^">
+        <location
+            file="src/main/java/app/camdeck/music/ArtDiskCache.kt"
+            line="100"
+            column="16"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp.edit().putBoolean(&quot;safe&quot;, false).putString(&quot;times&quot;, &quot;&quot;).putLong(&quot;holdUntil&quot;, 0L).apply()"
+        errorLine2="        ~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/kiosk/CrashGuard.kt"
+            line="71"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp.edit()"
+        errorLine2="        ~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/kiosk/CrashGuard.kt"
+            line="106"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp.edit().putBoolean(&quot;safe&quot;, false).putString(&quot;times&quot;, &quot;&quot;).putLong(&quot;holdUntil&quot;, 0L).apply()"
+        errorLine2="        ~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/kiosk/CrashGuard.kt"
+            line="133"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="            val ed = context.getSharedPreferences(CACHE, Context.MODE_PRIVATE).edit()"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/info/DailyZmanim.kt"
+            line="450"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="            prefs?.edit()?.putString(KEY, cfg.toJson())?.apply()"
+        errorLine2="            ~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/util/DebugLog.kt"
+            line="106"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="                .createMediaSource(MediaItem.fromUri(Uri.parse(NetUtil.withCredentials(url, cfg.username, cfg.password))))"
+        errorLine2="                                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/player/ExoStreamPlayer.kt"
+            line="100"
+            column="54"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX function `createBitmap` instead?"
+        errorLine1="            val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)"
+        errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/motion/FrameGrabber.kt"
+            line="48"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `Bitmap.scale` instead?"
+        errorLine1="        return Bitmap.createScaledBitmap(b, (b.width * f).toInt().coerceAtLeast(1), (b.height * f).toInt().coerceAtLeast(1), true)"
+        errorLine2="               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/info/InviteScanner.kt"
+            line="403"
+            column="16"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse(&quot;package:${context.packageName}&quot;))"
+        errorLine2="                                                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/kiosk/KioskHelper.kt"
+            line="83"
+            column="59"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse(&quot;package:${context.packageName}&quot;))"
+        errorLine2="                                                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/kiosk/KioskHelper.kt"
+            line="87"
+            column="70"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="            Intent(Intent.ACTION_AUTO_REVOKE_PERMISSIONS, Uri.parse(&quot;package:${context.packageName}&quot;))"
+        errorLine2="                                                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/kiosk/KioskHelper.kt"
+            line="91"
+            column="59"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse(&quot;package:${context.packageName}&quot;))"
+        errorLine2="                                                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/kiosk/KioskHelper.kt"
+            line="95"
+            column="62"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="            sp?.edit()?.remove(SALT)?.remove(HASH)?.remove(LEN)?.commit()"
+        errorLine2="            ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightPin.kt"
+            line="153"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="            if (raw != null) p.edit().putString(&quot;config_damaged&quot;, raw).apply()"
+        errorLine2="                             ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="113"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="            p.edit().putString(&quot;smart_rules_damaged&quot;, rawRules).apply()"
+        errorLine2="            ~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="133"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putString(&quot;config&quot;, toJson(n).toString())?.apply()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="145"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putString(&quot;smart_rules&quot;, SmartRuleJson.encode(n).toString())?.apply()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="154"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putBoolean(&quot;rules_mode&quot;, v)?.apply()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="159"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putString(&quot;pw&quot;, sealed)?.commit() == true"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="175"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putString(&quot;scan_subnet&quot;, prefix)?.apply()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="187"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putStringSet(&quot;owned_$deviceId&quot;, HashSet(ids))?.commit()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="194"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putStringSet(&quot;test_$deviceId&quot;, HashSet(ids))?.commit()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="199"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putLong(&quot;test_until_$deviceId&quot;, at)?.commit()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="205"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putBoolean(&quot;nobri_$deviceId&quot;, v)?.apply()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="213"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putString(&quot;last_text&quot;, text)?.putBoolean(&quot;last_ok&quot;, ok)?.putLong(&quot;last_at&quot;, at)?.apply()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="220"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putString(&quot;real_text&quot;, text)?.putBoolean(&quot;real_ok&quot;, ok)?.putLong(&quot;real_at&quot;, at)?.apply()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="228"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp?.edit()?.putString(&quot;log&quot;, a.toString())?.apply()"
+        errorLine2="        ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/lights/LightStore.kt"
+            line="242"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="            app.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY, MotionJson.encode(next)).apply()"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/motion/MotionConfig.kt"
+            line="165"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="                isNetwork -> Uri.parse(remote)"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="157"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="                    val u = ContentUris.withAppendedId(Uri.parse(&quot;content&quot; + &quot;://media/external/audio/albumart&quot;), t.albumId)"
+        errorLine2="                                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/music/MusicPlayer.kt"
+            line="454"
+            column="56"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `Bitmap.get` instead?"
+        errorLine1="                Color(Bitmap.createScaledBitmap(soft, 1, 1, true).getPixel(0, 0)).copy(alpha = 0.38f)"
+        errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/MusicStrip.kt"
+            line="286"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `Bitmap.scale` instead?"
+        errorLine1="                Color(Bitmap.createScaledBitmap(soft, 1, 1, true).getPixel(0, 0)).copy(alpha = 0.38f)"
+        errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/MusicStrip.kt"
+            line="286"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `Bitmap.get` instead?"
+        errorLine1="                Color(Bitmap.createScaledBitmap(soft, 1, 1, true).getPixel(0, 0)).copy(alpha = 0.42f)"
+        errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/MusicViews.kt"
+            line="876"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `Bitmap.scale` instead?"
+        errorLine1="                Color(Bitmap.createScaledBitmap(soft, 1, 1, true).getPixel(0, 0)).copy(alpha = 0.42f)"
+        errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/MusicViews.kt"
+            line="876"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="        val u = try { Uri.parse(url.trim()) } catch (_: Exception) { return null }"
+        errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/util/NetUtil.kt"
+            line="26"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="            val u = Uri.parse(url)"
+        errorLine2="                    ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/util/NetUtil.kt"
+            line="53"
+            column="21"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        prefs(context).edit().putBoolean(KEY_RIP, on).apply()"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/PausedFeatures.kt"
+            line="35"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="            Uri.parse(cfg.deviceUri)"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/info/PhotoFiles.kt"
+            line="232"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="        val input = context.contentResolver.openInputStream(Uri.parse(uri)) ?: throw IOException(&quot;Couldn&apos;t open the picture&quot;)"
+        errorLine2="                                                            ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/info/PhotoFiles.kt"
+            line="319"
+            column="61"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `Bitmap.scale` instead?"
+        errorLine1="                val s = Bitmap.createScaledBitmap(bmp, w, h, true)"
+        errorLine2="                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/info/PhotoFiles.kt"
+            line="481"
+            column="25"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `Bitmap.scale` instead?"
+        errorLine1="            small = if (tw != bmp.width || th != bmp.height) Bitmap.createScaledBitmap(bmp, tw, th, true) else bmp"
+        errorLine2="                                                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/info/PhotoFiles.kt"
+            line="487"
+            column="62"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `Bitmap.scale` instead?"
+        errorLine1="            out = Bitmap.createScaledBitmap(out, (out.width * scale).toInt().coerceAtLeast(1), (out.height * scale).toInt().coerceAtLeast(1), true)"
+        errorLine2="                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/rip/PhotoPrep.kt"
+            line="52"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="            sp?.edit()?.putString(&quot;cam&quot;, n.cameraId)?.putInt(&quot;corner&quot;, n.corner)?.putInt(&quot;size&quot;, n.sizePct)?.putBoolean(&quot;sub&quot;, n.useSubStream)?.apply()"
+        errorLine2="            ~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/Pip.kt"
+            line="114"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="            main.edit().putString(&quot;settings_corrupt&quot;, raw).putLong(&quot;settings_corrupt_at&quot;, System.currentTimeMillis()).apply()"
+        errorLine2="            ~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/data/Prefs.kt"
+            line="74"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="                if (json != raw) main.edit().putString(&quot;settings&quot;, json).apply()"
+        errorLine2="                                 ~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/data/Prefs.kt"
+            line="83"
+            column="34"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="            if (raw != null &amp;&amp; !main.contains(&quot;settings_locked&quot;)) main.edit().putString(&quot;settings_locked&quot;, raw).apply()"
+        errorLine2="                                                                  ~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/data/Prefs.kt"
+            line="92"
+            column="67"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="                val r = main.edit()"
+        errorLine2="                        ~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/data/Prefs.kt"
+            line="128"
+            column="25"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp.edit().putString(&quot;settings&quot;, encode(next)).apply()"
+        errorLine2="        ~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/data/Prefs.kt"
+            line="185"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        sp.edit().putString(&quot;settings&quot;, encode(_settings.value)).apply()"
+        errorLine2="        ~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/data/Prefs.kt"
+            line="192"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        store.edit().putString(&quot;cache_$key&quot;, value).apply()"
+        errorLine2="        ~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/data/Prefs.kt"
+            line="229"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        if (ready) storeFor(key).edit().remove(&quot;cache_$key&quot;).apply()"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/data/Prefs.kt"
+            line="233"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="                if (!sp.contains(&quot;apiKey_locked&quot;)) sp.edit().putString(&quot;apiKey_locked&quot;, savedKey).apply()"
+        errorLine2="                                                   ~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/protect/ProtectEvents.kt"
+            line="195"
+            column="52"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/protect/ProtectEvents.kt"
+            line="225"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse(&quot;package:${context.packageName}&quot;))"
+        errorLine2="                                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/update/UpdateManager.kt"
+            line="82"
+            column="60"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="                val media = Media(libVlc, Uri.parse(NetUtil.withCredentials(url, cfg.username, cfg.password)))"
+        errorLine2="                                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/player/VlcStreamPlayer.kt"
+            line="234"
+            column="43"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `SharedPreferences.edit` instead?"
+        errorLine1="    LaunchedEffect(key, state.value) { sp.edit().putString(key, state.value.name).apply() }"
+        errorLine2="                                       ~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/WeatherDayView.kt"
+            line="81"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="UseKtx"
+        message="Use the KTX extension function `String.toUri` instead?"
+        errorLine1="                        context.applicationContext.contentResolver.openInputStream(Uri.parse(uri))?.use { it.readBytes() } ?: ByteArray(0)"
+        errorLine2="                                                                                   ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/zemer/ZemerArt.kt"
+            line="58"
+            column="84"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                    text = &quot;Widget unavailable. Remove it in Settings.&quot;"
+        errorLine2="                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/app/camdeck/ui/Panels.kt"
+            line="960"
+            column="29"/>
+    </issue>
+
+</issues>
