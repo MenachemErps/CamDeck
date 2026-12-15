@@ -320,8 +320,9 @@ internal val OnSkyDim = Color(0xFFE0E9F7)
 internal val RainBlue = Color(0xFFBFE3FF)
 
 /**
- * Condition artwork uses normalized coordinates, not font-dependent emoji. Fog, smoke, haze and dust are three level lines; hail is a
- * cloud with round stones (bigger than the snow dots), and with thunder it keeps the bolt.
+ * Condition artwork uses normalized coordinates, not font-dependent emoji. Fog is a small cloud over two lines, haze the sun behind lines,
+ * smoke and dust dimmed wavy lines ([drawFogFamily]); hail is a cloud with round stones (bigger than the snow dots), and with thunder it
+ * keeps the bolt.
  */
 @Composable
 internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Color = OnSky, describe: Boolean = true,
@@ -357,7 +358,7 @@ internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Co
         if (code == 0) {
             sun(12f, 12f, 5f)
         } else if (code == 45 || code == 48 || WeatherRules.isHaze(code)) {
-            line(5f, 8f, 19f, 8f); line(3f, 12f, 21f, 12f); line(6f, 16f, 18f, 16f)
+            drawFogFamily(code, isDay, ink, celestial, ox, oy, u)
         } else {
             val partial = code in 1..2
             if (partial) sun(8f, 8f, 3f)
