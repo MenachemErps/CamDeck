@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -270,7 +271,8 @@ fun HomeGrid(
             val dragging = drag.key == t.key
             val ax by animateDpAsState(px(t.x) - originX, spring(stiffness = 500f), label = "x")
             val ay by animateDpAsState(py(t.y) - originY, spring(stiffness = 500f), label = "y")
-            Box(Modifier.zIndex(if (dragging) 2f else 0f).offset(ax, ay).size(pw(t.w), ph(t.h))) {
+            // The lambda form reads the animated position while placing the tile, so a moving tile is only re-placed, not rebuilt.
+            Box(Modifier.zIndex(if (dragging) 2f else 0f).offset { IntOffset(ax.roundToPx(), ay.roundToPx()) }.size(pw(t.w), ph(t.h))) {
                 key(if (t.key in RESET_ON_IDLE) idleEpoch else 0) {
                     HomeTileTextSize(t.key) {
                         TileContent(t, activity, settings, cams, focusedId, onFocus, updateReady, setupIncomplete, onOpenSettings,
