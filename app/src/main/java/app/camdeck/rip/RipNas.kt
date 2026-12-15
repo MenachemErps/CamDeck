@@ -32,13 +32,19 @@ import java.util.concurrent.TimeUnit
  * The ".part" file is opened with FILE_READ_ATTRIBUTES as well as write and delete access. The size check after writing asks the
  * server for the file's information on that same handle, and GENERIC_WRITE doesn't include reading attributes: a NAS that enforces
  * this (Dec 14 log) answered STATUS_ACCESS_DENIED to every size check, so every file was uploaded in full and then thrown away.
+ *
+ * Every [connect] has its own SMB client, so its own connection. Before, all jobs shared one client, and smbj hands back the same
+ * connection to the same server: when any job finished (the remove-from-tablet check, Test, the CD ripper) it closed that shared
+ * connection and every other job using it failed at once with "DiskShare has already been closed" (Dec 15 log: 456 songs in one
+ * second). Closing a [Link] now closes only its own connection.
  */
 object RipNas {
-    class Link(val conn: Connection, val session: Session, val disk: DiskShare) : Closeable {
+    class Link(private val client: SMBClient, val conn: Connection, val session: Session, val disk: DiskShare) : Closeable {
         override fun close() {
             try { disk.close() } catch (_: Exception) {}
             try { session.close() } catch (_: Exception) {}
             try { conn.close() } catch (_: Exception) {}
+            try { client.close() } catch (_: Exception) {}
         }
     }
 
@@ -54,21 +60,33 @@ object RipNas {
             .build()
     }
 
-    private val encClient by lazy { SMBClient(config(true)) }
-    private val plainClient by lazy { SMBClient(config(false)) }
+    private val encConfig by lazy { config(true) }
+    private val plainConfig by lazy { config(false) }
 
-    /** Never call on the main thread. */
+    /** A connection of its own (see the class note). Never call on the main thread. */
     fun connect(d: RipDest, pw: CharArray): Link {
         if (!d.ready) throw IOException("Fill in the server, the share and the username first.")
-        val conn = (if (d.encrypt) encClient else plainClient).connect(d.host)
+        val client = SMBClient(if (d.encrypt) encConfig else plainConfig)
+        var conn: Connection? = null
         try {
-            val session = conn.authenticate(AuthenticationContext(d.user, pw, d.domain.ifBlank { null }))
+            val c = client.connect(d.host)
+            conn = c
+            val session = c.authenticate(AuthenticationContext(d.user, pw, d.domain.ifBlank { null }))
             val disk = session.connectShare(d.share) as? DiskShare ?: throw IOException("\"${d.share}\" isn't a shared folder.")
-            return Link(conn, session, disk)
+            return Link(client, c, session, disk)
         } catch (e: Exception) {
-            try { conn.close() } catch (_: Exception) {}
+            try { conn?.close() } catch (_: Exception) {}
+            try { client.close() } catch (_: Exception) {}
             throw IOException(friendly(e), e)
         }
+    }
+
+    /** True when [e] (or the state of [link]) says the connection itself is gone, rather than one file failing. */
+    fun connectionLost(e: Throwable, link: Link): Boolean {
+        val gone = try { !link.disk.isConnected || !link.conn.isConnected } catch (_: Exception) { true }
+        if (gone) return true
+        val m = generateSequence(e) { it.cause }.mapNotNull { it.message }.joinToString(" ").lowercase()
+        return "already been closed" in m || "transport" in m || "disconnect" in m || "broken pipe" in m || "connection reset" in m
     }
 
     fun friendly(e: Throwable): String {
@@ -78,6 +96,7 @@ object RipNas {
             "bad_network_name" in m -> "The server has no share with that name."
             "access_denied" in m -> "This account isn't allowed to write to that share."
             "disk_full" in m || "quota" in m -> "The share is full."
+            "already been closed" in m -> "The connection to the NAS was closed."
             "dialect" in m || "negotiat" in m -> "The server doesn't support SMB 3 encryption. Turn off \"Require encryption\" only if the server is old and on your own network."
             "encrypt" in m -> "The server didn't agree to encrypt the connection."
             "timed out" in m || "timeout" in m -> "The server didn't answer. Check the address and that it's switched on."
