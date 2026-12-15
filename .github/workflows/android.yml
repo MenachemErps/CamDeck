@@ -119,6 +119,63 @@ jobs:
           gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease 2>&1 | tee build.log
           cp app/build/outputs/apk/release/app-release.apk "CamDeck-1.0.${{ steps.ver.outputs.code }}.apk"
 
+      # CI-2: Android lint, as its own step after the build (so a lint problem never hides a compile or test error).
+      # Problems that were already in the code are listed in app/lint-baseline.xml and don't fail the build; a NEW lint error does.
+      # The first time there is no baseline: it is made from the code as it is now, and on main it is committed (like the Gradle
+      # wrapper above), so every later build compares against it.
+      - name: Lint
+        id: lint
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -o pipefail
+          if [ ! -f app/lint-baseline.xml ]; then
+            echo "No lint baseline yet: making one from the code as it is now."
+            gradle --no-daemon -Dlint.baselines.continue=true :app:lintRelease 2>&1 | tee -a build.log || true
+            if [ ! -f app/lint-baseline.xml ]; then
+              echo "::error::The lint baseline couldn't be made"
+              exit 1
+            fi
+            echo "made=true" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT" != "pull_request" ] && [ "$REF" = "refs/heads/main" ]; then
+              D1=github; D2=com
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.${D1}.${D2}"
+              git add app/lint-baseline.xml
+              git commit -m "Add the lint baseline (existing lint problems) [skip ci]"
+              git push || echo "::warning::Couldn't push the lint baseline; it will be made again on the next build."
+            fi
+          fi
+          gradle --no-daemon :app:lintRelease 2>&1 | tee -a build.log
+
+      # What lint found: the new problems and the known ones grouped by check. Always in the run summary; on a pull request also as a
+      # comment when the baseline was just made or lint failed, so it can be read without opening the run.
+      - name: Lint summary
+        id: lintsum
+        if: always() && steps.lint.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          MADE: ${{ steps.lint.outputs.made }}
+          OUTCOME: ${{ steps.lint.outcome }}
+        run: |
+          python3 scripts/lint-summary.py app/lint-baseline.xml app/build/reports/lint/lint-release.xml > lint-summary.md || true
+          cat lint-summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$EVENT" = "pull_request" ] && { [ "$MADE" = "true" ] || [ "$OUTCOME" = "failure" ]; }; then
+            gh pr comment "${{ github.event.pull_request.number }}" --body-file lint-summary.md || true
+          fi
+
+      - name: Upload lint report
+        if: always() && steps.lint.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: lint-report-${{ github.run_number }}
+          path: |
+            app/build/reports/lint/
+            app/lint-baseline.xml
+          if-no-files-found: ignore
+
       - name: Upload APK artifact
         id: upload
         uses: actions/upload-artifact@v7
@@ -188,12 +245,13 @@ jobs:
             echo "- gradle wrapper: ${{ steps.wrapper.outcome }}"
             echo "- signing key: ${{ steps.key.outcome }}"
             echo "- build: ${{ steps.build.outcome }}"
+            echo "- lint: ${{ steps.lint.outcome }}"
             echo "- upload: ${{ steps.upload.outcome }}"
             echo "- release: ${{ steps.release.outcome }}"
             echo
             echo "### Compiler and test errors"
             echo '```'
-            grep -E "^e: |^w: .*error|error:|ERROR:|Could not (find|resolve)|tests completed" build.log | head -n 80 || true
+            grep -E "^e: |^w: .*error|error:|ERROR:|: Error: |Lint found|Could not (find|resolve)|tests completed" build.log | head -n 80 || true
             # A failed test: its name and the first lines of why (the assertion message).
             grep -A4 " FAILED$" build.log | head -n 80 || true
             echo '```'
