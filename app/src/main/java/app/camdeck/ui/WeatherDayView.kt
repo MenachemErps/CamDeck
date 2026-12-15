@@ -40,6 +40,7 @@ import app.camdeck.info.MoonPhase
 import app.camdeck.info.Weather
 import app.camdeck.info.WeatherRepository
 import app.camdeck.info.WeatherRules
+import app.camdeck.util.SunCalc
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -128,6 +129,28 @@ internal fun WeatherDayStrip(days: List<LocalDate>, selected: LocalDate, onSelec
                 }
             }
         }
+    }
+}
+
+/**
+ * One of the day's figures (rain, sunrise, moon ...) as a small rounded chip, shown beside the condition at the top of the day view.
+ * "Detail boxes" in View makes the text a step smaller or larger; the chip stays compact either way.
+ */
+@Composable
+private fun DayChip(label: String, value: String, size: TileSize) {
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    val valueStyle = when (size) {
+        TileSize.SMALL -> type.labelMedium
+        TileSize.MEDIUM -> type.labelLarge
+        TileSize.LARGE -> type.titleSmall
+    }
+    Column(
+        Modifier.clip(MaterialTheme.shapes.small).background(colors.surfaceContainerHighest)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(label, style = type.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
+        Text(value, style = valueStyle, fontWeight = FontWeight.SemiBold, color = colors.onSurface, maxLines = 1)
     }
 }
 
@@ -267,12 +290,16 @@ internal fun DayRainChart(hours: List<HourForecast>, use24h: Boolean, modifier: 
  * which graphs, and how big the detail boxes are; the choices are kept on the tablet.
  *
  * Dec 13 (owner, with iOS screenshots): the hours are a sideways strip ([HourlyStrip]) instead of a long list. The
- * iOS-style sun / moon / detail boxes live on the first weather page ([WeatherTodayRow]), not here; this view keeps
- * the day's figures as plain tiles.
+ * iOS-style sun / moon / detail boxes live on the first weather page ([WeatherTodayRow]), not here.
  *
  * Dec 14: for today the big temperature and icon are now's, so the words under them are now's too (they were the day's, so a sun
  * could sit next to "Light rain"). Snow shows its depth; the chance for today is for the hours left.
+ *
+ * Dec 15 (owner): the day's figures are small chips beside the condition instead of big tiles further down ([DayChip]), wrapping
+ * onto a second line when they don't fit. Sunrise, sunset and daylight are worked out on the tablet ([SunCalc]) for any day the
+ * source gives none for (the Weather Service gives none at all), so every day of the strip shows them.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate, onDismiss: () -> Unit) {
     var day by remember { mutableStateOf(startDay) }
@@ -285,6 +312,15 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
     val isToday = day == LocalDate.now()
     val moon = remember(day) { MoonPhase.on(day) }
     val speed = if (w.fahrenheit) "mph" else "km/h"
+    val lat = s.weatherLat
+    val lon = s.weatherLon
+    // The source's own times when it has them, else worked out on the tablet for the town.
+    val rise = remember(d, day, lat, lon) {
+        d?.sunrise ?: if (lat != null && lon != null) runCatching { SunCalc.sunrise(day, lat, lon) }.getOrNull() else null
+    }
+    val set = remember(d, day, lat, lon) {
+        d?.sunset ?: if (lat != null && lon != null) runCatching { SunCalc.sunset(day, lat, lon) }.getOrNull() else null
+    }
     val sub = day.format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault()))
     DetailDialog(TextArea.FORECAST, "Conditions", sub, onDismiss, actions = {
         FilterChip(selected = showOptions, onClick = { showOptions = !showOptions }, label = { Text("View") })
@@ -304,7 +340,7 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
             }
             WeatherDayStrip(w.days.map { it.date }, day) { day = it }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(horizontal = 4.dp)) {
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 val big = if (isToday) w.temp else d?.max
                 if (big != null) Text("${big.roundToInt()}\u00B0", style = type.displaySmall, fontWeight = FontWeight.SemiBold)
                 if (d != null) WeatherGlyph(if (isToday) w.code else d.code, if (isToday) w.isDay else true, Modifier.size(36.dp),
@@ -314,25 +350,32 @@ internal fun DayConditionsDialog(s: AppSettings, w: Weather, startDay: LocalDate
                         style = type.titleSmall)
                     Text("H:${d.max.roundToInt()}\u00B0  L:${d.min.roundToInt()}\u00B0", color = colors.onSurfaceVariant, style = type.bodyMedium)
                 }
+                if (d != null) {
+                    val chips = buildList {
+                        add((if (isToday) "Rain, rest of today" else "Precipitation") to withAmount(d.precipPct, d.precipAmount, w.fahrenheit))
+                        if (WeatherRules.snowWorthShowing(d.snow, w.fahrenheit)) add("Snow" to WeatherRules.snowText(d.snow, w.fahrenheit))
+                        if (d.windMax > 0) add("Wind up to" to "${d.windMax.roundToInt()} $speed")
+                        if (d.uvMax > 0) add("UV max" to String.format(Locale.US, "%.0f", d.uvMax))
+                        rise?.let { add("Sunrise" to hm(it, s.use24h)) }
+                        set?.let { add("Sunset" to hm(it, s.use24h)) }
+                        daylightText(rise, set)?.let { add("Daylight" to it) }
+                        add("Moon" to MoonPhase.label(moon))
+                    }
+                    FlowRow(
+                        Modifier.weight(1f).padding(start = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        chips.forEach { (label, value) -> DayChip(label, value, tiles) }
+                    }
+                }
             }
             val noHours = when {
-                w.source.startsWith("Google") -> "Google gives hourly weather for the next 24 hours only. The day's figures are below."
-                else -> "Hourly weather isn't available this far ahead yet. The day's figures are below."
+                w.source.startsWith("Google") -> "Google gives hourly weather for the next 24 hours only. The day's figures are above."
+                else -> "Hourly weather isn't available this far ahead yet. The day's figures are above."
             }
             if (hours.isEmpty()) Text(noHours, color = colors.onSurfaceVariant, style = type.bodyMedium, modifier = Modifier.padding(horizontal = 4.dp))
             if (showList && hours.isNotEmpty()) ForecastSection("Hour by hour") { HourlyStrip(hours, d, s.use24h, isToday) }
-            if (d != null) ForecastSection("The day") {
-                StatTiles(buildList {
-                    add((if (isToday) "Precipitation, rest of today" else "Precipitation") to withAmount(d.precipPct, d.precipAmount, w.fahrenheit))
-                    if (WeatherRules.snowWorthShowing(d.snow, w.fahrenheit)) add("Snow" to WeatherRules.snowText(d.snow, w.fahrenheit))
-                    if (d.windMax > 0) add("Wind up to" to "${d.windMax.roundToInt()} $speed")
-                    if (d.uvMax > 0) add("UV index max" to String.format(Locale.US, "%.0f", d.uvMax))
-                    d.sunrise?.let { add("Sunrise" to hm(it, s.use24h)) }
-                    d.sunset?.let { add("Sunset" to hm(it, s.use24h)) }
-                    daylightText(d.sunrise, d.sunset)?.let { add("Daylight" to it) }
-                    add("Moon" to MoonPhase.label(moon))
-                }, tiles)
-            }
             if (showGraphs && charts != DayCharts.RAIN && hours.size >= 2) ForecastSection("Temperature") {
                 DayTempChart(hours, s.use24h)
                 if (isToday) Text("Earlier hours of today aren't kept by the forecast.", color = colors.onSurfaceVariant, style = type.labelSmall)
