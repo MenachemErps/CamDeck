@@ -20,9 +20,12 @@ CamDeck uses these published libraries without modifying them:
 | Kotlin standard library and kotlinx.coroutines | Apache-2.0 |
 | OkHttp (Square), `com.squareup.okhttp3:okhttp` (UniFi Protect) | Apache-2.0 |
 | smbj, `com.hierynomus:smbj` (music from network shares) | Apache-2.0 |
+| LAME MP3 encoder through the TAndroidLame wrapper, `com.github.naman14:TAndroidLame` (optional Convert to MP3 for the Zemer copy) | LGPL (LAME); see the wrapper's own repository for its terms |
 | Google ML Kit image labeling and text recognition, bundled models (optional photo check and English invitation reader) | Google ML Kit terms |
 
 libVLC is dynamically linked as a separate library inside the APK, as published by VideoLAN. Under the LGPL you may replace it with a modified version: change the `libvlc-all` dependency in `app/build.gradle.kts` and rebuild. The complete source of libVLC is available from the VideoLAN project.
+
+The LAME encoder is likewise a separate native library inside the APK, as published through TAndroidLame. To replace it, change the `TAndroidLame` dependency in `app/build.gradle.kts` and rebuild.
 
 ## Data sources
 

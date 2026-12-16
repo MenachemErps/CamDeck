@@ -145,6 +145,13 @@ fun ZemerNasSettings() {
             if (st.text.isNotBlank()) Text(st.text, color = cs.onSurfaceVariant, fontSize = 13.sp)
             ThinDivider()
             SwitchRow(
+                "Convert to MP3",
+                "Makes each song a 256 kbps MP3 with its title, artist, album, track number and cover inside, so any player shows them. " +
+                    "Songs already copied stay as they are. A song that can't be converted is copied as it is. Slower: about a song a minute.",
+                cfg.mp3,
+            ) { v -> ZemerNasCopy.update { it.copy(mp3 = v) } }
+            ThinDivider()
+            SwitchRow(
                 "Remove from the tablet after copying",
                 "Only songs whose NAS copy was checked byte for byte. Android asks you to confirm each time.",
                 cfg.deleteAfter,
@@ -161,7 +168,7 @@ fun ZemerNasSettings() {
             }
         }
         Hint(
-            "Songs go to Folder \\ Album artist \\ Album \\ 01 Title.ogg, with cover.jpg in each album folder (the picture inside a song, or the " +
+            "Songs go to Folder \\ Album artist \\ Album \\ 01 Title.ogg (or 01 Title.mp3 with Convert to MP3 on), with cover.jpg in each album folder (the picture inside a song, or the " +
                 "cover CamDeck already has for that album in Zemer). Each file is written under a temporary name, renamed only when the NAS " +
                 "kept every byte, then read back and compared. A file already on the NAS is never overwritten. One file at a time, slowed " +
                 "down so the cameras keep their Wi-Fi, and not during the Shabbos / Yom Tov lock. Zemer still lists removed songs as " +
