@@ -122,8 +122,11 @@ dependencies {
 
     // Zemer copy, optional "Convert to MP3": the LAME MP3 encoder (wrapper from JitPack, see settings.gradle.kts). Its classes are
     // reached by name at run time (music/Mp3Convert.kt), so the app still builds and runs if it is ever removed; the copy then keeps
-    // the original files.
-    implementation("com.github.naman14:TAndroidLame:1.1")            // LAME: LGPL
+    // the original files. The wrapper also asks for the old Android support libraries (26.1.0), which clash with AndroidX
+    // (duplicate classes, build failure #271); the encoder itself (AndroidLame, LameBuilder and the native library) doesn't use them.
+    implementation("com.github.naman14:TAndroidLame:1.1") {          // LAME: LGPL
+        exclude(group = "com.android.support")
+    }
 
     // UniFi detections (optional): WebSocket + HTTPS client for the console's local Protect API
     implementation("com.squareup.okhttp3:okhttp:4.12.0")             // Apache-2.0
