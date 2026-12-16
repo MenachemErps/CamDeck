@@ -4,8 +4,11 @@ import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,6 +43,9 @@ private const val SHARE_MAX_CHARS = 60_000
  * Settings \u2192 Diagnostics \u2192 More logging: one switch per area, how long each stays on, and a viewer. Everything is off until switched on;
  * see [DebugLog] for what it can and can't do. The card only looks at the clock every few seconds while it is open, and the viewer
  * (closed until asked for) reads a snapshot every two seconds only while it is showing.
+ *
+ * Dec 16: Clear asks first, like Clear on the Diagnostics log above it: the lines are what gets shared when something goes wrong, and there is
+ * no getting them back.
  */
 @Composable
 fun DebugLogSettings(activity: MainActivity) {
@@ -48,6 +54,7 @@ fun DebugLogSettings(activity: MainActivity) {
     var show by remember { mutableStateOf(false) }
     var shown by remember { mutableStateOf<List<String>>(emptyList()) }
     var kept by remember { mutableIntStateOf(DebugLog.size()) }
+    var confirmClear by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             now = System.currentTimeMillis()
@@ -87,11 +94,7 @@ fun DebugLogSettings(activity: MainActivity) {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text.ifEmpty { "(nothing logged)" })
                 KioskHelper.openExternal(activity, Intent.createChooser(send, "Share CamDeck detail log"))
             }) { Text("Share") }
-            OutlinedButton(onClick = {
-                DebugLog.clear()
-                shown = emptyList()
-                kept = 0
-            }) { Text("Clear") }
+            OutlinedButton(onClick = { confirmClear = true }, enabled = kept > 0) { Text("Clear") }
         }
         Hint(
             "$kept lines kept (the newest 1,500). They are kept in the app's cache, not in backups, and cleared with the Clear button. " +
@@ -106,6 +109,22 @@ fun DebugLogSettings(activity: MainActivity) {
                 color = Palette.TextDim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 16.sp
             )
         }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear the detailed log?") },
+            text = { Text("The $kept lines are deleted and can't be brought back. Tap Share first if you want to keep them.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    DebugLog.clear()
+                    shown = emptyList()
+                    kept = 0
+                }) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
     }
 }
 

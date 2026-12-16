@@ -26,7 +26,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.rip.RipDest
 import app.camdeck.rip.RipNas
@@ -113,7 +112,7 @@ fun RipSettings() {
                 }
             ) { Text("Save") }
         }
-        if (result.isNotBlank()) Text(result, color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+        if (result.isNotBlank()) Text(result, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 6.dp))
         Hint(
             "Test connects, writes a tiny file and removes it, so a read-only login is caught here. The password is locked with the tablet's secure key " +
                 "store and is never shown, logged, exported or backed up. Files are saved as Artist / Album (Year) / 01 - Title.flac, plus cover.jpg."
