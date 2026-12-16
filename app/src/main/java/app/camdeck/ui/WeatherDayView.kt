@@ -28,6 +28,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle as UiTextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -108,17 +111,23 @@ private fun axisLabel(hour: Int, use24h: Boolean): String = when {
     else -> "${hour - 12}PM"
 }
 
-/** The row of days across the top (like the iOS weather "Conditions" view). Tap a day to show it. */
+/**
+ * The row of days across the top (like the iOS weather "Conditions" view). Tap a day to show it.
+ * Dec 16: each day is named in words for TalkBack ("Show the weather for Wednesday, December 16"; it said the date as 2026-12-16) and the chosen
+ * day is marked as selected (before, only its color said which one it was).
+ */
 @Composable
 internal fun WeatherDayStrip(days: List<LocalDate>, selected: LocalDate, onSelect: (LocalDate) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
+    val spoken = remember { DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.getDefault()) }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         days.forEach { d ->
             val on = d == selected
             Column(
                 Modifier.widthIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
-                    .clickable(role = Role.Button, onClickLabel = "Show the weather for $d") { onSelect(d) }
+                    .clickable(role = Role.Button, onClickLabel = "Show the weather for " + d.format(spoken)) { onSelect(d) }
+                    .semantics { this.selected = on }
                     .padding(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -157,7 +166,7 @@ private fun DayChip(label: String, value: String, size: TileSize) {
 /**
  * The day's temperature as a filled line graph across the whole day (midnight to midnight), with hour icons above it,
  * a temperature scale on the right, time labels below and the high (H) and low (L) marked. Hours the forecast no
- * longer has (earlier today) are left empty.
+ * longer has (earlier today) are left empty. Dec 16: the graph says its low and high out loud (it was a picture only).
  */
 @Composable
 internal fun DayTempChart(hours: List<HourForecast>, use24h: Boolean, modifier: Modifier = Modifier) {
@@ -187,7 +196,9 @@ internal fun DayTempChart(hours: List<HourForecast>, use24h: Boolean, modifier: 
                 WeatherGlyph(h.code, h.isDay, Modifier.offset(x = x).size(20.dp), labelColor, celestial = sun, precipitation = rain)
             }
         }
-        Canvas(Modifier.fillMaxWidth().height(200.dp)) {
+        Canvas(Modifier.fillMaxWidth().height(200.dp).semantics {
+            contentDescription = "Temperature graph for the day: low ${lo.roundToInt()}\u00B0, high ${hi.roundToInt()}\u00B0"
+        }) {
             val axis = axisW.toPx()
             val bottom = 18.dp.toPx()
             val top = 16.dp.toPx()
@@ -245,7 +256,7 @@ internal fun DayTempChart(hours: List<HourForecast>, use24h: Boolean, modifier: 
     }
 }
 
-/** Chance of rain for each hour as bars across the day, on a 0-100% scale. */
+/** Chance of rain for each hour as bars across the day, on a 0-100% scale. Dec 16: the graph says its highest chance out loud. */
 @Composable
 internal fun DayRainChart(hours: List<HourForecast>, use24h: Boolean, modifier: Modifier = Modifier) {
     if (hours.isEmpty()) return
@@ -255,7 +266,10 @@ internal fun DayRainChart(hours: List<HourForecast>, use24h: Boolean, modifier: 
     val gridColor = colors.outlineVariant.copy(alpha = 0.6f)
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = colors.onSurfaceVariant)
-    Canvas(modifier.fillMaxWidth().height(120.dp)) {
+    val peak = hours.maxOf { it.precipPct }.coerceIn(0, 100)
+    Canvas(modifier.fillMaxWidth().height(120.dp).semantics {
+        contentDescription = if (peak <= 0) "Chance of rain graph for the day: no rain expected" else "Chance of rain graph for the day: highest chance $peak%"
+    }) {
         val axis = 44.dp.toPx()
         val bottom = 18.dp.toPx()
         val top = 6.dp.toPx()
