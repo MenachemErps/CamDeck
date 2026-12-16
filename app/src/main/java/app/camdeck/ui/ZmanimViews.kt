@@ -213,18 +213,26 @@ private data class GridPlan(val rows: Int, val size: Int, val rowH: Float, val t
 private const val ZMIN_SIZE = 7
 
 /**
+ * How much smaller, in sp, the text may be in a layout with fewer lines before a layout with more lines is chosen instead (Dec 16).
+ * Four times fit in one row at a slightly smaller size than they would in 2 x 2, and one row is the calmer, cleaner look; it is only
+ * given up when the text would have to be noticeably smaller.
+ */
+private const val PLAN_SLACK = 3
+
+/**
  * Chooses how many lines to use and the text size for [count] two-line chips in a [widthDp] by [heightDp] area
- * (heightDp of 0 means the height is not limited). Every column count is tried and the one that allows the largest
- * text wins; chips that come out close to 1.6 : 1 are preferred on a tie. Text shrinks down to [ZMIN_SIZE] sp and the
- * chips use tight padding and line heights, so six Shabbos times still fit a small tile. The countdown line is dropped
- * if that is what it takes to fit. [fits] is false only when even that is too big; the card then scrolls.
+ * (heightDp of 0 means the height is not limited). Every column count is tried. Dec 16: of the layouts that fit, the one with the
+ * fewest lines wins as long as its text is within [PLAN_SLACK] sp of the biggest text any layout allows, then the larger text; before,
+ * the biggest text won, so a card with room for one row still went to 2 x 2 whenever that allowed 1 sp more, and flipped when the
+ * countdown line came and went. A layout without the countdown line also beats one with it that needs more lines. Text shrinks down to
+ * [ZMIN_SIZE] sp and the chips use tight padding and line heights, so six Shabbos times still fit a small tile. The countdown line is
+ * dropped if that is what it takes to fit. [fits] is false only when even that is too big; the card then scrolls.
  */
 private fun planGrid(count: Int, labelChars: Int, base: Int, widthDp: Float, heightDp: Float, font: Float, wantCountdown: Boolean): GridPlan {
     val gap = 5f
     val avail = if (heightDp > 0f) heightDp else 1e6f
     fun attempt(countdown: Boolean): GridPlan {
-        var best = GridPlan(count.coerceAtLeast(1), ZMIN_SIZE, 30f, 1e9f, countdown, false)
-        var bestScore = -1e12f
+        val all = ArrayList<GridPlan>()
         for (cols in 1..minOf(count.coerceAtLeast(1), 6)) {
             val rows = (count + cols - 1) / cols
             val perRow = (count + rows - 1) / rows
@@ -244,16 +252,21 @@ private fun planGrid(count: Int, labelChars: Int, base: Int, widthDp: Float, hei
             // Chips fill their line but never get absurdly tall when the card is much taller than they need.
             val rowH = if (heightDp > 0f && fits) minOf(rowAvail, needH * 1.8f) else needH
             val total = rows * rowH + gap * (rows - 1)
-            val score = if (fits) 1000f + s * 10f - kotlin.math.abs(kotlin.math.ln((chipW / needH) / 1.6f)) else -total
-            if (score > bestScore) {
-                bestScore = score
-                best = GridPlan(rows, s, rowH, total, countdown, fits)
-            }
+            all += GridPlan(rows, s, rowH, total, countdown, fits)
         }
-        return best
+        val fitting = all.filter { it.fits }
+        if (fitting.isEmpty()) return all.minByOrNull { it.total } ?: GridPlan(count.coerceAtLeast(1), ZMIN_SIZE, 30f, 1e9f, countdown, false)
+        val biggest = fitting.maxOf { it.size }
+        return fitting.filter { it.size >= biggest - PLAN_SLACK }.minWithOrNull(compareBy<GridPlan>({ it.rows }, { -it.size }))!!
     }
     val first = attempt(wantCountdown)
-    return if (!first.fits && wantCountdown) attempt(false).let { if (it.fits) it else first } else first
+    if (!wantCountdown) return first
+    val plain = attempt(false)
+    return when {
+        !first.fits -> if (plain.fits) plain else first
+        plain.fits && plain.rows < first.rows -> plain
+        else -> first
+    }
 }
 
 /** Splits [items] into [rowCount] lines whose lengths differ by at most one (5 in 2 lines is 3 + 2, 4 in 2 lines is 2 + 2). */

@@ -10,7 +10,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -200,20 +207,109 @@ internal fun ShrinkToFit(modifier: Modifier = Modifier, center: Boolean = false,
     }
 }
 
+/**
+ * The event block of the wide clock. With one event it is that event (up to two lines), as before. With more (Dec 16: before, only the
+ * first one and "+N more" were shown even when the block had room) it lists as many as fit in the height the block has ([EventListPolicy])
+ * and says "+k more" only for the ones left out.
+ */
 @Composable
 private fun ClockEventBlock(s: AppSettings, clock: GridClockContent, modifier: Modifier) {
     val tint = blockColors(TintSlot.EVENT)
     val sizes = ExtraPrefs.current.textSizes
-    val (day, ev) = clock.events.first()
-    val more = if (clock.events.size > 1) clock.events.size - 1 else 0
+    val events = clock.events
+    val eventSize = (14f * ClockText.EVENTS.scale(sizes)).sp
+    val moreSize = (12f * ClockText.EVENTS.scale(sizes)).sp
     Surface(modifier, shape = MaterialTheme.shapes.large, color = tint.fill, contentColor = tint.ink) {
         Box(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), contentAlignment = Alignment.CenterStart) {
-            ShrinkToFit {
-                Text(gridClockEventLine(day, ev, s.use24h, clock.today), fontSize = (14f * ClockText.EVENTS.scale(sizes)).sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (more > 0) Text("+$more more", fontSize = (12f * ClockText.EVENTS.scale(sizes)).sp, maxLines = 1)
+            if (events.size < 2) {
+                val (day, ev) = events.first()
+                ShrinkToFit {
+                    Text(gridClockEventLine(day, ev, s.use24h, clock.today), fontSize = eventSize,
+                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            } else {
+                Layout(
+                    content = {
+                        events.forEachIndexed { i, (day, ev) ->
+                            Text(gridClockEventLine(day, ev, s.use24h, clock.today), fontSize = eventSize,
+                                fontWeight = if (i == 0) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = if (i == 0) 2 else 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        for (k in 1 until events.size) Text("+$k more", fontSize = moreSize, maxLines = 1)
+                    },
+                    measurePolicy = EventListPolicy,
+                )
             }
         }
+    }
+}
+
+/**
+ * Lays out the event block's list. The children are the n event lines, then "+1 more" ... "+(n-1) more" (n is worked out from how many
+ * there are); the first event is always placed, then each next one while it still fits in the height given (keeping room for the
+ * "+k more" line when some will be left out), and the "more" line that says how many were left out. Everything is scaled down together,
+ * like [ShrinkToFit], only when even the first event and its "more" line don't fit.
+ *
+ * The block's own height as the row sizes it (the intrinsic height) is the first event plus one "more" line, what it was before the list
+ * existed, so a longer list only uses room the tile already has and never makes the clock taller.
+ */
+private object EventListPolicy : MeasurePolicy {
+    private val GAP = 3.dp
+
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val n = (measurables.size + 1) / 2
+        val gap = GAP.roundToPx()
+        val child = Constraints(maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity)
+        val placed = ArrayList<Placeable>()
+        val first = measurables[0].measure(child)
+        placed += first
+        var used = first.height
+        // "+1 more" is measured once; every "more" line has the same height.
+        val moreOne = measurables[n].measure(child)
+        var i = 1
+        while (i < n) {
+            val p = measurables[i].measure(child)
+            val reserve = if (i + 1 < n) gap + moreOne.height else 0
+            if (constraints.hasBoundedHeight && used + gap + p.height + reserve > constraints.maxHeight) break
+            placed += p
+            used += gap + p.height
+            i++
+        }
+        val hidden = n - placed.size
+        val more: Placeable? = when {
+            hidden <= 0 -> null
+            hidden == 1 -> moreOne
+            else -> measurables[n + hidden - 1].measure(child)
+        }
+        val total = used + if (more != null) gap + more.height else 0
+        val widest = maxOf(placed.maxOf { it.width }, more?.width ?: 0)
+        val scale = if (constraints.hasBoundedHeight && total > constraints.maxHeight && total > 0) constraints.maxHeight.toFloat() / total else 1f
+        val outW = (widest * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
+        val outH = (total * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+        val all: List<Placeable> = placed + listOfNotNull(more)
+        return layout(outW, outH) {
+            var y = 0f
+            all.forEach { p ->
+                p.placeWithLayer(0, y.roundToInt()) {
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin(0f, 0f)
+                }
+                y += (p.height + gap) * scale
+            }
+        }
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int =
+        naturalHeight(measurables) { it.minIntrinsicHeight(width) }
+
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int =
+        naturalHeight(measurables) { it.maxIntrinsicHeight(width) }
+
+    /** The first event plus one "more" line, with the gap between them. */
+    private fun IntrinsicMeasureScope.naturalHeight(measurables: List<IntrinsicMeasurable>, height: (IntrinsicMeasurable) -> Int): Int {
+        val n = (measurables.size + 1) / 2
+        return height(measurables[0]) + if (n > 1) GAP.roundToPx() + height(measurables[n]) else 0
     }
 }
 
