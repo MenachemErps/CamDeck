@@ -10,15 +10,18 @@ import java.time.LocalDateTime
  *
  * Before, a candle lighting with no havdalah in the data (the month wasn't downloaded) got an estimated end one day later, and the
  * next candle lighting (the second night of a two-day Yom Tov, or the Shabbos right after it) started a new span. The daytime between
- * the two stayed unlocked. Now, when a span has no known end, the candle lightings that follow within about a day of its estimated
- * end belong to the same run, so a two-day Yom Tov, or Yom Tov next to Shabbos, is locked from the first candle lighting to the end of
- * the last day.
+ * the two stayed unlocked. Now, when a span has no known end, the candle lightings that come before its estimated end, or within a
+ * few hours after it (a second-night lighting is after nightfall, which the estimate may put a little early), belong to the same run,
+ * so a two-day Yom Tov, or Yom Tov next to Shabbos, is locked from the first candle lighting to the end of the last day.
+ *
+ * That window used to be 30 hours, which also joined a Yom Tov starting on Sunday night to the Shabbos before it and kept all of
+ * Sunday daytime locked. A real next night never starts a whole day after the estimated end, so the window is now [JOIN_AFTER_HOURS].
  */
 object YomTovChain {
     data class Span(val start: LocalDateTime, val end: LocalDateTime, val estimated: Boolean)
 
     private const val MAX_RUN_HOURS = 100L
-    private const val NEXT_CANDLES_WITHIN_HOURS = 30L
+    const val JOIN_AFTER_HOURS = 3L
 
     /** [estimateEnd] gives the end of a day that starts at a candle lighting when no havdalah is known for it. */
     fun build(candles: List<LocalDateTime>, ends: List<LocalDateTime>, estimateEnd: (LocalDateTime) -> LocalDateTime): List<Span> {
@@ -47,7 +50,7 @@ object YomTovChain {
             } else {
                 finish = estimateEnd(c)
                 estimated = true
-                while (j < cs.size && cs[j].isBefore(finish.plusHours(NEXT_CANDLES_WITHIN_HOURS))) {
+                while (j < cs.size && cs[j].isBefore(finish.plusHours(JOIN_AFTER_HOURS))) {
                     val known = havdalahAfter(cs[j])
                     val e2 = known ?: estimateEnd(cs[j])
                     if (e2.isAfter(finish)) finish = e2

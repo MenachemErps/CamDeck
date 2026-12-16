@@ -43,14 +43,15 @@ data class ZemerConfig(
     fun approves(name: String): Boolean = ZemerRules.normalize(name).let { it.isNotEmpty() && it in approvedNames }
 
     /**
-     * [a] added to the list, once. An artist already there (same id or same name) is not added twice, and an entry with a real Zemer
-     * id is kept over one that only has a name.
+     * [a] added to the list, once. Every entry already there for this artist (same id or same name) is replaced by a single one, so
+     * an old list holding the artist twice (once by id, once by name) is cleaned up rather than keeping a copy. An entry with a real
+     * Zemer id is kept over one that only has a name; between two of the same kind, the one already in the list stays.
      */
     fun withApproved(a: ZemerArtist): ZemerConfig {
         val key = ZemerRules.normalize(a.name)
-        val same = approved.firstOrNull { it.id == a.id || ZemerRules.normalize(it.name) == key }
-        val keep = if (same == null || (same.byName && !a.byName)) a else same
-        val list = approved.filter { it !== same } + keep
+        val same = approved.filter { it.id == a.id || ZemerRules.normalize(it.name) == key }
+        val keep = same.firstOrNull { !it.byName } ?: if (same.isEmpty() || !a.byName) a else same.first()
+        val list = approved.filter { x -> same.none { it === x } } + keep
         return copy(approved = list.sortedBy { ZemerRules.normalize(it.name) })
     }
 

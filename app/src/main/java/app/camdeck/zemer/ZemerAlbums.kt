@@ -59,6 +59,9 @@ object ZemerNames {
 class AlbumMemory(private val max: Int = 6000) {
     private val map = LinkedHashMap<String, String>()
 
+    /** What [learnAllSeen] did: [changed] when an album was new or different, [moved] when only the seen-order changed. */
+    data class Learned(val changed: Boolean, val moved: Boolean)
+
     @Synchronized fun get(id: String): String? = map[id]
 
     @Synchronized fun size(): Int = map.size
@@ -77,10 +80,20 @@ class AlbumMemory(private val max: Int = 6000) {
     }
 
     /** True when anything was new or changed. */
-    @Synchronized fun learnAll(pairs: List<Pair<String, String>>): Boolean {
+    @Synchronized fun learnAll(pairs: List<Pair<String, String>>): Boolean = learnAllSeen(pairs).changed
+
+    /**
+     * Learns [pairs] and also says whether the seen-order changed when no album did. That order decides what is forgotten first, so
+     * it has to be saved too; before, a song that was only seen again moved to the newest place in memory but the saved copy kept
+     * the old order, and after a restart it could be the first one forgotten.
+     */
+    @Synchronized fun learnAllSeen(pairs: List<Pair<String, String>>): Learned {
+        val n = pairs.size
+        val tailBefore = if (n == 0) emptyList() else map.keys.toList().takeLast(n)
         var changed = false
         for ((id, album) in pairs) if (learn(id, album)) changed = true
-        return changed
+        val moved = !changed && n > 0 && map.keys.toList().takeLast(n) != tailBefore
+        return Learned(changed, moved)
     }
 
     @Synchronized fun toJson(): JSONObject {
@@ -120,7 +133,8 @@ class AlbumMemory(private val max: Int = 6000) {
  *
  * [learnAll] is called on the main thread (from the player's queue listener). Writing the whole list to storage there made the screen
  * stutter whenever something new was learned, so the write now happens a couple of seconds later on a background thread, and only
- * once for a burst of changes.
+ * once for a burst of changes. Songs that were only seen again are saved the same way (their order decides what is forgotten first),
+ * but they don't make the Library file songs again, since no album changed.
  *
  * Songs can be learned before the saved copy could be read (storage not ready at startup). The saved copy is then read in under them,
  * and nothing is saved before it was read. Before, the first save wrote the few songs just learned over the whole saved copy (up to
@@ -159,8 +173,9 @@ object ZemerAlbums {
     /** Learns albums from (song id, album title) pairs. True when anything was new. */
     fun learnAll(pairs: List<Pair<String, String>>): Boolean {
         load()
-        if (!memory.learnAll(pairs)) return false
-        scheduleSave()
+        val r = memory.learnAllSeen(pairs)
+        if (r.changed || r.moved) scheduleSave()
+        if (!r.changed) return false
         _version.value = _version.value + 1
         return true
     }

@@ -11,6 +11,8 @@ import app.camdeck.util.NetBudget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -22,6 +24,9 @@ object ZemerArt {
     private val SECURE = "https" + ":" + "//"
     private val OWN_RESOURCE = "android.resource" + ":" + "//" + ZemerRemote.PACKAGE + "/"
     private const val RETRY_AFTER_MS = 10 * 60_000L
+
+    /** The most a picture may be, from the network or from the Zemer app's own resources. */
+    private const val MAX_BYTES = 3 * 1024 * 1024
 
     private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -52,10 +57,10 @@ object ZemerArt {
                 val bytes: ByteArray = when {
                     uri.startsWith(SECURE) -> {
                         NetBudget.awaitQuiet()
-                        RipHttp.get(uri, "image/*", maxBytes = 3 * 1024 * 1024)
+                        RipHttp.get(uri, "image/*", maxBytes = MAX_BYTES)
                     }
                     uri.startsWith(OWN_RESOURCE) ->
-                        context.applicationContext.contentResolver.openInputStream(Uri.parse(uri))?.use { it.readBytes() } ?: ByteArray(0)
+                        context.applicationContext.contentResolver.openInputStream(Uri.parse(uri))?.use { readCapped(it) } ?: ByteArray(0)
                     else -> ByteArray(0)
                 }
                 val bmp = decode(bytes, size)
@@ -70,8 +75,27 @@ object ZemerArt {
             } catch (_: Exception) {
                 fail(uri)
                 null
+            } catch (_: OutOfMemoryError) {
+                // Reading the bytes (not only decoding them) can run out of memory; that is a missing picture, not a crash.
+                fail(uri)
+                null
             }
         }
+    }
+
+    /** The stream's bytes, or nothing when it is bigger than [MAX_BYTES] (the same limit as a downloaded picture). */
+    private fun readCapped(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_BYTES) return ByteArray(0)
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     /**
