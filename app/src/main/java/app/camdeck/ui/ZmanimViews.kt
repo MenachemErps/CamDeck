@@ -213,11 +213,12 @@ private data class GridPlan(val rows: Int, val size: Int, val rowH: Float, val t
 private const val ZMIN_SIZE = 7
 
 /**
- * How much smaller, in sp, the text may be in a layout with fewer lines before a layout with more lines is chosen instead (Dec 16).
- * Four times fit in one row at a slightly smaller size than they would in 2 x 2, and one row is the calmer, cleaner look; it is only
- * given up when the text would have to be noticeably smaller.
+ * How much smaller, in sp, the text may be in a layout with fewer lines before a layout with more lines is chosen instead.
+ * Dec 16 it was 3, so one row could have text 3 sp smaller than 2 x 2 would give (a card set to 16 sp showed 13 sp in one row), and that
+ * looked like the boxes had shrunk. It is 1 now: a card with room for one row no longer flips to 2 x 2 for a single sp (the reason it
+ * was added), while the text stays within 1 sp of the biggest any layout allows.
  */
-private const val PLAN_SLACK = 3
+private const val PLAN_SLACK = 1
 
 /**
  * Chooses how many lines to use and the text size for [count] two-line chips in a [widthDp] by [heightDp] area
