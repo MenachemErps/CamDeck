@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -29,6 +30,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -56,6 +60,12 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+
+// Material 3 pass (Dec 16): deleting a camera, removing the Settings PIN, importing pasted settings and clearing the log ask first (each was
+// one tap); pasting settings no longer changes this tablet's PIN, update settings or calendar links, and refuses text that isn't a CamDeck
+// export (it used to replace everything with the defaults); the copied settings leave out the PIN; the text uses the theme's type roles;
+// the town results and the calendar tick rows have a 48 dp touch area; buttons that only had an icon say whose they are; the page list says
+// which page is open.
 
 /** The icon of a group of pages: every row of the group has it, in the group's color ([SettingsTiles]). */
 private fun groupIcon(group: String): ImageVector = when (group) {
@@ -100,7 +110,7 @@ private fun SettingsSearchField(query: String, onChange: (String) -> Unit, modif
 
 /**
  * One row of the page list, as in the Pixel's Settings app: an icon, the name and a one-line description, in a block of rows with big corners at
- * the ends and small ones between ([SettingsLook]). The page that is open is in the theme's secondary container.
+ * the ends and small ones between ([SettingsLook]). The page that is open is in the theme's secondary container, and says so to TalkBack.
  */
 @Composable
 private fun SettingsRow(title: String, subtitle: String, icon: ImageVector, tint: Color, selected: Boolean, index: Int, count: Int, onClick: () -> Unit) {
@@ -113,7 +123,7 @@ private fun SettingsRow(title: String, subtitle: String, icon: ImageVector, tint
         shape = RoundedCornerShape(topStart = top, topEnd = top, bottomEnd = bottom, bottomStart = bottom),
         color = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
         contentColor = ink,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected }
     ) {
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
@@ -249,14 +259,15 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
 @Composable
 private fun CamerasSection(s: AppSettings) {
     var editing by remember { mutableStateOf<CameraConfig?>(null) }
+    val type = MaterialTheme.typography
     SectionHeader("Cameras", "Add streams and tap a camera on the display to enlarge it.")
     if (s.cameras.isEmpty()) SettingsCard { Hint("No cameras yet. Paste your UniFi Protect stream link. RTSPS links are converted to RTSP automatically unless you turn that off.") }
     s.cameras.forEachIndexed { index, cam ->
         SettingsCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(cam.name + if (!cam.enabled) "  (hidden)" else "", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-                    Text(NetUtil.redact(cam.url), color = Palette.TextDim, fontSize = 13.sp)
+                    Text(cam.name + if (!cam.enabled) "  (hidden)" else "", color = Palette.Text, style = type.titleMedium)
+                    Text(NetUtil.redact(cam.url), color = Palette.TextDim, style = type.bodyMedium)
                     val details = buildString {
                         append(if (cam.engine == PlayerEngine.VLC) "VLC" else "ExoPlayer")
                         append(if (cam.tcp) " \u00B7 TCP" else " \u00B7 UDP")
@@ -267,11 +278,11 @@ private fun CamerasSection(s: AppSettings) {
                         if (cam.decoder == DecoderMode.HARDWARE) append(" \u00B7 hardware decoder")
                         if (cam.decoder == DecoderMode.SOFTWARE) append(" \u00B7 software decoder")
                     }
-                    Text(details, color = Palette.TextDim, fontSize = 12.sp)
+                    Text(details, color = Palette.TextDim, style = type.bodySmall)
                 }
-                IconButton(onClick = { moveCamera(index, -1) }, enabled = index > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Move up") }
-                IconButton(onClick = { moveCamera(index, 1) }, enabled = index < s.cameras.lastIndex) { Icon(Icons.Filled.KeyboardArrowDown, "Move down") }
-                IconButton(onClick = { editing = cam }) { Icon(Icons.Filled.Edit, "Edit camera") }
+                IconButton(onClick = { moveCamera(index, -1) }, enabled = index > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Move ${cam.name} up") }
+                IconButton(onClick = { moveCamera(index, 1) }, enabled = index < s.cameras.lastIndex) { Icon(Icons.Filled.KeyboardArrowDown, "Move ${cam.name} down") }
+                IconButton(onClick = { editing = cam }) { Icon(Icons.Filled.Edit, "Edit ${cam.name}") }
             }
         }
     }
@@ -321,8 +332,8 @@ private fun moveCamera(index: Int, delta: Int) {
 private fun RtspsHelper(url: String, autoConvert: Boolean, onConvert: (String) -> Unit) {
     val converted = NetUtil.rtspsToRtsp(url) ?: return
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.CardHi).padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Text(if (autoConvert) "Encrypted RTSPS link. It will be played as:" else "Auto-convert is off. Plain link:", color = Palette.TextDim, fontSize = 13.sp)
-        Text(NetUtil.redact(converted), color = Palette.Accent, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+        Text(if (autoConvert) "Encrypted RTSPS link. It will be played as:" else "Auto-convert is off. Plain link:", color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
+        Text(NetUtil.redact(converted), color = Palette.Accent, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
         TextButton(onClick = { onConvert(converted) }) { Text("Replace with the RTSP link") }
     }
 }
@@ -331,6 +342,7 @@ private fun RtspsHelper(url: String, autoConvert: Boolean, onConvert: (String) -
 private fun CameraEditDialog(initial: CameraConfig, isNew: Boolean, onSave: (CameraConfig) -> Unit, onDelete: (String) -> Unit, onDismiss: () -> Unit) {
     var c by remember { mutableStateOf(initial) }
     var testResult by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -367,7 +379,7 @@ private fun CameraEditDialog(initial: CameraConfig, isNew: Boolean, onSave: (Cam
                         }
                     }) { Text("Test connection") }
                     Spacer(Modifier.width(12.dp))
-                    testResult?.let { Text(it, color = Palette.TextDim, fontSize = 13.sp) }
+                    testResult?.let { Text(it, color = Palette.TextDim, style = MaterialTheme.typography.bodySmall) }
                 }
                 Hint("This checks network reachability, not the camera login.")
             }
@@ -375,11 +387,20 @@ private fun CameraEditDialog(initial: CameraConfig, isNew: Boolean, onSave: (Cam
         confirmButton = { Button(onClick = { onSave(c) }, enabled = c.url.isNotBlank()) { Text("Save") } },
         dismissButton = {
             Row {
-                if (!isNew) TextButton(onClick = { onDelete(c.id) }) { Icon(Icons.Filled.Delete, null, tint = Palette.Bad); Text(" Delete", color = Palette.Bad) }
+                if (!isNew) TextButton(onClick = { confirmDelete = true }) { Icon(Icons.Filled.Delete, null, tint = Palette.Bad); Text(" Delete", color = Palette.Bad) }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
             }
         }
     )
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete ${c.name.ifBlank { "this camera" }}?") },
+            text = { Text("The camera is taken off this tablet with its stream link and login. Add it again to bring it back.") },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete(c.id) }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable
@@ -402,7 +423,7 @@ private fun LayoutSection(s: AppSettings) {
         SettingsCard {
             SIZED_CARDS.forEachIndexed { i, (key, name) ->
                 if (i > 0) ThinDivider()
-                Text(name, color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
+                Text(name, color = Palette.Text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
                 SliderRow("Height in side panel", s.cardHeights[key] ?: 0, 0..700, 20, { if (it == 0) "Auto" else "$it dp" }) { v ->
                     Prefs.update { st -> st.copy(cardHeights = if (v == 0) st.cardHeights - key else st.cardHeights + (key to v)) }
                 }
@@ -479,7 +500,7 @@ private fun LocationSection(activity: MainActivity, s: AppSettings) {
     var searching by remember { mutableStateOf(false) }
     SectionHeader("Location", "Also used for holidays, parsha, candle lighting, Hebcal zmanim and the Shabbos music lock.")
     SettingsCard {
-        Text(if (s.weatherPlace.isBlank()) "Location: not set" else "Location: ${s.weatherPlace}", color = Palette.Text, fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
+        Text(if (s.weatherPlace.isBlank()) "Location: not set" else "Location: ${s.weatherPlace}", color = Palette.Text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it; AppState.touch() }, label = { Text("Search town or city") }, singleLine = true, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(10.dp))
@@ -494,12 +515,17 @@ private fun LocationSection(activity: MainActivity, s: AppSettings) {
             }, enabled = query.isNotBlank() && !searching) { Text(if (searching) "Searching\u2026" else "Search") }
         }
         results.forEach { p ->
-            Text("${p.name}${if (p.detail.isNotBlank()) ", ${p.detail}" else ""}", color = Palette.Accent, fontSize = 15.sp,
-                modifier = Modifier.fillMaxWidth().clickable {
+            // A 48 dp touch area, the text centered in it.
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
                     Prefs.update { it.copy(weatherPlace = "${p.name}, ${p.detail}", weatherLat = p.lat, weatherLon = p.lon) }
                     results = emptyList()
                     scope.launch { WeatherRepository.refresh(Prefs.current) }
-                }.padding(vertical = 8.dp))
+                },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${p.name}${if (p.detail.isNotBlank()) ", ${p.detail}" else ""}", color = Palette.Accent, style = MaterialTheme.typography.bodyLarge)
+            }
         }
     }
 }
@@ -519,7 +545,7 @@ private fun MonthCalendarSection(s: AppSettings) {
         }
     }
     SettingsCard {
-        Text("Month calendar", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Month calendar", color = Palette.Text, style = MaterialTheme.typography.titleMedium)
         SwitchRow("Hebrew day numbers in letters", "The first of each Hebrew month shows its name.", s.hebrewLetters) { v -> Prefs.update { it.copy(hebrewLetters = v) } }
         SwitchRow("Hide the month title", "Only while the clock bar already shows today's date.", s.monthCompactHeader) { v -> Prefs.update { it.copy(monthCompactHeader = v) } }
         SwitchRow("List of upcoming days under the grid", "Holidays and Rosh Chodesh. The parsha is left out when the clock bar shows it.", s.monthShowList) { v -> Prefs.update { it.copy(monthShowList = v) } }
@@ -532,6 +558,7 @@ private fun MonthCalendarSection(s: AppSettings) {
 @Composable
 private fun EventsSection(s: AppSettings) {
     var editing by remember { mutableStateOf<Pair<CustomEvent?, LocalDate>?>(null) }
+    val type = MaterialTheme.typography
     SectionHeader("Your events", "Saved in CamDeck, with a backup copy in the tablet's calendar if permitted.")
     SettingsCard {
         SwitchRow("Show events in red next to the time", "Each event has its own on/off and how many days early to start.", s.eventsInClock) { v -> Prefs.update { it.copy(eventsInClock = v) } }
@@ -541,16 +568,19 @@ private fun EventsSection(s: AppSettings) {
         val timeFmt = DateTimeFormatter.ofPattern(if (s.use24h) "HH:mm" else "h:mm a", Locale.US)
         val dateFmt = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault())
         sorted.forEach { ev ->
-            Row(Modifier.fillMaxWidth().clickable { editing = ev to ev.date }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClickLabel = "Edit ${ev.title}", role = Role.Button) { editing = ev to ev.date }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(Modifier.weight(1f)) {
-                    Text(ev.title, color = Color(EventStore.RED), fontSize = 16.sp, style = bidiStyle())
+                    Text(ev.title, color = Color(EventStore.RED), style = type.bodyLarge.merge(bidiStyle()))
                     val time = ev.start?.let { " \u00B7 " + it.format(timeFmt) } ?: " \u00B7 all day"
                     val rep = if (ev.repeat != Repeat.NONE) " \u00B7 " + ev.repeat.label.lowercase() else ""
                     val backed = if (ev.phoneEventId > 0) " \u00B7 backed up" else " \u00B7 not backed up"
                     val photo = if (ev.imagePath.isNotBlank()) " \u00B7 photo" else ""
-                    Text(ev.date.format(dateFmt) + time + rep + backed + photo, color = Palette.TextDim, fontSize = 12.sp)
+                    Text(ev.date.format(dateFmt) + time + rep + backed + photo, color = Palette.TextDim, style = type.bodySmall)
                 }
-                Icon(Icons.Filled.Edit, "Edit event", tint = Palette.Accent)
+                Icon(Icons.Filled.Edit, null, tint = Palette.Accent)
             }
         }
         Button(onClick = { editing = null to LocalDate.now() }, modifier = Modifier.padding(vertical = 6.dp)) {
@@ -602,14 +632,20 @@ private fun TabletCalendarSection(activity: MainActivity, s: AppSettings) {
         }
         if (canRead && calendars.isNotEmpty()) {
             ThinDivider()
-            Text("Show these calendars (none ticked = all)", color = Palette.TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            Text("Show these calendars (none ticked = all)", color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
             calendars.forEach { cal ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = cal.id in s.calendarIds, onCheckedChange = { on ->
-                        Prefs.update { st -> st.copy(calendarIds = if (on) st.calendarIds + cal.id else st.calendarIds - cal.id) }
-                    })
-                    Text("${cal.name}  ", color = Palette.Text, fontSize = 15.sp)
-                    Text(cal.account, color = Palette.TextDim, fontSize = 12.sp)
+                val on = cal.id in s.calendarIds
+                // The whole row toggles it (a 48 dp touch area), not only the small box.
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = on, role = Role.Checkbox, onValueChange = { v ->
+                        Prefs.update { st -> st.copy(calendarIds = if (v) st.calendarIds + cal.id else st.calendarIds - cal.id) }
+                    }),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = on, onCheckedChange = null)
+                    Spacer(Modifier.width(12.dp))
+                    Text("${cal.name}  ", color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+                    Text(cal.account, color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -621,19 +657,21 @@ private fun TabletCalendarSection(activity: MainActivity, s: AppSettings) {
 private fun WidgetsSection(activity: MainActivity, s: AppSettings) {
     var picking by remember { mutableStateOf(false) }
     val grid = ExtraPrefs.current.homeGrid
+    val type = MaterialTheme.typography
     SectionHeader("Widgets", if (grid) "Bind a widget here. On the dashboard, use Edit home screen \u2192 Add, then drag the widget's corner to resize it." else "Set a widget's position and side-panel height for the classic dashboard.")
     SettingsCard {
         SwitchRow("Allow tapping widgets", "Off makes widgets display-only, so a tap can't open another app.", s.widgetsInteractive) { v -> Prefs.update { it.copy(widgetsInteractive = v) } }
     }
     s.widgets.forEach { slot ->
         val info = remember(slot.id) { activity.widgetHost.manager.getAppWidgetInfo(slot.id) }
+        val widgetName = info?.loadLabel(activity.packageManager) ?: "Widget #${slot.id}"
         SettingsCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(info?.loadLabel(activity.packageManager) ?: "Widget #${slot.id}", color = Palette.Text, fontSize = 16.sp)
-                    Text(info?.provider?.packageName ?: "Provider missing (app uninstalled?)", color = Palette.TextDim, fontSize = 12.sp)
+                    Text(widgetName, color = Palette.Text, style = type.titleMedium)
+                    Text(info?.provider?.packageName ?: "Provider missing (app uninstalled?)", color = Palette.TextDim, style = type.bodySmall)
                 }
-                IconButton(onClick = { activity.widgetHost.remove(slot.id) }) { Icon(Icons.Filled.Delete, "Remove widget", tint = Palette.Bad) }
+                IconButton(onClick = { activity.widgetHost.remove(slot.id) }) { Icon(Icons.Filled.Delete, "Remove $widgetName", tint = Palette.Bad) }
             }
             if (!grid) {
                 ChoiceRow("Position", placementOptions, slot.placement) { v ->
@@ -652,9 +690,9 @@ private fun WidgetsSection(activity: MainActivity, s: AppSettings) {
             Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                 if (providers.isEmpty()) Hint("No widgets found on this tablet.")
                 providers.forEach { p ->
-                    Column(Modifier.fillMaxWidth().clickable { picking = false; activity.widgetHost.add(p.info) }.padding(vertical = 10.dp)) {
-                        Text(p.label, color = Palette.Text, fontSize = 16.sp)
-                        Text(p.appName, color = Palette.TextDim, fontSize = 12.sp)
+                    Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { picking = false; activity.widgetHost.add(p.info) }.padding(vertical = 10.dp)) {
+                        Text(p.label, color = Palette.Text, style = type.bodyLarge)
+                        Text(p.appName, color = Palette.TextDim, style = type.bodySmall)
                     }
                 }
             }
@@ -715,6 +753,7 @@ private fun StaySection(activity: MainActivity, s: AppSettings) {
 private fun PinSection(activity: MainActivity, s: AppSettings) {
     var pinDraft by remember { mutableStateOf("") }
     var pinAgain by remember { mutableStateOf("") }
+    var confirmRemovePin by remember { mutableStateOf(false) }
     SectionHeader("Pin & lock")
     SettingsCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -730,26 +769,35 @@ private fun PinSection(activity: MainActivity, s: AppSettings) {
         }
         Hint("Samsung's app pin is lost on reboot. Device-owner mode can re-pin automatically.")
         ThinDivider()
-        Text(if (s.pin.isBlank()) "Settings PIN: not set" else "Settings PIN: set", color = Palette.Text, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+        Text(if (s.pin.isBlank()) "Settings PIN: not set" else "Settings PIN: set", color = Palette.Text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 8.dp))
         // Typed twice, and only saved when both match, so one mistyped digit can't lock you out of Settings.
         OutlinedTextField(pinDraft, { v -> pinDraft = v.filter { it.isDigit() }.take(8); AppState.touch() }, label = { Text("New PIN (4\u20138 digits)") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth())
         OutlinedTextField(pinAgain, { v -> pinAgain = v.filter { it.isDigit() }.take(8); AppState.touch() }, label = { Text("Type it again") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-        if (pinAgain.isNotEmpty() && pinAgain != pinDraft) Text("The two PINs don't match", color = Palette.Bad, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        if (pinAgain.isNotEmpty() && pinAgain != pinDraft) Text("The two PINs don't match", color = Palette.Bad, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
             Button(onClick = {
                 Prefs.update { it.copy(pin = pinDraft) }; pinDraft = ""; pinAgain = ""
                 Toast.makeText(activity, "PIN saved", Toast.LENGTH_SHORT).show()
             }, enabled = pinDraft.length >= 4 && pinDraft == pinAgain) { Text("Save") }
             if (s.pin.isNotBlank()) {
-                Spacer(Modifier.width(6.dp)); TextButton(onClick = { Prefs.update { it.copy(pin = "") } }) { Text("Remove") }
+                Spacer(Modifier.width(6.dp)); TextButton(onClick = { confirmRemovePin = true }) { Text("Remove") }
             }
         }
         Hint("Forgot it? From a computer: adb shell am broadcast -a app.camdeck.RESET_PIN -n app.camdeck/.kiosk.AdminCommandReceiver")
         ThinDivider()
         // Its own PIN for the lights, kept by the lights code (lights/LightPin.kt); this is only its settings card.
         LightPinSettings()
+    }
+    if (confirmRemovePin) {
+        AlertDialog(
+            onDismissRequest = { confirmRemovePin = false },
+            title = { Text("Remove the Settings PIN?") },
+            text = { Text("Anyone who can touch the screen will be able to open Settings and the home screen editor without a PIN. You can set a new one at any time.") },
+            confirmButton = { TextButton(onClick = { confirmRemovePin = false; Prefs.update { it.copy(pin = "") } }) { Text("Remove PIN") } },
+            dismissButton = { TextButton(onClick = { confirmRemovePin = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -783,9 +831,10 @@ private fun UpdatesSection(activity: MainActivity, s: AppSettings) {
     val canInstall = remember(tick) { UpdateManager.canInstall(activity) }
     var repoDraft by remember(s.updateRepo) { mutableStateOf(s.updateRepo) }
     var tokenDraft by remember { mutableStateOf("") }
+    val type = MaterialTheme.typography
     SectionHeader("Updates", "Installs new builds from GitHub Releases.")
     SettingsCard {
-        Text("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", color = Palette.Text, fontSize = 16.sp)
+        Text("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", color = Palette.Text, style = type.titleMedium)
         val st = state
         val statusText = when (st) {
             UpdateManager.State.Idle -> "Not checked yet."
@@ -796,7 +845,7 @@ private fun UpdatesSection(activity: MainActivity, s: AppSettings) {
             is UpdateManager.State.Installing -> st.message
             is UpdateManager.State.Error -> "Problem: ${st.message}"
         }
-        Text(statusText, color = if (st is UpdateManager.State.Error) Palette.Bad else Palette.TextDim, fontSize = 14.sp, modifier = Modifier.padding(vertical = 6.dp))
+        Text(statusText, color = if (st is UpdateManager.State.Error) Palette.Bad else Palette.TextDim, style = type.bodyMedium, modifier = Modifier.padding(vertical = 6.dp))
         if (st is UpdateManager.State.Downloading) LinearProgressIndicator(progress = { st.progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
         // What the update brings, from the release's list of changes (nothing for older releases without one).
         val notes = when (st) {
@@ -825,7 +874,7 @@ private fun UpdatesSection(activity: MainActivity, s: AppSettings) {
             Button(onClick = { Prefs.update { it.copy(updateRepo = repoDraft) } }, enabled = repoDraft != s.updateRepo && repoDraft.contains('/')) { Text("Save") }
         }
         Spacer(Modifier.height(8.dp))
-        Text(if (s.updateToken.isBlank()) "Access token: none (public repositories only)" else "Access token: saved", color = Palette.Text, fontSize = 15.sp)
+        Text(if (s.updateToken.isBlank()) "Access token: none (public repositories only)" else "Access token: saved", color = Palette.Text, style = type.bodyLarge)
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(tokenDraft, { tokenDraft = it.trim() }, label = { Text("Access token for a private repository") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f))
@@ -842,48 +891,94 @@ private fun UpdatesSection(activity: MainActivity, s: AppSettings) {
 @Composable
 private fun DiagnosticsSection(activity: MainActivity) {
     val lines by EventLog.flow.collectAsState()
+    var confirmClear by remember { mutableStateOf(false) }
     SectionHeader("Diagnostics", "Boots, reconnects, stalls, updates and crashes, newest first. Stream tokens are shortened; API keys aren't logged.")
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedButton(onClick = {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, EventLog.asText())
             KioskHelper.openExternal(activity, Intent.createChooser(send, "Share CamDeck log"))
         }) { Text("Share log") }
-        OutlinedButton(onClick = { EventLog.clear() }) { Text("Clear") }
+        OutlinedButton(onClick = { confirmClear = true }, enabled = lines.isNotEmpty()) { Text("Clear") }
     }
     SettingsCard {
         Text(if (lines.isEmpty()) "Log is empty." else lines.takeLast(300).asReversed().joinToString("\n"), color = Palette.TextDim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 16.sp)
     }
     // Detailed logging per area, off unless switched on (ui/DebugLogSettings.kt).
     DebugLogSettings(activity)
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear the log?") },
+            text = { Text("The ${lines.size} lines are deleted and can't be brought back. Tap Share log first if you want to keep them.") },
+            confirmButton = { TextButton(onClick = { confirmClear = false; EventLog.clear() }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable
 private fun BackupSection(activity: MainActivity, s: AppSettings) {
     var importText by remember { mutableStateOf("") }
+    var confirmImport by remember { mutableStateOf(false) }
     SectionHeader("Backup", "Save cameras, layout and events for a reinstall or a second tablet.")
     AutoBackupSettings(activity)
     // The API keys are kept out of the settings backup, so they have their own passphrase-locked file (ui/KeyVaultSettings.kt).
     KeyVaultSettings()
     SectionHeader("Copy and paste", "Send the settings as text, or paste them back in.")
     SettingsCard {
-        Hint("The export includes stream URLs, camera logins and events, but not the GitHub token or API keys. Invitation photos, music and Shabbos-lock settings aren't included. Keep it private.")
+        Hint("The export includes stream URLs, camera logins and events, but not the Settings PIN, the GitHub token or API keys. Invitation photos, music and Shabbos-lock settings aren't included. Keep it private.")
         OutlinedButton(onClick = {
-            val json = s.copy(widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = "").toJson().toString(2)
+            val json = s.copy(widgets = emptyList(), updateToken = "", googleWeatherKey = "", visionKey = "", pin = "").toJson().toString(2)
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, json)
             KioskHelper.openExternal(activity, Intent.createChooser(send, "Export CamDeck settings"))
         }) { Text("Export settings") }
         SpacerV(10)
         OutlinedTextField(importText, { importText = it; AppState.touch() }, label = { Text("Paste exported settings here") }, modifier = Modifier.fillMaxWidth().height(140.dp))
         SpacerV(6)
-        Button(onClick = {
-            try {
-                val parsed = AppSettings.fromJson(JSONObject(importText))
-                Prefs.update { cur -> parsed.copy(widgets = cur.widgets, updateToken = cur.updateToken, googleWeatherKey = cur.googleWeatherKey, visionKey = cur.visionKey) }
-                importText = ""
-                Toast.makeText(activity, "Settings imported", Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {
-                Toast.makeText(activity, "That doesn't look like a CamDeck export", Toast.LENGTH_LONG).show()
-            }
-        }, enabled = importText.isNotBlank()) { Text("Import") }
+        Button(onClick = { confirmImport = true }, enabled = importText.isNotBlank()) { Text("Import") }
+        Hint("Importing replaces the cameras, layout and events on this tablet. This tablet keeps its own Settings PIN, keys, update settings and widgets.")
+    }
+    if (confirmImport) {
+        AlertDialog(
+            onDismissRequest = { confirmImport = false },
+            title = { Text("Replace the settings on this tablet?") },
+            text = { Text("The pasted settings replace the cameras, layout and events saved here. Back up first if you may want the current ones back.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmImport = false
+                    try {
+                        val root = JSONObject(importText)
+                        // Anything that isn't a CamDeck export (an empty object, other JSON) used to be read as all defaults and replaced everything.
+                        if (!root.has("cameras") && !root.has("customEvents")) throw IllegalArgumentException("Not a CamDeck export")
+                        val parsed = AppSettings.fromJson(root)
+                        Prefs.update { cur ->
+                            val ids = cur.customEvents.associateBy { it.id }
+                            parsed.copy(
+                                // The same rules as restoring a backup file: this tablet keeps its own camera passwords, PIN, keys and update settings,
+                                // and an event's link to a calendar entry on another tablet is dropped.
+                                cameras = BackupScrub.restoreCameras(parsed.cameras, cur.cameras),
+                                customEvents = parsed.customEvents.map { ev ->
+                                    val prior = ids[ev.id]
+                                    if (prior != null && prior.phoneEventId > 0) ev.copy(phoneEventId = prior.phoneEventId) else ev.copy(phoneEventId = -1L)
+                                },
+                                widgets = cur.widgets,
+                                updateToken = cur.updateToken,
+                                googleWeatherKey = cur.googleWeatherKey,
+                                visionKey = cur.visionKey,
+                                pin = cur.pin,
+                                updateRepo = cur.updateRepo,
+                                autoUpdate = cur.autoUpdate,
+                                eventsCalendarId = cur.eventsCalendarId,
+                            )
+                        }
+                        importText = ""
+                        Toast.makeText(activity, "Settings imported", Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                        Toast.makeText(activity, "That doesn't look like a CamDeck export", Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("Replace") }
+            },
+            dismissButton = { TextButton(onClick = { confirmImport = false }) { Text("Cancel") } },
+        )
     }
 }
