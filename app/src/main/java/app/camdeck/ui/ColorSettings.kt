@@ -26,12 +26,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.camdeck.AppState
 import app.camdeck.data.ExtraPrefs
+import app.camdeck.data.TintLayout
 import java.util.Locale
 
 /**
  * The colored parts of the home screen that have their own color settings. The [key] of a slot is what is saved (the color and the transparency in
  * the extra settings, the brightness, saturation and text color in [TintTweakPrefs]), so a key is never renamed or reused: a saved choice would then
- * land on another part.
+ * land on another part. [TintLayout.MAIN_KEYS] names the big surfaces the one Main color covers (a unit test checks they are real keys).
  */
 enum class TintSlot(val key: String, val group: String, val title: String, val hint: String, val sample: String) {
     TIME("time", "Clock tile", "Time and date", "The block with the clock.", "2:20 pm"),
@@ -53,7 +54,7 @@ internal class BlockColors(val fill: Color, val ink: Color)
 private val INK_LIGHT = Color(0xFFF4F7FB)
 private val INK_DARK = Color(0xFF111418)
 
-/** Colors people can pick with one tap. No purple, on purpose. */
+/** Colors people can pick with one tap. No purple, on purpose. The color wheel reaches every other color. */
 private val TINT_CHOICES: List<Pair<String, Color>> = listOf(
     "Blue" to Color(0xFF3D7BD9),
     "Teal" to Color(0xFF1FA89A),
@@ -170,6 +171,12 @@ private fun setStrength(slot: TintSlot, percent: Int) = ExtraPrefs.update {
     it.copy(tintStrength = if (percent >= 100) it.tintStrength - slot.key else it.tintStrength + (slot.key to percent))
 }
 
+/** The one Main color: the same color on every big surface ([TintLayout.MAIN_KEYS]), or back to Automatic when null. */
+private fun setMainColor(argb: Int?) = ExtraPrefs.update { it.copy(tintColors = TintLayout.withColor(it.tintColors, argb)) }
+
+/** The one transparency of the big surfaces, as a strength (opacity). */
+private fun setMainStrength(percent: Int) = ExtraPrefs.update { it.copy(tintStrength = TintLayout.withStrength(it.tintStrength, percent)) }
+
 /** "+20%", "-15%", "0%". */
 private fun signed(points: Int): String = if (points == 0) "0%" else String.format(Locale.US, "%+d%%", points)
 
@@ -188,6 +195,69 @@ private fun Swatch(color: Color, name: String, selected: Boolean, onClick: () ->
     }
 }
 
+/** The row of choices every color card starts with: Automatic, the nine one-tap colors and (separately) the custom color box. */
+@Composable
+private fun ColorChoices(automatic: Boolean, chosenRgb: Int?, onAutomatic: () -> Unit, onPick: (Int) -> Unit) {
+    FlowRowSimple(
+        listOf<@Composable () -> Unit>({
+            FilterChip(selected = automatic, onClick = onAutomatic, label = { Text("Automatic") })
+        }) + TINT_CHOICES.map { (name, color) ->
+            @Composable {
+                val rgb = color.toArgb() and 0xFFFFFF
+                Swatch(color, name, chosenRgb == rgb) { onPick(0xFF000000.toInt() or rgb) }
+            }
+        }
+    )
+}
+
+/** The hex box and the wheel under a card's swatches. [rgb] is the color now chosen (null = none); [onPick] gets an opaque ARGB. */
+@Composable
+private fun CustomColor(rgb: Int?, onPick: (Int) -> Unit) {
+    var wheel by remember { mutableStateOf(false) }
+    var hex by remember(rgb) { mutableStateOf(rgb?.let { String.format(Locale.US, "%06X", it and 0xFFFFFF) } ?: "") }
+    OutlinedTextField(
+        hex,
+        { v ->
+            val t = v.filter { it.isLetterOrDigit() }.take(6).uppercase()
+            hex = t
+            if (t.length == 6) t.toIntOrNull(16)?.let { c -> onPick(0xFF000000.toInt() or c) }
+            AppState.touch()
+        },
+        label = { Text("Custom color, hex (for example 2E86AB)") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+    )
+    TextButton(onClick = { wheel = !wheel; AppState.touch() }) { Text(if (wheel) "Hide the color wheel" else "Color wheel: pick any color") }
+    if (wheel) ColorWheel(rgb, Modifier.fillMaxWidth()) { c -> onPick(0xFF000000.toInt() or c) }
+}
+
+/**
+ * The one color control (Dec 16): the Main color and its Transparency for the big surfaces together ([TintLayout.MAIN_KEYS]: the clock blocks, the month
+ * calendar tile and the Zmanim card). The color and the transparency are separate controls. The highlights on top of them (events, holiday days,
+ * Shabbos, today, the zman boxes) keep the theme's colors until "Color each part separately" is on.
+ */
+@Composable
+private fun MainColorCard(tints: Map<String, Int>, strengths: Map<String, Int>) {
+    val common = TintLayout.commonColor(tints)
+    val strength = TintLayout.commonStrength(strengths)
+    val chosenRgb = common?.takeIf { it != 0 }?.and(0xFFFFFF)
+    SettingsCard {
+        Text("Main color", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(top = 6.dp))
+        Hint("Sets the clock blocks, the month calendar tile and the Zmanim card together. The highlights on top of them (events, holiday days, Shabbos, today and the zman boxes) keep the theme's colors until you color each part separately.")
+        ColorChoices(common == 0, chosenRgb, { setMainColor(null) }, { c -> setMainColor(c) })
+        if (common == null) Hint("These parts have different colors right now. Choose one to make them all the same.")
+        CustomColor(chosenRgb) { c -> setMainColor(c) }
+        ThinDivider()
+        // Saved as a strength (opacity); shown as a transparency, which is what it does.
+        SliderRow("Transparency", (100 - (strength ?: 100)).coerceIn(0, 90), 0..90, 5, { "$it%" }) { t -> setMainStrength(100 - t) }
+        if (strength == null) Hint("These parts have different transparencies right now. Moving the slider makes them all the same.")
+        Hint("0% is solid. Higher lets what is behind these parts show through. It doesn't change the color.")
+        val c = blockColors(TintSlot.TIME)
+        Surface(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(56.dp), shape = MaterialTheme.shapes.large, color = c.fill, contentColor = c.ink) {
+            Box(contentAlignment = Alignment.Center) { Text(TintSlot.TIME.sample, fontWeight = FontWeight.SemiBold) }
+        }
+    }
+}
+
 /** One colored part: its color, its transparency, and (under "Shade and text color") its brightness, saturation and text color. */
 @Composable
 private fun TintCard(slot: TintSlot, chosen: Int?, strength: Int) {
@@ -198,30 +268,8 @@ private fun TintCard(slot: TintSlot, chosen: Int?, strength: Int) {
         Text(slot.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(top = 6.dp))
         Hint(slot.hint)
-        FlowRowSimple(
-            listOf<@Composable () -> Unit>({
-                FilterChip(selected = chosen == null, onClick = { setColor(slot, null) }, label = { Text("Automatic") })
-            }) + TINT_CHOICES.map { (name, color) ->
-                @Composable {
-                    val rgb = color.toArgb() and 0xFFFFFF
-                    Swatch(color, name, chosen != null && (chosen and 0xFFFFFF) == rgb) {
-                        setColor(slot, 0xFF000000.toInt() or rgb)
-                    }
-                }
-            }
-        )
-        var hex by remember(chosen) { mutableStateOf(chosen?.let { String.format(Locale.US, "%06X", it and 0xFFFFFF) } ?: "") }
-        OutlinedTextField(
-            hex,
-            { v ->
-                val t = v.filter { it.isLetterOrDigit() }.take(6).uppercase()
-                hex = t
-                if (t.length == 6) t.toIntOrNull(16)?.let { rgb -> setColor(slot, 0xFF000000.toInt() or rgb) }
-                AppState.touch()
-            },
-            label = { Text("Custom color, hex (for example 2E86AB)") }, singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-        )
+        ColorChoices(chosen == null, chosen?.and(0xFFFFFF), { setColor(slot, null) }, { c -> setColor(slot, c) })
+        CustomColor(chosen?.and(0xFFFFFF)) { c -> setColor(slot, c) }
         // Saved as a strength (opacity); shown as a transparency, which is what it does.
         SliderRow("Transparency", (100 - strength).coerceIn(0, 90), 0..90, 5, { "$it%" }) { t -> setStrength(slot, 100 - t) }
         Hint("0% is solid. Higher lets what is behind this part show through. It doesn't change the color.")
@@ -268,18 +316,36 @@ private fun TintCard(slot: TintSlot, chosen: Int?, strength: Int) {
 }
 
 /**
- * Settings \u2192 Colors. Dec 16: "Reset all colors" asks first (it clears the color, transparency, shade and text color of every part at once);
- * the last line says what is in the settings backup: the colors and transparencies are in every backup and in the copied text, the shade and
- * text color are in the automatic backup file ("tint_tweaks" in [app.camdeck.data.BackupMore]) but not in the copied text.
+ * Settings \u2192 Colors. Dec 16: it opens with one Main color and its Transparency for the big surfaces ([MainColorCard]), with a color wheel to pick
+ * any color (a dot you drag; the transparency is its own slider). "Color each part separately" brings back a card for every part, each with the same
+ * choices plus the wheel, the shade and the text color, exactly what the page had. The switch starts on when what is saved already differs between
+ * the parts (or a part has its own shade or text color), so nothing a person set is hidden.
+ *
+ * "Reset all colors" asks first (it clears the color, transparency, shade and text color of every part at once); the last line says what is in the
+ * settings backup: the colors and transparencies are in every backup and in the copied text, the shade and text color are in the automatic backup file
+ * ("tint_tweaks" in [app.camdeck.data.BackupMore]) but not in the copied text.
  */
 @Composable
 fun ColorSettings() {
     val x = ExtraPrefs.current
     var confirmReset by remember { mutableStateOf(false) }
-    SectionHeader("Colors", "Choose the color of each part, how see-through it is, its shade and its text color. Automatic keeps the theme color.")
-    TintSlot.entries.groupBy { it.group }.forEach { (group, slots) ->
-        SectionHeader(group)
-        slots.forEach { slot -> TintCard(slot, x.tintColors[slot.key], x.tintStrength[slot.key] ?: 100) }
+    val anyTweak = TintSlot.entries.any { !TintTweakPrefs.of(it.key).isDefault }
+    val separate = x.tintSeparate || anyTweak
+    SectionHeader("Colors", "One main color for the big parts, and how see-through they are. Turn on the switch below to color each part on its own.")
+    MainColorCard(x.tintColors, x.tintStrength)
+    SettingsCard {
+        SwitchRow(
+            "Color each part separately",
+            "A card for the time, the Hebrew date, the events, each part of the month calendar and each part of the Zmanim card, with shade and text color.",
+            separate
+        ) { v -> ExtraPrefs.update { it.copy(tintSeparate = v) } }
+        if (anyTweak) Hint("Some parts have their own shade or text color, so they stay visible. Use Reset this part on them to go back to one color.")
+    }
+    if (separate) {
+        TintSlot.entries.groupBy { it.group }.forEach { (group, slots) ->
+            SectionHeader(group)
+            slots.forEach { slot -> TintCard(slot, x.tintColors[slot.key], x.tintStrength[slot.key] ?: 100) }
+        }
     }
     SettingsCard {
         OutlinedButton(onClick = { confirmReset = true }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Reset all colors") }
