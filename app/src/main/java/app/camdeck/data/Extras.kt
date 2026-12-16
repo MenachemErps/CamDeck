@@ -54,6 +54,13 @@ data class Extras(
     val tintColors: Map<String, Int> = emptyMap(),
     /** Block strength per slot in percent (10..100). A slot that is missing is 100, fully solid. */
     val tintStrength: Map<String, Int> = emptyMap(),
+    /**
+     * Settings \u2192 Colors: a card for every part instead of one for all ([TintLayout]). When nothing is saved for it, it starts on only if what
+     * is saved already differs between the parts, so nothing a person set is hidden.
+     */
+    val tintSeparate: Boolean = false,
+    /** Settings \u2192 Text size: every area on its own instead of one size for all ([SizeLayout]); starts on the same way. */
+    val textSeparate: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
@@ -77,6 +84,8 @@ data class Extras(
         .put("textSizes", JSONObject(textSizes))
         .put("tintColors", JSONObject(tintColors))
         .put("tintStrength", JSONObject(tintStrength))
+        .put("tintSeparate", tintSeparate)
+        .put("textSeparate", textSeparate)
 
     companion object {
         fun fromJson(o: JSONObject): Extras {
@@ -129,6 +138,9 @@ data class Extras(
                 textSizes = sizes,
                 tintColors = tints,
                 tintStrength = strengths,
+                // Saved settings from before these existed: show every part when what is saved differs between them, so nothing is hidden.
+                tintSeparate = if (o.has("tintSeparate")) o.optBoolean("tintSeparate", false) else !TintLayout.looksCombined(tints, strengths),
+                textSeparate = if (o.has("textSeparate")) o.optBoolean("textSeparate", false) else !SizeLayout.looksCombined(sizes),
             )
         }
     }
