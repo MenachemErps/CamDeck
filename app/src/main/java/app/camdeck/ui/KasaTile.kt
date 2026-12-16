@@ -14,8 +14,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,9 +40,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -103,6 +115,22 @@ object KasaShortcut {
     }
 }
 
+/** A light bulb (Material's "lightbulb" shape). The core icon set has none, so it is drawn here. */
+private val BulbIcon: ImageVector by lazy {
+    ImageVector.Builder(name = "Bulb", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+        .addPath(
+            pathData = addPathNodes(
+                "M9,21c0,0.55 0.45,1 1,1h4c0.55,0 1,-0.45 1,-1v-1H9V21zM12,2C8.14,2 5,5.14 5,9c0,2.38 1.19,4.47 3,5.74V17c0,0.55 0.45,1 1,1h6" +
+                    "c0.55,0 1,-0.45 1,-1v-2.26c1.81,-1.27 3,-3.36 3,-5.74C19,5.14 15.86,2 12,2z"
+            ),
+            fill = SolidColor(Color.Black),
+        )
+        .build()
+}
+
+/** What the tile says about the last time the switches were read back: an icon, the words, and the color of both. */
+private class LightStatus(val icon: ImageVector, val text: String, val color: Color)
+
 /**
  * "Set Shabbos lighting": a home-screen tile that asks for the lighting PIN, then offers CamDeck's own
  * schedule screen (saved on the Kasa switches) or opening Kasa / Tapo.
@@ -110,6 +138,9 @@ object KasaShortcut {
  * Settings PIN instead. With neither set it refuses, so the lights can't be changed by anyone passing by.
  * When CamDeck's schedules are on, the tile also shows whether the switches were checked
  * recently, so a problem is seen before Shabbos without opening anything.
+ *
+ * Material 3 pass (Dec 16): the bulb, the lock and the check / warning marks are icons (they were emoji and text glyphs, which can't take the
+ * theme's colors); the tile and each choice in the picker say what a tap does and are buttons for TalkBack.
  */
 @Composable
 internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: Modifier) {
@@ -136,16 +167,16 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
     }
 
     // Readiness of CamDeck's schedules, from the last time every switch was actually read back.
-    val lights: Pair<String, Color>? = remember(cfg.enabled, rep, minute) {
+    val lights: LightStatus? = remember(cfg.enabled, rep, minute) {
         if (!cfg.enabled) {
             null
         } else {
             val at = LightStore.realAt()
             when {
-                at == 0L -> "\u26A0 Lights not checked yet" to Palette.Warn
-                !LightStore.realOk() -> "\u26A0 Shabbos lighting needs attention" to Palette.Bad
-                System.currentTimeMillis() - at > LightSync.STALE_MS -> "\u26A0 Lights last checked ${lightAgo(at)}" to Palette.Warn
-                else -> "\u2713 Lights checked ${lightAgo(at)}" to Palette.Good
+                at == 0L -> LightStatus(Icons.Filled.Warning, "Lights not checked yet", Palette.Warn)
+                !LightStore.realOk() -> LightStatus(Icons.Filled.Warning, "Shabbos lighting needs attention", Palette.Bad)
+                System.currentTimeMillis() - at > LightSync.STALE_MS -> LightStatus(Icons.Filled.Warning, "Lights last checked ${lightAgo(at)}", Palette.Warn)
+                else -> LightStatus(Icons.Filled.CheckCircle, "Lights checked ${lightAgo(at)}", Palette.Good)
             }
         }
     }
@@ -155,20 +186,25 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
         modifier
             .clip(shape)
             .background(Brush.linearGradient(listOf(Palette.CardHi, Palette.Card)))
-            .border(1.dp, if (lights != null && lights.second != Palette.Good) lights.second.copy(alpha = 0.7f) else Palette.Stroke.copy(alpha = 0.6f), shape)
-            .clickable {
+            .border(1.dp, if (lights != null && lights.color != Palette.Good) lights.color.copy(alpha = 0.7f) else Palette.Stroke.copy(alpha = 0.6f), shape)
+            .clickable(onClickLabel = "Set Shabbos lighting", role = Role.Button) {
                 if (!LightPin.hasPin() && settings.pin.isBlank()) note = "Set a lighting PIN in Settings first" else askPin = true
             }
     ) {
         val density = LocalDensity.current
         val wide = maxWidth > maxHeight * 1.6f
-        val iconSp = with(density) { minOf(maxHeight * (if (wide) 0.45f else 0.3f), 56.dp).toSp() }
+        val iconDp = minOf(maxHeight * (if (wide) 0.45f else 0.3f), 56.dp)
         val titleSp = with(density) { minOf(maxHeight * (if (wide) 0.2f else 0.14f), 24.dp).coerceAtLeast(13.dp).toSp() }
         val subSp = with(density) { (titleSp.toDp() * 0.62f).coerceAtLeast(11.dp).toSp() }
-        val sub = note ?: lights?.first ?: "\uD83D\uDD12 PIN \u00B7 schedules, Kasa or Tapo"
+        val subText = note ?: lights?.text ?: "PIN \u00B7 schedules, Kasa or Tapo"
+        val subIcon: ImageVector = when {
+            note != null -> Icons.Filled.Warning
+            lights != null -> lights.icon
+            else -> Icons.Filled.Lock
+        }
         val subColor = when {
             note != null -> Palette.Bad
-            lights != null -> lights.second
+            lights != null -> lights.color
             else -> Palette.TextDim
         }
 
@@ -179,7 +215,14 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
                     "Set Shabbos lighting", color = Palette.Text, fontSize = titleSp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
-                Text(sub, color = subColor, fontSize = subSp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (center) Arrangement.Center else Arrangement.Start
+                ) {
+                    Icon(subIcon, contentDescription = null, tint = subColor, modifier = Modifier.size(with(density) { subSp.toDp() } * 1.15f))
+                    Spacer(Modifier.width(4.dp))
+                    Text(subText, color = subColor, fontSize = subSp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                }
             }
         }
 
@@ -188,7 +231,7 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("\uD83D\uDCA1", fontSize = iconSp)
+                Icon(BulbIcon, contentDescription = null, tint = Palette.Accent, modifier = Modifier.size(iconDp))
                 Spacer(Modifier.width(12.dp))
                 Texts(center = false)
             }
@@ -198,7 +241,7 @@ internal fun KasaTile(activity: MainActivity, settings: AppSettings, modifier: M
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("\uD83D\uDCA1", fontSize = iconSp)
+                Icon(BulbIcon, contentDescription = null, tint = Palette.Accent, modifier = Modifier.size(iconDp))
                 Texts(center = true)
             }
         }
@@ -253,13 +296,13 @@ private fun LightAppPicker(onPlan: () -> Unit, onPick: (KasaShortcut.LightApp) -
                             .width(150.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .background(MaterialTheme.colorScheme.tertiaryContainer)
-                            .clickable { onPlan() }
-                            .padding(vertical = 18.dp),
+                            .clickable(role = Role.Button) { onPlan() }
+                            .padding(vertical = 18.dp, horizontal = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("\uD83D\uDD6F\uFE0F", fontSize = 30.sp)
+                        Icon(Icons.Filled.DateRange, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.size(32.dp))
                         Text("CamDeck", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onTertiaryContainer)
-                        Text("Schedules on the switches", fontSize = 12.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                        Text("Schedules on the switches", fontSize = 12.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onTertiaryContainer)
                     }
                     KasaShortcut.APPS.forEach { app ->
                         Column(
@@ -267,13 +310,13 @@ private fun LightAppPicker(onPlan: () -> Unit, onPick: (KasaShortcut.LightApp) -
                                 .width(150.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(MaterialTheme.colorScheme.primaryContainer)
-                                .clickable { onPick(app) }
-                                .padding(vertical = 18.dp),
+                                .clickable(role = Role.Button) { onPick(app) }
+                                .padding(vertical = 18.dp, horizontal = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text("\uD83D\uDCA1", fontSize = 30.sp)
+                            Icon(BulbIcon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(32.dp))
                             Text(app.name, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text("Open \u00B7 or install", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("Open \u00B7 or install", fontSize = 12.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                     }
                 }
