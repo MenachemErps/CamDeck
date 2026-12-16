@@ -27,6 +27,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,8 +39,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -93,6 +97,9 @@ private fun rememberJpeg(bytes: ByteArray?, maxSide: Int): ImageBitmap? {
  * The Rip CDs tab of the music player: 1. a photo of the case (optional), 2. the drive and the disc, 3. every disc with its progress.
  * Ripping and saving run in the background (RipRunner and its service), so the player can be closed at any time. Where the ripped music
  * is saved, and how discs are read, are set in Settings \u2192 Rip CDs.
+ *
+ * Dec 16: the case-photo camera's switch button is a Material icon with a name (it was an emoji with none) and its shutter says what it does,
+ * both as buttons for TalkBack, the same as the invitation camera.
  */
 @Composable
 fun RipPanel(modifier: Modifier) {
@@ -456,15 +463,19 @@ private fun RipCamera(modifier: Modifier, onCaptured: (File) -> Unit, onFail: (S
             horizontalArrangement = Arrangement.spacedBy(28.dp)
         ) {
             if (hasFront && hasBack) {
+                // Switch camera: a Material icon with a name and a button role (it was an emoji with neither).
                 Box(
-                    Modifier.size(52.dp).clip(CircleShape).background(Color(0x99000000)).clickable(enabled = !busy) { useFront = !useFront },
+                    Modifier.size(52.dp).clip(CircleShape).background(Color(0x99000000))
+                        .clickable(enabled = !busy, onClickLabel = if (useFront) "Switch to the back camera" else "Switch to the front camera", role = Role.Button) {
+                            useFront = !useFront
+                        },
                     contentAlignment = Alignment.Center
-                ) { Text("\uD83D\uDD04", fontSize = 24.sp) }
+                ) { Icon(Icons.Filled.Refresh, contentDescription = "Switch camera", tint = Color.White, modifier = Modifier.size(26.dp)) }
             }
             Box(
                 Modifier.size(72.dp).clip(CircleShape).background(if (ready && !busy) Color.White else Color(0x88FFFFFF))
                     .border(4.dp, Color(0x55000000), CircleShape)
-                    .clickable(enabled = ready && !busy) {
+                    .clickable(enabled = ready && !busy, onClickLabel = "Take the photo", role = Role.Button) {
                         busy = true
                         AppState.touch()
                         val f = File(File(context.cacheDir, "capture").apply { mkdirs() }, "rip_case.jpg")
@@ -484,7 +495,8 @@ private fun RipCamera(modifier: Modifier, onCaptured: (File) -> Unit, onFail: (S
                                 onFail("The photo couldn't be taken: " + (exception.message ?: "camera error"))
                             }
                         })
-                    },
+                    }
+                    .semantics { contentDescription = "Take photo" },
                 contentAlignment = Alignment.Center
             ) { if (busy) CircularProgressIndicator(modifier = Modifier.size(30.dp)) }
             if (hasFront && hasBack) Spacer(Modifier.width(52.dp))
