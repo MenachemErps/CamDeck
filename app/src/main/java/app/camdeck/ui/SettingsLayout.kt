@@ -61,6 +61,9 @@ class SettingsEntry(val page: SettingsPage, val label: String, val words: String
 /**
  * What the search knows. Every page is in it by its own name, and so are the settings people look for. A setting that isn't listed is still on
  * its page; the list only has to be good enough to find the page. Labels are what the screen says, so a search for what is on the screen works.
+ *
+ * Dec 16: added what the settings gained today: Main color and the color wheel, the "separately" switches for colors and text size, the Material 3
+ * fact and vort buttons, and the Zemer NAS buttons (Check the NAS for missing songs, Convert to MP3, Recopy as MP3, Add covers to MP3s, Copy the Ogg).
  */
 object SettingsIndex {
     private fun e(page: SettingsPage, label: String, words: String = "") = SettingsEntry(page, label, words)
@@ -71,6 +74,8 @@ object SettingsIndex {
         e(SettingsPage.LAYOUT, "Card order", "classic side panel order"),
         e(SettingsPage.LAYOUT, "Shabbos & Yom Tov layout", "second layout weekday"),
         e(SettingsPage.LAYOUT, "Clock text", "text size font bigger smaller dashboard detail"),
+        e(SettingsPage.LAYOUT, "All text", "text size font bigger smaller larger default one size everything"),
+        e(SettingsPage.LAYOUT, "Set each area's size separately", "text size dashboard settings detail views tiles clock lines each own"),
         e(SettingsPage.LAYOUT, "Orientation", "landscape portrait rotate"),
         e(SettingsPage.LAYOUT, "Classic layout", "side panel width cards above below camera"),
         e(SettingsPage.LAYOUT, "Classic card sizes", "height width reset"),
@@ -84,6 +89,9 @@ object SettingsIndex {
         e(SettingsPage.CLOCK, "Say when it's the evening date", "night label"),
         e(SettingsPage.CLOCK, "This week's parsha and today's holiday", "parsha holiday"),
         e(SettingsPage.CLOCK, "Clock bar", "placement classic"),
+        e(SettingsPage.COLORS, "Main color", "all parts together one color theme clock calendar zmanim card"),
+        e(SettingsPage.COLORS, "Color each part separately", "each own card switch time hebrew events calendar zmanim"),
+        e(SettingsPage.COLORS, "Color wheel", "pick any color dot drag hue custom palette"),
         e(SettingsPage.COLORS, "Tile background", "month calendar accent color"),
         e(SettingsPage.COLORS, "Holiday days", "month calendar color"),
         e(SettingsPage.COLORS, "Shabbos days", "month calendar saturday tile color"),
@@ -143,6 +151,7 @@ object SettingsIndex {
         e(SettingsPage.MOTION, "Quiet time after a detection", "cooldown"),
         e(SettingsPage.MOTION, "Where to watch", "zone line crossing draw"),
         e(SettingsPage.MOTION, "Get a picture now", "zone editor draw"),
+        e(SettingsPage.MOTION, "Remove a zone", "zones look box area delete one at a time clear"),
         e(SettingsPage.MOTION, "What moved", "ml kit person animal vehicle plants shadows"),
         e(SettingsPage.MOTION, "Tell what moved", "person animal vehicle ml kit"),
         e(SettingsPage.MOTION, "Show animals", "animal animals pets dog cat wildlife hide false"),
@@ -178,6 +187,7 @@ object SettingsIndex {
         e(SettingsPage.ZMANIM, "Kids button", "fact children"),
         e(SettingsPage.ZMANIM, "Fact of the day", "torah ai"),
         e(SettingsPage.ZMANIM, "Friday vort", "parsha dvar torah"),
+        e(SettingsPage.ZMANIM, "Material 3 style buttons", "fact vort kids lightbulb scroll star icons tonal round"),
         e(SettingsPage.WEATHER, "Weather source", "national weather service google open-meteo key"),
         e(SettingsPage.WEATHER, "Weather card", "placement forecast"),
         e(SettingsPage.WEATHER, "Units", "fahrenheit celsius mph kmh inches"),
@@ -190,14 +200,24 @@ object SettingsIndex {
         e(SettingsPage.MUSIC, "Shabbos music lock", "yom tov block margins"),
         e(SettingsPage.MUSIC, "Zemer", "approved artists remote"),
         e(SettingsPage.MUSIC, "Zemer PIN", "unlock"),
+        e(SettingsPage.MUSIC, "Zemer downloads to the NAS", "copy songs network server share folder album cover"),
+        e(SettingsPage.MUSIC, "Copy now", "zemer nas songs run"),
+        e(SettingsPage.MUSIC, "Check the NAS for missing songs", "recheck removed deleted moved files forget copied zemer"),
+        e(SettingsPage.MUSIC, "Convert to MP3", "ogg 256 kbps tags cover artist album zemer nas"),
+        e(SettingsPage.MUSIC, "Recopy as MP3", "redo ogg songs already on the nas remove old ogg keep"),
+        e(SettingsPage.MUSIC, "Add covers to MP3s that have none", "picture album art cover jpg tag retag"),
+        e(SettingsPage.MUSIC, "Copy the Ogg when a song can't be made into an MP3", "fallback waits on the tablet try them again no audio"),
+        e(SettingsPage.MUSIC, "Try them again", "songs couldn't be made into mp3s waiting on the tablet"),
+        e(SettingsPage.MUSIC, "Quick check for MP3s", "read back wifi faster nas"),
+        e(SettingsPage.MUSIC, "Remove from the tablet after copying", "delete songs free space nas zemer"),
         e(SettingsPage.PHOTOS, "Photo source", "immich folder network tablet"),
         e(SettingsPage.PHOTOS, "Immich server", "api key address"),
         e(SettingsPage.PHOTOS, "Folder on a network share", "pictures smb"),
         e(SettingsPage.PHOTOS, "Folder on this tablet", "pictures picker"),
         e(SettingsPage.PHOTOS, "Same Hebrew date in earlier years", "which photos memories"),
         e(SettingsPage.PHOTOS, "Pictures from", "week fallback"),
-        e(SettingsPage.PHOTOS, "Hidden pictures", "hide a picture"),
-        e(SettingsPage.PHOTOS, "Private album", "never shown"),
+        e(SettingsPage.PHOTOS, "Hidden pictures", "hide a picture show all again"),
+        e(SettingsPage.PHOTOS, "Private album", "never shown stop using it"),
         e(SettingsPage.PHOTOS, "Photo check", "swimwear bath filter"),
         e(SettingsPage.PHOTOS, "Picture labels", "ml kit info"),
         e(SettingsPage.PHOTOS, "Refresh now", "preload download"),
@@ -214,7 +234,7 @@ object SettingsIndex {
         e(SettingsPage.STAY, "Samsung: Never sleeping apps", "one ui"),
         e(SettingsPage.STAY, "Notification permission", "foreground service"),
         e(SettingsPage.PINS, "Settings PIN", "password lock code"),
-        e(SettingsPage.PINS, "Lighting PIN", "shabbos lights tile"),
+        e(SettingsPage.PINS, "Lighting PIN", "shabbos lights tile remove"),
         e(SettingsPage.PINS, "Pin display now", "lock task kiosk screen pinning"),
         e(SettingsPage.PINS, "Use other apps for 10 min", "leave kiosk"),
         e(SettingsPage.PINS, "Forgot the PIN", "reset adb"),
