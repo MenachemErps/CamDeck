@@ -25,6 +25,9 @@ import org.json.JSONObject
  *    (MP3s only, off by default) skips the read-back; those songs are on the NAS ([Ledger.onNas]) but are never offered for removal.
  *  - Recopy as MP3: a song whose checked copy on the share is its original Ogg file ([Ledger.copiedAsOriginal]) can be done again
  *    as an MP3.
+ *  - Zemer's own folders (Dec 16): Zemer saves a song as `Music/Zemer/<artist>/<album>/<title>.ogg`. The artist and album folder names
+ *    ride along on each song ([LocalSong.folderArtist], [LocalSong.folderAlbum]; read by [zemerFolders]) and [ZemerNasTags] uses them
+ *    for what the tags leave blank, so a song with no artist tag is no longer filed under "Unknown artist".
  */
 object ZemerNasPlan {
     /** One song Zemer saved on the tablet, as Android's media list has it. */
@@ -41,9 +44,26 @@ object ZemerNasPlan {
         val size: Long,
         /** When it last changed, in seconds (Android's DATE_MODIFIED). */
         val modified: Long,
+        /** The artist folder Zemer saved it in (`Music/Zemer/<artist>/...`), or "" when that isn't known. Not part of [fingerprint]. */
+        val folderArtist: String = "",
+        /** The album folder inside it (`Music/Zemer/<artist>/<album>/`), or "". */
+        val folderAlbum: String = "",
     ) {
         /** Same song, same file: id, size and change time. */
         val fingerprint: String get() = "$id:$size:$modified"
+    }
+
+    /**
+     * The artist and album folder names of a song's folder on the tablet, like `Music/Zemer/Avraham Fried/Avraham Fried's Hebrew Hits/`
+     * (Android's RELATIVE_PATH; either kind of slash, with or without a slash at the end). The names are the first two folders after
+     * "Zemer". "" for one that isn't there, or for a folder that isn't in Zemer's. (pure, unit-tested)
+     */
+    fun zemerFolders(folder: String): Pair<String, String> {
+        val parts = folder.replace('\\', '/').split('/').map { it.trim() }.filter { it.isNotEmpty() }
+        val at = parts.indexOfFirst { it.equals("Zemer", ignoreCase = true) }
+        if (at < 0) return "" to ""
+        val rest = parts.drop(at + 1)
+        return (rest.getOrNull(0) ?: "") to (rest.getOrNull(1) ?: "")
     }
 
     /** [convert]: the song is to be turned into an MP3 on the way (its [path] then ends in .mp3). */
