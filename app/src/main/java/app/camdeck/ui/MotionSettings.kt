@@ -3,16 +3,25 @@ package app.camdeck.ui
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,6 +34,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -38,10 +48,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.data.AppSettings
 import app.camdeck.data.CameraConfig
@@ -79,6 +91,9 @@ private val LOOK_COLOR = Color(0xFF81C784)
  * ignore plants and shadows, show animals (off by default) with how sure it must be, and show vehicles (on by default).
  * What the detection strip does with what is found (the side, how long it is kept, how many show, the close time, UniFi against this tablet) is on the
  * Detections page ([DetectionsSettings]), the same for both sources: it used to be repeated here only while UniFi was off.
+ *
+ * Dec 16: each zone and each look box can be removed on its own. Under the picture every one is a row ("Zone 1", "Look box 2"); tapping a row draws that
+ * one thicker on the picture so you can tell which is which, and Remove takes away just that one. Clear zones and Clear the look area are still there.
  */
 @Composable
 fun MotionDetectionSettings(s: AppSettings) {
@@ -168,7 +183,7 @@ private fun MotionAiCard() {
 @Composable
 private fun MotionCameraCard(cam: CameraConfig, s: AppSettings, cfg: MotionCamera, status: String) {
     SettingsCard {
-        Text(cam.name, color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Text(cam.name, color = Palette.Text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
         SwitchRow("Detect movement", "Off: nothing is analysed for this camera.", cfg.enabled) { v ->
             LocalMotionPrefs.update(cam.id) { it.copy(enabled = v) }
         }
@@ -194,6 +209,30 @@ private fun MotionCameraCard(cam: CameraConfig, s: AppSettings, cfg: MotionCamer
 private fun frac(o: Offset, box: IntSize): Offset =
     if (box.width <= 0 || box.height <= 0) Offset.Zero
     else Offset((o.x / box.width).coerceIn(0f, 1f), (o.y / box.height).coerceIn(0f, 1f))
+
+/**
+ * One row for each zone (or look box) under the picture: a dot in its color, its number and a Remove button of its own. Tapping the row asks for that
+ * one to be drawn thicker on the picture ([picked]), since the picture has no numbers on it.
+ */
+@Composable
+private fun ZoneList(label: String, count: Int, color: Color, picked: Int?, onPick: (Int) -> Unit, onRemove: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        for (i in 0 until count) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if (picked == i) color.copy(alpha = 0.18f) else Color.Transparent)
+                    .clickable(onClickLabel = "Show ${label.lowercase()} ${i + 1} on the picture", role = Role.Button) { onPick(i) }
+                    .padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(12.dp).clip(CircleShape).background(color))
+                Spacer(Modifier.width(10.dp))
+                Text("$label ${i + 1}", color = Palette.Text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = { onRemove(i) }, modifier = Modifier.semantics { contentDescription = "Remove $label ${i + 1}" }) { Text("Remove") }
+            }
+        }
+    }
+}
 
 @Composable
 private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSettings) {
@@ -229,8 +268,13 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
     var mode by remember { mutableStateOf(Draw.NONE) }
     var drag by remember { mutableStateOf<Pair<Offset, Offset>?>(null) }
     var box by remember { mutableStateOf(IntSize.Zero) }
+    // The zone and the look box picked in their lists, drawn thicker on the picture. Only while the number is still a real one.
+    var pickedZone by remember(cam.id) { mutableStateOf<Int?>(null) }
+    var pickedLook by remember(cam.id) { mutableStateOf<Int?>(null) }
+    val hz = pickedZone?.takeIf { it in cfg.zones.indices }
+    val hl = pickedLook?.takeIf { it in cfg.lookZones.indices }
 
-    Text("Where to watch", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    Text("Where to watch", color = Palette.Text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
     Hint("With no zone and no line, the whole picture is watched. Zones (up to $MOTION_MAX_ZONES): movement inside any of them counts. Line: something crossing it counts, and the arrows show which way.")
     val pic = picture
     if (grabbing) {
@@ -293,8 +337,8 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
                 )
             }
             Canvas(Modifier.fillMaxSize().then(input)) {
-                if (lookOn) cfg.lookZones.forEach { z -> drawZone(z.x1, z.y1, z.x2, z.y2, LOOK_COLOR) }
-                cfg.zones.forEach { z -> drawZone(z.x1, z.y1, z.x2, z.y2) }
+                if (lookOn) cfg.lookZones.forEachIndexed { i, z -> drawZone(z.x1, z.y1, z.x2, z.y2, LOOK_COLOR, strong = hl == i) }
+                cfg.zones.forEachIndexed { i, z -> drawZone(z.x1, z.y1, z.x2, z.y2, ZONE_COLOR, strong = hz == i) }
                 cfg.line?.let { drawTrip(it) }
                 val d = drag
                 if (d != null) {
@@ -346,15 +390,28 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
             }
         }
     }
+    // Each zone and each look box on its own: tap a row to see which one it is, Remove takes away only that one.
+    if (mode == Draw.NONE && cfg.zones.isNotEmpty()) {
+        ZoneList("Zone", cfg.zones.size, ZONE_COLOR, hz, { pickedZone = if (hz == it) null else it }) { i ->
+            pickedZone = null
+            LocalMotionPrefs.update(cam.id) { c -> c.copy(zones = c.zones.filterIndexed { j, _ -> j != i }) }
+        }
+    }
+    if (mode == Draw.NONE && lookOn && cfg.lookZones.isNotEmpty()) {
+        ZoneList("Look box", cfg.lookZones.size, LOOK_COLOR, hl, { pickedLook = if (hl == it) null else it }) { i ->
+            pickedLook = null
+            LocalMotionPrefs.update(cam.id) { c -> c.copy(lookZones = c.lookZones.filterIndexed { j, _ -> j != i }) }
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (cfg.zones.isNotEmpty()) {
-            TextButton(onClick = { LocalMotionPrefs.update(cam.id) { it.copy(zones = emptyList()) } }) { Text("Clear zones") }
+            TextButton(onClick = { pickedZone = null; LocalMotionPrefs.update(cam.id) { it.copy(zones = emptyList()) } }) { Text("Clear zones") }
         }
         if (cfg.line != null) {
             TextButton(onClick = { LocalMotionPrefs.update(cam.id) { it.copy(line = null) } }) { Text("Remove the line") }
         }
         if (lookOn && cfg.lookZones.isNotEmpty()) {
-            TextButton(onClick = { LocalMotionPrefs.update(cam.id) { it.copy(lookZones = emptyList()) } }) { Text("Clear the look area") }
+            TextButton(onClick = { pickedLook = null; LocalMotionPrefs.update(cam.id) { it.copy(lookZones = emptyList()) } }) { Text("Clear the look area") }
         }
     }
     if (lookOn) {
@@ -375,11 +432,12 @@ private fun MotionAreaEditor(cam: CameraConfig, cfg: MotionCamera, s: AppSetting
     }
 }
 
-private fun DrawScope.drawZone(x1: Float, y1: Float, x2: Float, y2: Float, color: Color = ZONE_COLOR) {
+/** A zone as a tinted box with an outline; [strong] draws it thicker and stronger (the one picked in its list). */
+private fun DrawScope.drawZone(x1: Float, y1: Float, x2: Float, y2: Float, color: Color = ZONE_COLOR, strong: Boolean = false) {
     val topLeft = Offset(x1 * size.width, y1 * size.height)
     val box = Size((x2 - x1) * size.width, (y2 - y1) * size.height)
-    drawRect(color.copy(alpha = 0.22f), topLeft, box)
-    drawRect(color, topLeft, box, style = Stroke(width = 3f))
+    drawRect(color.copy(alpha = if (strong) 0.45f else 0.22f), topLeft, box)
+    drawRect(color, topLeft, box, style = Stroke(width = if (strong) 8f else 3f))
 }
 
 /** The line, with an arrow for each way it counts. Direction 1 is from the "+" side to the "-" side: along (dy, -dx). */
