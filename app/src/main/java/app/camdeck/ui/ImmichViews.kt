@@ -44,6 +44,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +77,10 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+// Material 3 pass (Dec 16): the viewer's slideshow pause is an icon with a name (it was two text bars with no name); its info button has the 48 dp touch area
+// (it was forced to 36 dp); Hide says which picture it hides; Remove key (deletes the key and the saved pictures), Stop using the private album and
+// Show all again (both can bring pictures back onto the dashboard) ask first; the private album rows are buttons with a 48 dp area.
 
 private fun yearsText(p: ImmichMemories.Photo): String = when (val y = p.yearsAgo) {
     0 -> "Earlier this year"
@@ -235,8 +242,8 @@ fun ImmichViewer(startId: String, onDismiss: () -> Unit) {
  * The photo viewer: a large box over the screen, like the music player and the other detail windows (not the whole screen), so the
  * home screen still shows around it and a tap outside closes it. Top to bottom, nothing on top of the picture:
  *  - one slim header: the date line and where/when it was taken (one line each, shortened if long), the n / total count, a
- *    slideshow button, Hide, an info button when Picture labels is on (Settings \u2192 Photos), and Close. Today / This week sit on
- *    the same line on a wide screen and on a second slim line on a narrow one (only for Immich's own memories);
+ *    slideshow button (play, or pause while it runs), Hide, an info button when Picture labels is on (Settings \u2192 Photos), and Close.
+ *    Today / This week sit on the same line on a wide screen and on a second slim line on a narrow one (only for Immich's own memories);
  *  - when the info button is on, one slim line of what the tablet recognises in the picture ("Smile 93% \u00B7 Dog 71%");
  *  - the photo, fitted inside its own area (pinch or double-tap to zoom; the zoomed picture stays inside the box);
  *  - the strip of thumbnails. Tap the photo to hide or show the strip and give the photo more room.
@@ -310,14 +317,19 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
                         if (photos.size > 1) {
                             Text("${page + 1} / ${photos.size}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+                            // Play, or pause while the slideshow runs: both are icons with a spoken name (the pause was two text bars with none).
                             IconButton(onClick = { playing = !playing; AppState.touch() }) {
-                                if (playing) Text("\u275A\u275A", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                                if (playing) Icon(MusicIcons.Pause, "Pause slideshow", tint = colors.primary)
                                 else Icon(Icons.Filled.PlayArrow, "Play slideshow", tint = colors.primary)
                             }
                         }
-                        TextButton(onClick = { playing = false; confirmHide = cur.id; AppState.touch() }) { Text("Hide") }
-                        // Only when Settings \u2192 Photos \u2192 Picture labels is on: shows or hides the line of labels under this header.
-                        if (labelsOn) IconButton(onClick = { showLabels = !showLabels; AppState.touch() }, modifier = Modifier.size(36.dp)) {
+                        TextButton(
+                            onClick = { playing = false; confirmHide = cur.id; AppState.touch() },
+                            modifier = Modifier.semantics { contentDescription = "Hide this picture" }
+                        ) { Text("Hide") }
+                        // Only when Settings \u2192 Photos \u2192 Picture labels is on: shows or hides the line of labels under this header. The 48 dp touch area it had been
+                        // forced out of.
+                        if (labelsOn) IconButton(onClick = { showLabels = !showLabels; AppState.touch() }) {
                             Icon(Icons.Filled.Info, "What the tablet recognises in this picture", Modifier.size(20.dp),
                                 tint = if (showLabels) colors.primary else colors.onSurfaceVariant)
                         }
@@ -386,7 +398,7 @@ private fun StripThumb(p: ImmichMemories.Photo, current: Boolean, label: String?
     val shape = RoundedCornerShape(10.dp)
     Box(Modifier.size(64.dp).clip(shape)
         .border(if (current) 3.dp else 0.dp, if (current) MaterialTheme.colorScheme.primary else Color.Transparent, shape)
-        .background(Color(0xFF222222)).clickable(onClickLabel = "Open memory from ${p.year}", onClick = onClick)) {
+        .background(Color(0xFF222222)).clickable(onClickLabel = "Open memory from ${p.year}", role = Role.Button, onClick = onClick)) {
         bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         if (label != null) Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.TopStart).background(Color(0xB3000000), RoundedCornerShape(bottomEnd = 8.dp))
@@ -487,6 +499,11 @@ fun ImmichSettings() {
     var albums by remember { mutableStateOf<List<ImmichMemories.Album>?>(null) }
     var albumMsg by remember { mutableStateOf("") }
     var albumBusy by remember { mutableStateOf(false) }
+    // Asked first: Remove key (it deletes the key and the saved pictures), Stop using the private album and Show all again (either can put pictures
+    // back on the dashboard).
+    var confirmRemoveKey by remember { mutableStateOf(false) }
+    var confirmStopAlbum by remember { mutableStateOf(false) }
+    var confirmUnhide by remember { mutableStateOf(false) }
     val albumScroll = rememberScrollState()
     val colors = MaterialTheme.colorScheme
     // Where the pictures come from: Immich, a network folder or a folder on this tablet. The Immich cards below are only for Immich.
@@ -516,11 +533,7 @@ fun ImmichSettings() {
                     }
                     if (keySaved) scope.launch { ImmichMemories.refresh(context, force = true) }
                 }, enabled = !busy && url.isNotBlank() && (hasKey || key.isNotBlank())) { Text("Save") } },
-                { if (hasKey) TextButton(onClick = {
-                    ImmichMemories.forget()
-                    ImmichMemories.clearPictures(context)
-                    result = "Key removed and saved photos deleted."
-                }, enabled = !busy) { Text("Remove key") } }
+                { if (hasKey) TextButton(onClick = { confirmRemoveKey = true }, enabled = !busy) { Text("Remove key") } }
             ))
             if (result.isNotBlank()) Text(result, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             Hint("In Immich, open Account settings \u2192 API keys \u2192 New API key. Select memory.read and asset.view. For Hebrew-date photos also select asset.read, and for a private album (below) album.read. The key stays encrypted on this tablet and is not included in backups or exports.")
@@ -585,23 +598,14 @@ fun ImmichSettings() {
                         } finally { albumBusy = false }
                     }
                 }, enabled = !albumBusy && hasKey) { Text(if (privAlbum == null) "Choose album" else "Change album") } },
-                { if (privAlbum != null) TextButton(onClick = {
-                    albumBusy = true
-                    scope.launch {
-                        try {
-                            albumMsg = ImmichMemories.setPrivateAlbum(context, null)
-                            albums = null
-                            ImmichMemories.refresh(context, force = true)
-                        } finally { albumBusy = false }
-                    }
-                }, enabled = !albumBusy) { Text("Stop using it") } },
+                { if (privAlbum != null) TextButton(onClick = { confirmStopAlbum = true }, enabled = !albumBusy) { Text("Stop using it") } },
             ))
             albums?.takeIf { it.isNotEmpty() }?.let { list ->
                 Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(albumScroll)) {
                     list.forEach { a ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(16.dp))
                             .background(if (a.id == privAlbum?.id) colors.secondaryContainer else colors.surfaceContainerHighest)
-                            .clickable(enabled = !albumBusy) {
+                            .clickable(enabled = !albumBusy, role = Role.Button, onClickLabel = "Keep \u201C${a.name}\u201D off the dashboard") {
                                 albumBusy = true
                                 albumMsg = "Reading \u201C${a.name}\u201D\u2026"
                                 scope.launch {
@@ -610,7 +614,7 @@ fun ImmichSettings() {
                                         albums = null
                                     } finally { albumBusy = false }
                                 }
-                            }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            }.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(a.name, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -713,10 +717,7 @@ fun ImmichSettings() {
                 hiddenN == 1 -> "1 picture hidden from the dashboard."
                 else -> "$hiddenN pictures hidden from the dashboard."
             }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = {
-                ImmichMemories.unhideAll()
-                scope.launch { ImmichMemories.refresh(context, force = true) }
-            }, enabled = hiddenN > 0 && !st.loading) { Text("Show all again") }
+            TextButton(onClick = { confirmUnhide = true }, enabled = hiddenN > 0 && !st.loading) { Text("Show all again") }
         }
         Hint("Open a photo and tap Hide to keep it off the dashboard for good, for example private family pictures. It is deleted from this tablet and never shown again; nothing is changed in Immich or in the folder it came from. Pictures you lock or hide in Immich itself are never shown by CamDeck either.")
     }
@@ -751,5 +752,72 @@ fun ImmichSettings() {
             }
             if (x.immichPlacement == Placement.OFF) Hint("Hidden: the photo card is off and nothing here runs or downloads.")
         }
+    }
+    if (confirmRemoveKey) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveKey = false },
+            title = { Text("Remove the Immich key?") },
+            text = {
+                Text(
+                    "The saved API key is deleted from this tablet, and so are the pictures saved here, so the photo card goes empty. Nothing is changed in Immich. " +
+                        "The Immich key isn't in any CamDeck backup, so to show photos again you need a new key from Immich (Account settings \u2192 API keys)."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoveKey = false
+                    ImmichMemories.forget()
+                    ImmichMemories.clearPictures(context)
+                    result = "Key removed and saved photos deleted."
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemoveKey = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmStopAlbum) {
+        AlertDialog(
+            onDismissRequest = { confirmStopAlbum = false },
+            title = { Text("Stop keeping the private album off?") },
+            text = {
+                Text(
+                    "The pictures in \u201C${privAlbum?.name ?: "the album"}\u201D can show on the dashboard again from the next update. " +
+                        "Nothing is changed in Immich. Choose the album again to keep them off."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmStopAlbum = false
+                    albumBusy = true
+                    scope.launch {
+                        try {
+                            albumMsg = ImmichMemories.setPrivateAlbum(context, null)
+                            albums = null
+                            ImmichMemories.refresh(context, force = true)
+                        } finally { albumBusy = false }
+                    }
+                }) { Text("Stop using it") }
+            },
+            dismissButton = { TextButton(onClick = { confirmStopAlbum = false }) { Text("Keep it") } },
+        )
+    }
+    if (confirmUnhide) {
+        AlertDialog(
+            onDismissRequest = { confirmUnhide = false },
+            title = { Text("Show all hidden pictures again?") },
+            text = {
+                Text(
+                    "The $hiddenN hidden ${if (hiddenN == 1) "picture" else "pictures"} can show on the dashboard again (they were deleted from this tablet, so " +
+                        "they are downloaded again). Hide each one again from the photo viewer to keep it off."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUnhide = false
+                    ImmichMemories.unhideAll()
+                    scope.launch { ImmichMemories.refresh(context, force = true) }
+                }) { Text("Show all") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUnhide = false }) { Text("Cancel") } },
+        )
     }
 }
