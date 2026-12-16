@@ -196,11 +196,13 @@ private fun nextToHighlight(rows: List<ZRow>, now: LocalDateTime): ZRow? {
     return rows.filter { it.time.isAfter(now) && it.time.toLocalDate() == today }.minByOrNull { it.time }
 }
 
+/** "45m", "1h 20m", "2h"; "<1m" in the last minute (it used to say "in 0m"). Empty when the time passed or is 3 hours or more away. */
 private fun countdown(now: LocalDateTime, t: LocalDateTime): String {
     val m = Duration.between(now, t).toMinutes()
     return when {
         m < 0 || m >= 180 -> ""
-        m >= 60 -> "${m / 60}h ${m % 60}m"
+        m >= 60 -> if (m % 60 == 0L) "${m / 60}h" else "${m / 60}h ${m % 60}m"
+        m == 0L -> "<1m"
         else -> "${m}m"
     }
 }
@@ -362,14 +364,26 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
     // The card passes its real size, so the chips are laid out in a balanced grid sized to it.
     val plan = if (twoLine && fitWidthDp > 0f && rows.isNotEmpty()) {
         val countdownShown = rows.any { highlighted(it) && countdown(now, it.time).isNotBlank() }
-        val gridHeight = if (fitHeightDp > 0f) (fitHeightDp - if (note.isNotBlank()) 24f else 0f).coerceAtLeast(40f) else 0f
+        // Room for the one-line note above the grid: its line height (set on the note below, at most (size - 1) * 1.2 sp) plus the 5 dp gap.
+        // It used to be a fixed 24 dp, but the note kept the theme's 24 sp line height, so with it showing the bottom row went past the card.
+        val noteDp = if (note.isNotBlank()) (size - 1) * 1.2f * fontScale + 6f else 0f
+        val gridHeight = if (fitHeightDp > 0f) (fitHeightDp - noteDp).coerceAtLeast(40f) else 0f
         planGrid(rows.size, rows.maxOf { it.label.length }, size, fitWidthDp, gridHeight, fontScale, countdownShown)
     } else null
     CompositionLocalProvider(LocalLayoutDirection provides dir) {
         if (rows.isEmpty()) {
-            Text(note.ifBlank { if (st.loading) "Loading zmanim\u2026" else "Zmanim: Settings \u2192 Zmanim" },
-                color = if (note.isNotBlank()) warning else if (onVideo) Color.White else LocalContentColor.current,
-                fontSize = (size - 1).sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = modifier)
+            // Zmanim are chosen for this spot (every caller checks that first), so this never sends anyone to Settings: the times are
+            // still loading or not loaded, or none of the chosen ones applies right now (for example only Shabbos times, mid-week).
+            val msg = when {
+                note.isNotBlank() -> note
+                st.loading -> "Loading zmanim\u2026"
+                day == null -> "Zmanim aren't loaded yet"
+                else -> "No chosen zmanim to show right now"
+            }
+            val color = if (note.isNotBlank()) warning else if (onVideo) Color.White else LocalContentColor.current
+            if (fitHeightDp > 0f) Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(msg, color = color, fontSize = (size - 1).sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            } else Text(msg, color = color, fontSize = (size - 1).sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = modifier)
         } else if (plan != null) {
             // Scrolls only when the chips cannot fit even at the smallest size; otherwise the grid sits centered, with no scrolling.
             val scrolls = fitHeightDp > 0f && !plan.fits
@@ -378,7 +392,8 @@ private fun ZLine(s: AppSettings, spot: ZSpot, modifier: Modifier, twoLine: Bool
                 .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier)
             Column(colMod, horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = if (scrolls) Arrangement.spacedBy(5.dp) else Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
-                if (note.isNotBlank()) Text(note, color = warning, fontSize = (plan.size - 1).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (note.isNotBlank()) Text(note, color = warning, fontSize = (plan.size - 1).sp, lineHeight = ((plan.size - 1) * 1.2f).sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 balanced(rows, plan.rows).forEach { line ->
                     Row(Modifier.fillMaxWidth().height(plan.rowH.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         line.forEach { r ->
@@ -418,7 +433,11 @@ fun ZmanimCard(s: AppSettings, modifier: Modifier = Modifier) {
         BoxWithConstraints(Modifier.padding(8.dp)) {
             val bounded = constraints.hasBoundedHeight
             if (s.zFields.none { it.spot == ZSpot.CARD }) {
-                Text("Choose zmanim for this card in Settings \u2192 Zmanim.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(6.dp))
+                // Centered in the card, like the other card messages, instead of sitting in its top corner.
+                Box(if (bounded) Modifier.fillMaxSize() else Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("Choose zmanim for this card in Settings \u2192 Zmanim.", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(6.dp))
+                }
             } else ZLine(s, ZSpot.CARD, Modifier.fillMaxWidth(), twoLine = true,
                 size = s.zFeedTextSp.coerceIn(12, 22), onVideo = false, fill = true,
                 fitWidthDp = maxWidth.value, fitHeightDp = if (bounded) maxHeight.value else 0f)
