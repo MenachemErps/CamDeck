@@ -38,6 +38,9 @@ import java.nio.ByteOrder
  *
  * Runs at background priority (the cameras come first on this tablet), one song at a time, and every problem becomes a [Failed]
  * (or [Cancelled] when the copy was stopped); nothing else is thrown.
+ *
+ * The "decoder stopped answering" timer ([STALL_MS]) counts only time the tablet was awake ([SystemClock.uptimeMillis]). It used to count
+ * time asleep too, so a tablet that slept for 20 s in the middle of a song (screen off) failed that song as if the decoder had hung.
  */
 object Mp3Convert {
     /** The song couldn't be turned into an MP3. The copy then copies the original file instead. [encoder] is true when the cause is the encoder library. */
@@ -143,12 +146,13 @@ object Mp3Convert {
             var isFloat = false
             var inputDone = false
             var outputDone = false
-            var lastProgress = SystemClock.elapsedRealtime()
+            // Awake time only: time the tablet slept is not the decoder hanging.
+            var lastProgress = SystemClock.uptimeMillis()
             BufferedOutputStream(FileOutputStream(out), 64 * 1024).use { os ->
                 os.write(Id3Tag.build(tag, cover))
                 while (!outputDone) {
                     if (cancelled()) throw Cancelled()
-                    if (SystemClock.elapsedRealtime() - lastProgress > STALL_MS) throw Failed("the decoder stopped answering")
+                    if (SystemClock.uptimeMillis() - lastProgress > STALL_MS) throw Failed("the decoder stopped answering")
                     if (!inputDone) {
                         val i = dec.dequeueInputBuffer(POLL_US)
                         if (i >= 0) {
@@ -161,7 +165,7 @@ object Mp3Convert {
                                 dec.queueInputBuffer(i, 0, n, extractor.sampleTime, 0)
                                 extractor.advance()
                             }
-                            lastProgress = SystemClock.elapsedRealtime()
+                            lastProgress = SystemClock.uptimeMillis()
                         }
                     }
                     val o = dec.dequeueOutputBuffer(info, POLL_US)
@@ -172,7 +176,7 @@ object Mp3Convert {
                             p.push(buf, info.offset, info.size, channels, isFloat)
                         }
                         dec.releaseOutputBuffer(o, false)
-                        lastProgress = SystemClock.elapsedRealtime()
+                        lastProgress = SystemClock.uptimeMillis()
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
                     } else if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         val nf = dec.outputFormat
@@ -183,7 +187,7 @@ object Mp3Convert {
                         if (channels < 1) throw Failed("no audio channels")
                         isFloat = nf.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
                             nf.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
-                        lastProgress = SystemClock.elapsedRealtime()
+                        lastProgress = SystemClock.uptimeMillis()
                     }
                 }
                 val p = pump ?: throw Failed("nothing was decoded")

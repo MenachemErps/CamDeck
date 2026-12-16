@@ -37,9 +37,18 @@ import java.util.concurrent.TimeUnit
  * connection to the same server: when any job finished (the remove-from-tablet check, Test, the CD ripper) it closed that shared
  * connection and every other job using it failed at once with "DiskShare has already been closed" (Dec 15 log: 456 songs in one
  * second). Closing a [Link] now closes only its own connection.
+ *
+ * No socket read timeout (Dec 16): smbj reads the connection on a thread of its own, and with a read timeout set, a connection that
+ * carried nothing for that long made that thread give up and close the connection. The Zemer copy makes each MP3 before sending it
+ * (a minute or two per song), so every long song found its connection closed ("DiskShare has already been closed") and the copy
+ * stopped after a few songs. A request that gets no answer still fails after the 20 s request timeout.
  */
 object RipNas {
     class Link(private val client: SMBClient, val conn: Connection, val session: Session, val disk: DiskShare) : Closeable {
+        /** False once the connection or the share is closed (by either side). */
+        val alive: Boolean
+            get() = try { disk.isConnected && conn.isConnected } catch (_: Exception) { false }
+
         override fun close() {
             try { disk.close() } catch (_: Exception) {}
             try { session.close() } catch (_: Exception) {}
@@ -56,7 +65,8 @@ object RipNas {
             .withSigningRequired(true)
             .withEncryptData(encrypt)
             .withTimeout(20, TimeUnit.SECONDS)
-            .withSoTimeout(60, TimeUnit.SECONDS)
+            // 0 = no read timeout on the socket: a quiet connection stays open (see the class note).
+            .withSoTimeout(0, TimeUnit.SECONDS)
             .build()
     }
 
@@ -83,8 +93,7 @@ object RipNas {
 
     /** True when [e] (or the state of [link]) says the connection itself is gone, rather than one file failing. */
     fun connectionLost(e: Throwable, link: Link): Boolean {
-        val gone = try { !link.disk.isConnected || !link.conn.isConnected } catch (_: Exception) { true }
-        if (gone) return true
+        if (!link.alive) return true
         val m = generateSequence(e) { it.cause }.mapNotNull { it.message }.joinToString(" ").lowercase()
         return "already been closed" in m || "transport" in m || "disconnect" in m || "broken pipe" in m || "connection reset" in m
     }
