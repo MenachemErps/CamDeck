@@ -19,9 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -272,7 +276,11 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
     }
 }
 
-/** [focus]: draw only that part of the picture (stretched to the box, which has the same 16:9 shape); null draws the whole picture. */
+/**
+ * [focus]: draw only that part of the picture (stretched to the box, which has the same 16:9 shape); null draws the whole picture.
+ * A picture that couldn't be loaded shows a person icon (for a person) or a dot, both drawn in the app (Dec 16: they were the emoji and the
+ * character \u25CF, which look different on every tablet font). [iconSize] is the size in dp the icon or the dot is drawn at.
+ */
 @Composable
 private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int, focus: Focus? = null) {
     Box(modifier.background(Color(0xFF1C2330)), contentAlignment = Alignment.Center) {
@@ -292,7 +300,8 @@ private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int, fo
                 )
             }
             img != null -> Image(img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            d.imageFailed -> Text(if (d.person) "\uD83D\uDC64" else "\u25CF", fontSize = iconSize.sp, color = Color(0xCCFFFFFF))
+            d.imageFailed && d.person -> Icon(Icons.Filled.Person, contentDescription = null, tint = Color(0xCCFFFFFF), modifier = Modifier.size((iconSize * 1.3f).dp))
+            d.imageFailed -> Box(Modifier.size((iconSize * 0.6f).dp).background(Color(0xCCFFFFFF), CircleShape))
             else -> CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(16.dp))
         }
     }
