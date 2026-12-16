@@ -4,6 +4,7 @@ package app.camdeck.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -22,7 +23,11 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,13 +53,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.camdeck.lights.Anchor
@@ -86,6 +92,12 @@ import kotlin.math.abs
  * Material 3 style (Dec 14), the same as the Settings pages: each group is a section title (small, in the primary color) above a 24 dp rounded
  * container; choices are filter chips; the on/off switch is the shared row with the check in its thumb; secondary buttons are tonal; the window
  * closes with an icon. What the screen does is unchanged.
+ *
+ * Material 3 pass (Dec 16), like the rules screen ([RulesLightingDialog]):
+ *  - Removing CamDeck's rules from all switches, removing a switch and deleting a step ask first (each was one tap).
+ *  - Warnings, notes and the "everything matched" line are icons ([LNote]) with a spoken label, not warning-sign / info / check characters.
+ *  - The buttons in a row say whose they are ("Test Kitchen", "Delete step Dim for the night").
+ *  - Text uses the theme's type roles instead of fixed sizes.
  */
 @Composable
 fun ShabbosLightingDialog(onDismiss: () -> Unit) {
@@ -150,6 +162,39 @@ private fun LHint(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+private enum class LKind { WARN, INFO, GOOD }
+
+/**
+ * A line with a status icon in front of it: a warning (warning color), a note (an info mark) or a good result (a check). The icon's
+ * shape and its spoken label say which it is, so it doesn't rest on the color alone.
+ */
+@Composable
+private fun LNote(text: String, kind: LKind, modifier: Modifier = Modifier, bold: Boolean = false) {
+    val color = when (kind) {
+        LKind.WARN -> Palette.Warn
+        LKind.GOOD -> Palette.Good
+        LKind.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val icon = when (kind) {
+        LKind.WARN -> Icons.Filled.Warning
+        LKind.GOOD -> Icons.Filled.CheckCircle
+        LKind.INFO -> Icons.Filled.Info
+    }
+    val label = when (kind) {
+        LKind.WARN -> "Warning"
+        LKind.GOOD -> "OK"
+        LKind.INFO -> "Note"
+    }
+    Row(modifier, verticalAlignment = Alignment.Top) {
+        Icon(icon, contentDescription = label, tint = color, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text, color = color, style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (bold) FontWeight.SemiBold else null, modifier = Modifier.weight(1f)
+        )
+    }
+}
+
 /** A Material 3 filter chip: the chosen one is filled with the secondary container and shows a check. Also used for the small nudge buttons (never selected). */
 @Composable
 private fun LChip(label: String, selected: Boolean, onClick: () -> Unit) {
@@ -178,7 +223,26 @@ internal fun lightAgo(at: Long): String {
 private fun StatusSection(cfg: LightConfig, report: SyncReport?, busy: Boolean) {
     val scope = rememberCoroutineScope()
     var note by remember { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
     val locked = remember(report, cfg) { LightSync.planner().locked(LocalDateTime.now()) }
+
+    fun clearAll() {
+        note = "Removing\u2026"
+        scope.launch {
+            val lines = ArrayList<String>()
+            for (d in cfg.devices) {
+                lines += try {
+                    LightSync.clearDevice(d)
+                } catch (e: Exception) {
+                    "${d.name}: ${e.message ?: "failed"}"
+                }
+            }
+            lines += "\"Keep the switches up to date\" is now off, so CamDeck won't write rules again. Turn it back on to write them."
+            note = lines.joinToString("\n")
+            LightStore.update { it.copy(enabled = false) }
+        }
+    }
+
     LCard("Status") {
         SwitchRow(
             "Keep the switches up to date",
@@ -189,56 +253,62 @@ private fun StatusSection(cfg: LightConfig, report: SyncReport?, busy: Boolean) 
             LightSync.requestSync()
         }
         if (locked) {
-            Text(
-                "Shabbos / Yom Tov is close or here: changes are saved on the tablet and written to the switches after it's over.",
-                color = Palette.Warn, fontSize = 14.sp
-            )
+            LNote("Shabbos / Yom Tov is close or here: changes are saved on the tablet and written to the switches after it's over.", LKind.WARN)
         }
         // The last full check (every switch read back), kept apart from "resting" and "off".
         val realAt = LightStore.realAt()
         if (realAt > 0L) {
-            Text(
-                "Last full check ${lightAgo(realAt)}: " + if (LightStore.realOk()) "everything matched \u2713" else "needs attention",
-                color = if (LightStore.realOk()) Palette.Good else Palette.Warn, fontWeight = FontWeight.SemiBold, fontSize = 15.sp
+            val ok = LightStore.realOk()
+            LNote(
+                "Last full check ${lightAgo(realAt)}: " + if (ok) "everything matched" else "needs attention",
+                if (ok) LKind.GOOD else LKind.WARN, bold = true
             )
         }
         val r = report
         if (r != null) {
-            Text(r.summary, color = if (r.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp)
+            if (r.ok) Text(r.summary, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+            else LNote(r.summary, LKind.WARN)
             r.devices.values.forEach { d ->
                 val name = cfg.devices.firstOrNull { it.id == d.deviceId }?.name ?: d.deviceId
-                Text(
-                    "\u2022 $name: ${d.message}" + if (d.max > 0) "  (${d.used} of ${d.max} schedules used)" else "",
-                    color = if (d.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp
-                )
-                d.notes.forEach { w -> Text("     \u2139 $w", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) }
+                val line = "$name: ${d.message}" + if (d.max > 0) "  (${d.used} of ${d.max} schedules used)" else ""
+                if (d.ok) Text("\u2022 $line", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+                else LNote(line, LKind.WARN)
+                d.notes.forEach { w -> LNote(w, LKind.INFO, Modifier.padding(start = 16.dp)) }
             }
-            r.notes.forEach { w -> Text("\u26A0 $w", color = Palette.Warn, fontSize = 13.sp) }
+            r.notes.forEach { w -> LNote(w, LKind.WARN) }
         } else if (LightStore.lastText().isNotBlank()) {
-            Text(LightStore.lastText(), color = if (LightStore.lastOk()) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp)
+            if (LightStore.lastOk()) Text(LightStore.lastText(), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+            else LNote(LightStore.lastText(), LKind.WARN)
             LHint("Last attempt ${lightAgo(LightStore.lastAt())}")
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(enabled = !busy, onClick = { LightSync.launch { LightSync.runOnce() } }) {
                 Text(if (busy) "Writing\u2026" else "Write and check now")
             }
-            FilledTonalButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = {
-                note = "Removing\u2026"
-                scope.launch {
-                    val lines = ArrayList<String>()
-                    for (d in cfg.devices) {
-                        lines += try {
-                            LightSync.clearDevice(d)
-                        } catch (e: Exception) {
-                            "${d.name}: ${e.message ?: "failed"}"
-                        }
-                    }
-                    note = lines.joinToString("\n")
-                    LightStore.update { it.copy(enabled = false) }
-                }
-            }) { Text("Remove CamDeck's rules from all switches") }
+            FilledTonalButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = { confirmClear = true }) {
+                Text("Remove CamDeck's rules from all switches")
+            }
         }
         if (note.isNotBlank()) LHint(note)
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Remove CamDeck's rules from all switches?") },
+            text = {
+                Text(
+                    "The lights will stop following CamDeck's rules, including Shabbos. \"Keep the switches up to date\" is turned off too, " +
+                        "so nothing is written again until you turn it back on."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    clearAll()
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -257,7 +327,7 @@ private fun AccountSection(cfg: LightConfig) {
                 "The password is kept encrypted on this tablet, left out of backups, and only ever sent to the switches themselves."
         )
         if (pwState == PasswordState.UNREADABLE) {
-            Text("The saved password can't be read on this tablet any more. Type it again and save.", color = Palette.Warn, fontSize = 14.sp)
+            LNote("The saved password can't be read on this tablet any more. Type it again and save.", LKind.WARN)
         }
         OutlinedTextField(
             email, { email = it.trim() }, label = { Text("Kasa email") }, singleLine = true,
@@ -284,10 +354,14 @@ private fun AccountSection(cfg: LightConfig) {
                 }
             }) { Text("Save") }
             if (note.isNotBlank()) {
-                Text(
-                    note, modifier = Modifier.padding(start = 12.dp),
-                    color = if (noteBad) Palette.Warn else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (noteBad) {
+                    Box(Modifier.weight(1f).padding(start = 12.dp)) { LNote(note, LKind.WARN) }
+                } else {
+                    Text(
+                        note, modifier = Modifier.weight(1f).padding(start = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -319,6 +393,7 @@ private fun DevicesSection(cfg: LightConfig) {
     var ipDraft by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf<LightDevice?>(null) }
     var stuck by remember { mutableStateOf<LightDevice?>(null) }
+    var confirmRemove by remember { mutableStateOf<LightDevice?>(null) }
     // The network to search: empty = the one this tablet is on.
     var netDraft by remember { mutableStateOf(LightStore.scanSubnet().let { if (it.isBlank()) "" else "$it.x" }) }
     val own = remember { LightSync.ownSubnet() }
@@ -399,27 +474,15 @@ private fun DevicesSection(cfg: LightConfig) {
                     Text(d.name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                     LHint("${d.model} \u00B7 ${d.ip}" + if (LightStore.noBrightness(d.id)) " \u00B7 schedules on/off only" else "")
                 }
-                TextButton(onClick = { testing = d }) { Text("Test") }
-                TextButton(onClick = {
-                    note = "Removing ${d.name}\u2026"
-                    scope.launch {
-                        note = try {
-                            val msg = LightSync.clearDevice(d)
-                            dropDevice(d)
-                            msg
-                        } catch (e: Exception) {
-                            stuck = d
-                            "Couldn't remove CamDeck's rules from ${d.name} (${e.message}). It stays in the list."
-                        }
-                    }
-                }) { Text("Remove") }
+                TextButton(onClick = { testing = d }, modifier = Modifier.semantics { contentDescription = "Test ${d.name}" }) { Text("Test") }
+                TextButton(onClick = { confirmRemove = d }, modifier = Modifier.semantics { contentDescription = "Remove ${d.name}" }) { Text("Remove") }
             }
         }
         stuck?.let { d ->
-            Text(
+            LNote(
                 "${d.name}: CamDeck's rules may still be on the switch and would keep running every week. " +
                     "Remove them in the Kasa app (Schedule) if you take it out of the list anyway.",
-                color = Palette.Warn, fontSize = 14.sp
+                LKind.WARN
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onClick = {
@@ -432,6 +495,30 @@ private fun DevicesSection(cfg: LightConfig) {
         }
     }
     testing?.let { d -> DeviceTestDialog(d) { testing = null } }
+    confirmRemove?.let { d ->
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
+            title = { Text("Remove ${d.name}?") },
+            text = { Text("CamDeck's rules are taken off the switch first, then it is taken off this list. You can add it again later.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = null
+                    note = "Removing ${d.name}\u2026"
+                    scope.launch {
+                        note = try {
+                            val msg = LightSync.clearDevice(d)
+                            dropDevice(d)
+                            msg
+                        } catch (e: Exception) {
+                            stuck = d
+                            "Couldn't remove CamDeck's rules from ${d.name} (${e.message}). It stays in the list."
+                        }
+                    }
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable
@@ -465,7 +552,10 @@ private fun DeviceTestDialog(d: LightDevice, onDismiss: () -> Unit) {
                     FilledTonalButton(enabled = !working, onClick = { go { LightSync.setPower(d, false, bri) } }) { Text("Off") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Brightness for the test:", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(end = 8.dp))
+                    Text(
+                        "Brightness for the test:", color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 8.dp)
+                    )
                     listOf(10, 30, 60, 100).forEach { b -> LChip("$b%", bri == b) { bri = b } }
                 }
                 LHint(
@@ -477,8 +567,13 @@ private fun DeviceTestDialog(d: LightDevice, onDismiss: () -> Unit) {
                     Button(enabled = !working, onClick = { go { LightSync.scheduleTest(d, bri) } }) { Text("Run schedule test") }
                     FilledTonalButton(enabled = !working, onClick = { go { LightSync.removeTestRules(d) } }) { Text("Remove test rules") }
                 }
-                if (result.isNotBlank()) Text(result, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
-                tests[d.id]?.let { Text("Test result: $it", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                if (result.isNotBlank()) Text(result, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+                tests[d.id]?.let {
+                    Text(
+                        "Test result: $it", color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold
+                    )
+                }
                 FilledTonalButton(enabled = !working, onClick = {
                     working = true
                     dump = "Reading\u2026"
@@ -491,7 +586,7 @@ private fun DeviceTestDialog(d: LightDevice, onDismiss: () -> Unit) {
                     LHint("Every rule on the switch, CamDeck's and the Kasa app's, then the switch's raw answers (no Wi-Fi name or location). Long-press to copy.")
                     SelectionContainer {
                         Text(
-                            dump, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                            dump, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())
                                 .clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(12.dp)
                         )
@@ -565,6 +660,8 @@ private fun PlanSection(cfg: LightConfig) {
 @Composable
 private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
     var picking by remember(s.id) { mutableStateOf(false) }
+    var confirmDelete by remember(s.id) { mutableStateOf(false) }
+    val stepLabel = s.name.ifBlank { lightStepTime(s) }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -574,10 +671,7 @@ private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
                 s.name, { saveLightStep(s.copy(name = it)) }, label = { Text("Name (optional), e.g. Dim for the night") },
                 singleLine = true, modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = {
-                LightStore.update { c -> c.copy(steps = c.steps.filter { it.id != s.id }) }
-                LightSync.requestSync()
-            }) { Text("Delete") }
+            TextButton(onClick = { confirmDelete = true }, modifier = Modifier.semantics { contentDescription = "Delete step $stepLabel" }) { Text("Delete") }
         }
         FlowRowSimple(Part.entries.map { p ->
             @Composable {
@@ -589,7 +683,7 @@ private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
             }
         })
         if (!LightPlanner.allowed(s.occasion, s.part, s.anchor)) {
-            Text("This time doesn't work for ${lightPartLabel(s.part, s.occasion).lowercase()}; pick another.", color = Palette.Warn, fontSize = 13.sp)
+            LNote("This time doesn't work for ${lightPartLabel(s.part, s.occasion).lowercase()}; pick another.", LKind.WARN)
         }
         FlowRowSimple(Anchor.entries.filter { LightPlanner.allowed(s.occasion, s.part, it) }.map { a ->
             @Composable {
@@ -607,7 +701,7 @@ private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
             // A set time: one big button opens the clock picker; the small chips still nudge it.
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = { picking = true }) {
-                    Text(lightStepTime(s), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(lightStepTime(s), style = MaterialTheme.typography.titleMedium)
                 }
                 LHint("Tap to pick the time")
             }
@@ -616,16 +710,13 @@ private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
                 // The if/else is in brackets: without them Kotlin reads the last sentence as part of the else, and
                 // night steps lost it.
                 val night = if (s.part == Part.EVE) "For the night, a time before noon counts as after midnight (the next morning). " else ""
-                Text(
-                    "\u26A0 Close to midnight. " + night + "Check that \"Coming up\" below shows the day you mean.",
-                    color = Palette.Warn, fontSize = 13.sp
-                )
+                LNote("Close to midnight. " + night + "Check that \"Coming up\" below shows the day you mean.", LKind.WARN)
             }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 listOf(-60, -15, -5, -1).forEach { d -> LChip(if (abs(d) == 60) "\u22121h" else "\u2212${abs(d)}", false) { bump(d) } }
                 Text(
-                    lightStepTime(s), color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                    lightStepTime(s), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 10.dp)
                 )
                 listOf(1, 5, 15, 60).forEach { d -> LChip(if (d == 60) "+1h" else "+$d", false) { bump(d) } }
@@ -646,13 +737,28 @@ private fun StepEditor(s: LightStep, devices: List<LightDevice>) {
                 LChip("On", a != null && a.on) { set(LightAction(d.id, true, a?.brightness?.takeIf { it > 0 } ?: 100)) }
                 if (a != null && a.on) {
                     LChip("\u221210", false) { set(a.copy(brightness = (a.brightness - 10).coerceAtLeast(1))) }
-                    Text("${a.brightness}%", color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 6.dp))
+                    Text("${a.brightness}%", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 6.dp))
                     LChip("+10", false) { set(a.copy(brightness = (a.brightness + 10).coerceAtMost(100))) }
                 }
             }
         }
     }
     if (picking) LightTimePickerDialog(s.minutes, onPick = { m -> saveLightStep(s.copy(minutes = m)); picking = false }) { picking = false }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this step?") },
+            text = { Text("\"$stepLabel\" is taken out of the plan, and the switches follow the plan without it at the next write.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    LightStore.update { c -> c.copy(steps = c.steps.filter { it.id != s.id }) }
+                    LightSync.requestSync()
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 // ------------------------------------------------------------------ preview
@@ -664,18 +770,18 @@ private fun PreviewSection(cfg: LightConfig) {
     val plan = remember(cfg) { planner.plan(cfg, now, now.plusDays(21)) }
     LCard("Coming up (next 3 weeks)") {
         if (!planner.hasLocation && cfg.steps.any { it.anchor != Anchor.CLOCK }) {
-            Text("Set your town in Settings \u2192 Weather so the zmanim can be worked out.", color = Palette.Warn)
+            LNote("Set your town in Settings \u2192 Weather so the zmanim can be worked out.", LKind.WARN)
         }
-        plan.conflicts.forEach { Text("\u26A0 ${it.text}", color = Palette.Warn, fontSize = 14.sp) }
-        plan.invalid.forEach { Text("\u26A0 $it", color = Palette.Warn, fontSize = 14.sp) }
+        plan.conflicts.forEach { LNote(it.text, LKind.WARN) }
+        plan.invalid.forEach { LNote(it, LKind.WARN) }
         LHint("The switches hold the coming 7 days. The rest is written as the days come closer. Times are worked out on the tablet and can differ from the zmanim card by about a minute.")
         if (plan.events.isEmpty()) LHint("Nothing planned yet.")
         val dayF = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
         val timeF = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
         if (plan.events.any { LightWhen.nearMidnight(it.at) }) {
-            Text(
-                "\u26A0 Times marked \u26A0 are close to midnight. Check each is on the day you mean: after 12:00 AM it is already the next day.",
-                color = Palette.Warn, fontSize = 13.sp
+            LNote(
+                "Times with a warning icon are close to midnight. Check each is on the day you mean: after 12:00 AM it is already the next day.",
+                LKind.WARN
             )
         }
         plan.events.groupBy { it.at.toLocalDate() }.forEach { (day, list) ->
@@ -683,11 +789,9 @@ private fun PreviewSection(cfg: LightConfig) {
             list.forEach { e ->
                 val name = cfg.devices.firstOrNull { it.id == e.deviceId }?.name ?: e.deviceId
                 val what = if (e.on) "on ${e.brightness}%" else "off"
-                val near = LightWhen.nearMidnight(e.at)
-                Text(
-                    (if (near) "\u26A0 " else "") + "${e.at.format(timeF)}   $name \u2192 $what" + if (e.stepName.isNotBlank()) "   \u00B7 ${e.stepName}" else "",
-                    color = if (near) Palette.Warn else MaterialTheme.colorScheme.onSurface, fontSize = 14.sp
-                )
+                val line = "${e.at.format(timeF)}   $name \u2192 $what" + if (e.stepName.isNotBlank()) "   \u00B7 ${e.stepName}" else ""
+                if (LightWhen.nearMidnight(e.at)) LNote(line, LKind.WARN)
+                else Text(line, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
@@ -704,7 +808,9 @@ private fun HistorySection() {
         val shown = if (all) log.asReversed() else log.asReversed().take(12)
         SelectionContainer {
             Column {
-                shown.forEach { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
+                shown.forEach {
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                }
             }
         }
         if (log.size > 12) TextButton(onClick = { all = !all }) { Text(if (all) "Show less" else "Show all ${log.size}") }
