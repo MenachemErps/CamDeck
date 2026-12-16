@@ -124,6 +124,15 @@ object ZemerLock {
  * wrapped and log the error instead. The Shabbos / Yom Tov lock comes from [ShabbosGuard.blockedNow], which never throws and falls
  * back to the plain Shabbos times itself when its full calculation fails, so it is safe to ask from every control button.
  *
+ * Only the connection in use can report that Zemer closed it. Before, releasing a connection on purpose (Retry, switching Zemer off, a
+ * reconnect) also fired its "disconnected" call a moment later, which put "Zemer closed the connection" (FAILED) over the new connection
+ * that was still being made, or over "switched off" after Zemer was turned off in Settings. A connection that Zemer had already closed by
+ * the time it was handed over (its "disconnected" call came before CamDeck started using it) is treated as failed too, instead of showing
+ * CONNECTED until the next check.
+ *
+ * While CamDeck borrows Zemer's idle queue to read album titles ([learnFrom]), the song it loads there isn't shown as the one loaded on
+ * the player: before, its title appeared for a few seconds as if somebody had paused it.
+ *
  * With "Zemer music" switched on in Settings > Diagnostics > More logging ([DebugLog]) it also writes when a song was asked for and how many
  * milliseconds it took to start, and why a read of Zemer waited or an album read was refused. Off, that costs nothing.
  */
@@ -279,6 +288,14 @@ object ZemerRemote {
                 if (pending !== future) return@addListener
                 try {
                     val b = future.get()
+                    if (!b.isConnected) {
+                        // Zemer closed it before CamDeck started using it; its "disconnected" call found no connection in use, so
+                        // say so here instead of showing CONNECTED for a connection that is gone.
+                        pending = null
+                        try { MediaController.releaseFuture(future) } catch (_: Exception) {}
+                        fail("Zemer closed the connection. Open the Zemer app once, then press Retry.")
+                        return@addListener
+                    }
                     browser = b
                     b.addListener(playerListener)
                     _state.update { it.copy(link = Link.CONNECTED, message = "") }
@@ -345,7 +362,10 @@ object ZemerRemote {
     private val listener = object : MediaBrowser.Listener {
         override fun onDisconnected(controller: MediaController) {
             main.post {
-                if (browser === controller) browser = null
+                // Only the connection in use counts. A connection CamDeck released itself (Retry, switched off, a reconnect) also
+                // reports this a moment later; it used to mark the new connection, or "switched off", as failed.
+                if (browser !== controller) return@post
+                browser = null
                 fail("Zemer closed the connection. Open the Zemer app once, then press Retry.")
             }
         }
@@ -515,9 +535,16 @@ object ZemerRemote {
         val now = SystemClock.elapsedRealtime()
         // During a Play all with Repeat All, Zemer's own repeat is off on purpose (CamDeck loops the albums), so show Repeat All.
         val repeat = if (chainRepeat) Player.REPEAT_MODE_ALL else (b?.repeatMode ?: Player.REPEAT_MODE_OFF)
+        // While the queue is borrowed to read albums, the song loaded there is CamDeck's, not somebody's: keep showing what was shown.
+        val borrowed = probing
         _state.update {
             it.copy(
-                title = title, artist = artist, album = album, art = art, songId = songId, playing = playing,
+                title = if (borrowed) it.title else title,
+                artist = if (borrowed) it.artist else artist,
+                album = if (borrowed) it.album else album,
+                art = if (borrowed) it.art else art,
+                songId = if (borrowed) it.songId else songId,
+                playing = playing,
                 shuffle = b?.shuffleModeEnabled ?: false, repeatMode = repeat,
                 notice = if (playing && it.notice.isNotEmpty() && now - noticeAt > 8_000L) "" else it.notice,
             )
