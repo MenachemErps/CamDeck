@@ -121,6 +121,10 @@ data class ZemerNasConfig(
  * from the album's other songs before anything is planned ([ZemerNasTags]); this changes where new copies go, never files already copied.
  * Recopy as MP3 puts each MP3 next to the Ogg it replaces ([ZemerNasPlan.inOldFolders]), so an album already on the NAS stays where it is.
  *
+ * Zemer's folders (Dec 16): the list of songs says which artist and album folder Zemer saved each one in (`Music/Zemer/<artist>/<album>/`,
+ * [localSongs]), and a song whose tags have no artist (it used to be filed under "Unknown artist") or no album is filed by those folders
+ * instead ([ZemerNasTags]). Tags that are there always win.
+ *
  * Covers (Dec 15): Zemer's Ogg downloads carry no picture, so the cover comes from [ZemerCovers] (inside a song, else the one Zemer shows
  * for the album, else a saved copy of it). Every run looks at every album folder it has copied to, not only those that got songs in that
  * run, and writes a missing `cover.jpg`; a failure is logged (once per album) instead of being swallowed, and tried again on a later run.
@@ -347,18 +351,24 @@ object ZemerNasCopy {
 
     // ------------------------------------------------------------ the songs Zemer saved on the tablet
 
-    /** Zemer's downloads, from Android's music list. Empty when there is no permission or nothing there. Never throws. */
+    /**
+     * Zemer's downloads, from Android's music list, each with the artist and album folder Zemer saved it in ([ZemerNasPlan.zemerFolders]).
+     * Empty when there is no permission or nothing there. Never throws.
+     */
     fun localSongs(context: Context): List<LocalSong> {
         if (!MusicPlayer.hasAudioPermission(context)) return emptyList()
         val out = ArrayList<LocalSong>()
         try {
             val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            // Where the file is: the folder (Music/Zemer/<artist>/<album>/) on Android 10 and up, the whole path before that.
+            val whereCol = if (modern) MediaStore.MediaColumns.RELATIVE_PATH else MediaStore.MediaColumns.DATA
             val proj = arrayOf(
                 MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, "album_artist",
                 MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.DISPLAY_NAME,
-                MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED,
+                MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED, whereCol,
             )
-            val (sel, args) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val (sel, args) = if (modern) {
                 "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0" to arrayOf("Music/Zemer/%")
             } else {
                 "${MediaStore.MediaColumns.DATA} LIKE ?" to arrayOf("%/Music/Zemer/%")
@@ -367,6 +377,8 @@ object ZemerNasCopy {
                 while (c.moveToNext()) {
                     val size = c.getLong(7)
                     if (size <= 0) continue
+                    val where = c.getString(9).orEmpty().let { if (modern) it else (File(it).parent ?: "") }
+                    val (folderArtist, folderAlbum) = ZemerNasPlan.zemerFolders(where)
                     out += LocalSong(
                         id = c.getLong(0),
                         title = c.getString(1).orEmpty(),
@@ -377,6 +389,8 @@ object ZemerNasCopy {
                         displayName = c.getString(6).orEmpty(),
                         size = size,
                         modified = c.getLong(8),
+                        folderArtist = folderArtist,
+                        folderAlbum = folderAlbum,
                     )
                 }
             }
@@ -422,6 +436,8 @@ object ZemerNasCopy {
         // Missing album artists filled in from the album's other songs, so an album with a guest song stays in one folder.
         val songs = ZemerNasTags.fillAlbumArtists(raw)
         val filledIn = songs.indices.count { songs[it].albumArtist != raw[it].albumArtist }
+        // Songs whose tags had no artist and are filed by the folder Zemer saved them in.
+        val fromFolders = songs.indices.count { raw[it].artist.isBlank() && songs[it].artist.isNotBlank() }
         val l = ledger()
         l.prune(songs.map { it.id }.toSet())
         val fresh = songs.filter { !l.isCopied(it) }
@@ -480,7 +496,7 @@ object ZemerNasCopy {
         EventLog.log(
             TAG,
             "Copy started ($why): ${todo.size} song(s); on the tablet ${songs.size}, without an album name ${songs.count { it.album.isBlank() }}, " +
-                "album artist filled in for $filledIn, still without one ${songs.count { it.albumArtist.isBlank() }}" +
+                "album artist filled in for $filledIn, artist taken from Zemer's folder for $fromFolders, still without an album artist ${songs.count { it.albumArtist.isBlank() }}" +
                 (if (toMp3) "; as MP3" else "") + (if (quick) ", quick check" else "") +
                 (if (redo.isNotEmpty()) "; ${redo.size} of them already on the NAS as Ogg, redone as MP3" else "")
         )
