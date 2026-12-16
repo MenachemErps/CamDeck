@@ -298,6 +298,7 @@ private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int, fo
     }
 }
 
+/** The time and the label on a thumbnail are 11 sp (they were 10 and 9); the label is cut short with an ellipsis before the time ever is. */
 @Composable
 private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, focus: Focus?, onTap: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
@@ -320,8 +321,8 @@ private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, f
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(time, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(if (showCamera) d.cameraName else d.label, color = Color(0xDDFFFFFF), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(time, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            Text(if (showCamera) d.cameraName else d.label, color = Color(0xDDFFFFFF), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
