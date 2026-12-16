@@ -163,6 +163,6 @@ private fun EventEditorContent(initial: CustomEvent?, day: LocalDate, onDismiss:
         title = { Text(if (e.repeat != Repeat.NONE) "Delete event and all repeats?" else "Delete event?") },
         text = { Text("The backup copy in the tablet calendar and any invitation photo are removed too.") },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep") } },
-        confirmButton = { TextButton(onClick = { EventStore.delete(context, initial); onDismiss() }, ) { Text("Delete", color = colors.error) } })
+        confirmButton = { TextButton(onClick = { EventStore.delete(context, initial); onDismiss() }) { Text("Delete", color = colors.error) } })
     if (showImage && e.imagePath.isNotBlank()) InviteImageViewer(e.imagePath) { showImage = false }
 }
