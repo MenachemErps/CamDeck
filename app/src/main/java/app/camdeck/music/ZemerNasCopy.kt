@@ -71,9 +71,15 @@ data class ZemerNasConfig(
      * are kept. Off by default.
      */
     val quickCheck: Boolean = false,
+    /**
+     * With [mp3] on: copy the original Ogg file of a song that can't be made into an MP3. Off (the default, Dec 16): such a song is not
+     * copied; it stays on the tablet, the card says how many wait, and it is tried again (Try them again, or after the app restarts).
+     * Before, it was always copied as Ogg, so a few songs that failed to convert ended up on the NAS as Ogg next to the MP3s.
+     */
+    val oggFallback: Boolean = false,
 ) {
     fun toJson(): String = JSONObject().put("on", on).put("folder", folder).put("del", deleteAfter).put("mp3", mp3)
-        .put("re", recopy).put("drop", dropOld).put("quick", quickCheck).toString()
+        .put("re", recopy).put("drop", dropOld).put("quick", quickCheck).put("ogg", oggFallback).toString()
 
     companion object {
         fun fromJson(t: String?): ZemerNasConfig = try {
@@ -81,6 +87,7 @@ data class ZemerNasConfig(
                 ZemerNasConfig(
                     it.optBoolean("on", false), it.optString("folder", "Zemer").ifBlank { "Zemer" }, it.optBoolean("del", false),
                     it.optBoolean("mp3", false), it.optBoolean("re", false), it.optBoolean("drop", false), it.optBoolean("quick", false),
+                    it.optBoolean("ogg", false),
                 )
             }
         } catch (_: Exception) {
@@ -138,9 +145,12 @@ data class ZemerNasConfig(
  *
  * MP3 (optional, off by default): with "Convert to MP3" on, each Ogg song is decoded, made into a 256 kbps MP3 with its title, artists,
  * album artist, album, track number and cover inside ([Mp3Convert], [Id3Tag]) and that file is what goes to the NAS, as `NN Title.mp3`.
- * If a song can't be converted (or the encoder library is missing) its original Ogg is copied instead, so nothing is lost and nothing
- * stays stuck. A song that is already an MP3 is copied as it is. The MP3 is made in the app's cache folder, at background priority,
- * and deleted as soon as it is on the NAS. Why MP3 isn't used is shown on the card ([Status.mp3Note]).
+ * A song that can't be converted is NOT copied as Ogg (Dec 16, [ZemerNasConfig.oggFallback] off by default): it waits on the tablet, the
+ * card says how many, and it is tried again after Try them again or when the app restarts ([mp3Failed]). Turn Copy the Ogg instead on to get
+ * the old behaviour, where such a song's original Ogg is copied. When the encoder library itself is missing on this tablet
+ * ([Mp3Convert.problem]) MP3 can't be used at all, so the originals are copied as before and the card says why. A song that is already an
+ * MP3 is copied as it is. The MP3 is made in the app's cache folder, at background priority, and deleted as soon as it is on the NAS.
+ * Why MP3 isn't used is shown on the card ([Status.mp3Note]).
  *
  * The MP3 of a song is made before the NAS is used for it ([makeMp3]), and a connection that closed in the meantime is replaced before
  * the upload without counting as a dropped connection (Dec 16 log: the connection sat unused while each MP3 was made and was closed).
@@ -211,6 +221,8 @@ object ZemerNasCopy {
         val ogg: Int = 0,
         /** Songs whose NAS copy was read back and matched, so they may be removed from the tablet ([ZemerNasPlan.Ledger.mayDelete]). */
         val deletable: Int = 0,
+        /** Songs held back because no MP3 could be made of them (Convert to MP3 on, Copy the Ogg instead off). They stay on the tablet. */
+        val noMp3: Int = 0,
     )
 
     private val handler = CoroutineExceptionHandler { _, e -> EventLog.log(TAG, "Unexpected error: " + e.javaClass.simpleName) }
@@ -237,7 +249,7 @@ object ZemerNasCopy {
     @Volatile private var convertedLogged = 0
     /** Album folders known to have a cover on the NAS, so later runs don't ask the NAS again. Used only while [runLock] is held. */
     private val hasCover = HashSet<String>()
-    /** Songs that couldn't be made into an MP3 (the song itself, not the encoder): Recopy as MP3 skips them until the app restarts. */
+    /** Songs that couldn't be made into an MP3 (the song itself, not the encoder): skipped until the app restarts or Try them again. */
     private val mp3Failed: MutableSet<Long> = ConcurrentHashMap.newKeySet<Long>()
 
     fun load() {
@@ -294,6 +306,19 @@ object ZemerNasCopy {
     }
 
     /**
+     * Try them again: the songs that couldn't be made into an MP3 (and so wait on the tablet) are forgotten as failures and a copy starts
+     * now, so each is tried once more. Returns the copy's job, or null when one is already running (then nothing is changed).
+     * The list is cleared before the copy starts, so the run can't read it first; if another copy slips in between, it just gets the
+     * songs a little early, which is what was asked for.
+     */
+    fun retryMp3(context: Context): Job? {
+        synchronized(lock) { if (job?.isActive == true || runLock.isLocked) return null }
+        mp3Failed.clear()
+        EventLog.log(TAG, "Trying the songs that couldn't be made into an MP3 again")
+        return runNow(context)
+    }
+
+    /**
      * Recopy as MP3: every song still on the tablet that is on the NAS as its Ogg file is made into an MP3 and copied next to it.
      * With [dropOld] each old Ogg copy is then removed from the NAS once its MP3 there is checked; without it both stay.
      * Turns Convert to MP3 on, and starts a copy now unless one is running (then the next run picks it up). Returns that job or null.
@@ -310,6 +335,13 @@ object ZemerNasCopy {
         update { it.copy(recopy = false) }
         EventLog.log(TAG, "Recopy as MP3 stopped")
     }
+
+    /** True when a song that can't be made into an MP3 is held back instead of being copied as Ogg: MP3 on and the Ogg fallback off. */
+    private fun mp3Only(cfg: ZemerNasConfig): Boolean = cfg.mp3 && !cfg.oggFallback
+
+    /** How many of [songs] are held back right now: they need an MP3, couldn't get one this time, and aren't on the NAS. */
+    private fun heldBack(songs: List<LocalSong>, l: ZemerNasPlan.Ledger): Int =
+        songs.count { ZemerNasPlan.needsMp3(it) && it.id in mp3Failed && !l.isCopied(it) }
 
     /**
      * Check the NAS for missing songs: asks the NAS about the file of every song the ledger says is copied ([ZemerNasRecheck]), and
@@ -501,9 +533,11 @@ object ZemerNasCopy {
         val fromFolders = songs.indices.count { raw[it].artist.isBlank() && songs[it].artist.isNotBlank() }
         val l = ledger()
         l.prune(songs.map { it.id }.toSet())
-        val fresh = songs.filter { !l.isCopied(it) }
         val mp3Problem = if (cfg.mp3) Mp3Convert.problem() else null
         val toMp3 = cfg.mp3 && mp3Problem == null
+        // MP3 only (Dec 16): a song that couldn't be made into an MP3 this time waits on the tablet instead of being copied as Ogg.
+        val onlyMp3 = toMp3 && !cfg.oggFallback
+        val fresh = songs.filter { !l.isCopied(it) && !(onlyMp3 && ZemerNasPlan.needsMp3(it) && it.id in mp3Failed) }
         val mp3Note = if (mp3Problem != null) "MP3 isn't available on this tablet ($mp3Problem), so the original files are copied." else ""
         // Recopy as MP3: the songs on the NAS as their Ogg file are done again as MP3s, but only while the encoder works.
         val asOriginal = songs.filter { l.copiedAsOriginal(it) }
@@ -520,9 +554,10 @@ object ZemerNasCopy {
         }
         val redoIds = redo.map { it.id }.toHashSet()
         val todo = fresh + redo
+        val heldAtStart = if (onlyMp3) heldBack(songs, l) else 0
         _status.value = _status.value.copy(
             onTablet = songs.size, copied = songs.count { l.onNas(it) }, deletable = songs.count { l.mayDelete(it) },
-            ogg = asOriginal.size, mp3Note = mp3Note,
+            ogg = asOriginal.size, mp3Note = mp3Note, noMp3 = heldAtStart,
         )
         if (todo.isEmpty()) {
             saveLedger(l)
@@ -544,7 +579,14 @@ object ZemerNasCopy {
                     }
                 }
             }
-            _status.value = _status.value.copy(text = if (songs.isEmpty()) "No Zemer downloads on the tablet." else "Everything is on the NAS.", lastRun = System.currentTimeMillis())
+            _status.value = _status.value.copy(
+                text = when {
+                    songs.isEmpty() -> "No Zemer downloads on the tablet."
+                    heldAtStart > 0 -> "Everything else is on the NAS. $heldAtStart song(s) couldn't be made into MP3s and wait on the tablet."
+                    else -> "Everything is on the NAS."
+                },
+                lastRun = System.currentTimeMillis(),
+            )
             return Outcome(left = 0)
         }
         val pw = RipPrefs.password() ?: run { set("The saved NAS password can't be read. Type it again on this card."); return Outcome(left = 0) }
@@ -558,7 +600,9 @@ object ZemerNasCopy {
             TAG,
             "Copy started ($why): ${todo.size} song(s); on the tablet ${songs.size}, without an album name ${songs.count { it.album.isBlank() }}, " +
                 "album artist filled in for $filledIn, artist taken from Zemer's folder for $fromFolders, still without an album artist ${songs.count { it.albumArtist.isBlank() }}" +
-                (if (toMp3) "; as MP3" else "") + (if (quick) ", quick check" else "") +
+                (if (toMp3) "; as MP3" + (if (onlyMp3) " only (a song that can't be made into one waits on the tablet)" else ", the Ogg when one can't be made") else "") +
+                (if (quick) ", quick check" else "") +
+                (if (heldAtStart > 0) "; $heldAtStart held back from an earlier try" else "") +
                 (if (redo.isNotEmpty()) "; ${redo.size} of them already on the NAS as Ogg, redone as MP3" else "")
         )
         var done = 0
@@ -566,8 +610,10 @@ object ZemerNasCopy {
         var redone = 0
         var dropped = 0
         var failed = 0
-        // Songs of Recopy as MP3 passed over this run because no MP3 could be made of them; their Ogg copies stay.
+        // Songs passed over this run because no MP3 could be made of them: for Recopy as MP3 their Ogg copies stay on the NAS; for the
+        // others (MP3 only, [heldCount]) they wait on the tablet.
         var skipped = 0
+        var heldCount = 0
         var encoderToldOnce = false
         // Connections replaced because they had closed while an MP3 was being made (not counted as drops).
         var refreshed = 0
@@ -637,12 +683,17 @@ object ZemerNasCopy {
                             continue
                         }
                         // The encoder stopped working during this run: the songs of Recopy as MP3 wait for the next run (their Ogg copies are
-                        // fine) instead of each being tried and counted as a failure.
-                        if (again && encoderDown && pre == null) {
+                        // fine) instead of each being tried and counted as a failure. With MP3 only, the other songs that need an MP3 wait
+                        // too, instead of being copied as Ogg.
+                        if (encoderDown && pre == null && c.convert && (again || onlyMp3)) {
                             skipped++
+                            if (!again) heldCount++
                             if (!encoderToldOnce) {
                                 encoderToldOnce = true
-                                EventLog.log(TAG, "The MP3 encoder stopped working; the rest of Recopy as MP3 waits for the next run")
+                                EventLog.log(
+                                    TAG,
+                                    "The MP3 encoder stopped working; the rest " + (if (onlyMp3) "waits on the tablet" else "of Recopy as MP3 waits") + " for the next run"
+                                )
                             }
                             continue
                         }
@@ -674,6 +725,14 @@ object ZemerNasCopy {
                             if (again && mp3 == null) {
                                 // No MP3 could be made of it (the reason is logged): its Ogg copy stays. Not a failure of the copy.
                                 skipped++
+                                continue
+                            }
+                            if (onlyMp3 && c.convert && mp3 == null) {
+                                // MP3 only: no MP3 could be made of it (the reason is logged), so it is not copied as Ogg. It stays on the tablet
+                                // and is tried again after Try them again or when the app restarts. Not a failure of the copy.
+                                skipped++
+                                heldCount++
+                                mp3Failed.add(c.song.id)
                                 continue
                             }
                             // The connection may have closed while the MP3 was being made: open a new one before using it. This is
@@ -810,19 +869,23 @@ object ZemerNasCopy {
             update { it.copy(recopy = false) }
             EventLog.log(TAG, "Recopy as MP3 finished: every song still on the tablet is on the NAS as an MP3")
         }
+        val heldNow = if (onlyMp3) heldBack(songs, l) else 0
         val redoneText = if (redone > 0) " ($redone redone as MP3" + (if (dropped > 0) ", $dropped old Ogg file(s) removed" else "") + ")" else ""
-        val skippedText = if (skipped > 0) ", $skipped left as Ogg (no MP3 could be made)" else ""
+        val recopySkipped = (skipped - heldCount).coerceAtLeast(0)
+        val skippedText = if (recopySkipped > 0) ", $recopySkipped left as Ogg (no MP3 could be made)" else ""
+        val heldText = if (heldNow > 0) ", $heldNow waiting on the tablet (no MP3 could be made)" else ""
         _status.value = Status(
             running = false,
-            text = gaveUp ?: ("Copied $done$redoneText$skippedText" + (if (failed > 0) ", $failed failed (tried again later)" else "") + "."),
+            text = gaveUp ?: ("Copied $done$redoneText$skippedText$heldText" + (if (failed > 0) ", $failed failed (tried again later)" else "") + "."),
             copied = songs.count { l.onNas(it) }, onTablet = songs.size, lastRun = System.currentTimeMillis(),
             mp3Note = if (toMp3 && encoderDown) "The MP3 encoder stopped working during this copy, so the rest were copied as they are. See Diagnostics." else mp3Note,
-            ogg = oggLeft, deletable = songs.count { l.mayDelete(it) },
+            ogg = oggLeft, deletable = songs.count { l.mayDelete(it) }, noMp3 = heldNow,
         )
         EventLog.log(
             TAG,
             "Copy done: $done copied" + (if (toMp3) " ($asMp3 as MP3)" else "") + ", $failed failed" +
-                (if (redo.isNotEmpty()) "; $redone redone as MP3, $skipped left as Ogg, $dropped old Ogg file(s) removed, $oggLeft still Ogg" else "")
+                (if (heldNow > 0) ", $heldNow waiting on the tablet because no MP3 could be made" else "") +
+                (if (redo.isNotEmpty()) "; $redone redone as MP3, $recopySkipped left as Ogg, $dropped old Ogg file(s) removed, $oggLeft still Ogg" else "")
         )
         if (done > 0) {
             EventLog.log(
@@ -835,7 +898,7 @@ object ZemerNasCopy {
             EventLog.log(TAG, "Kept $keptForQuick old Ogg file(s) on the NAS: with Quick check their MP3s weren't read back, so the Oggs aren't removed")
         }
         if (done > 0) try { MusicPlayer.loadLibrary(context, force = true) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
-        // Songs passed over (no MP3 could be made) are not counted as waiting: they are on the NAS already, as Ogg.
+        // Songs passed over (no MP3 could be made) are not counted as waiting: they are on the NAS already as Ogg, or held back on purpose.
         return Outcome(left = (todo.size - done - skipped).coerceAtLeast(0), copied = done, waiting = stoppedForShabbos)
     }
 
@@ -862,8 +925,8 @@ object ZemerNasCopy {
 
     /**
      * Makes the MP3 of [c] in the cache folder, before the NAS is used for it. Null when none could be made (the reason is logged): a new
-     * song is then copied as its original, a song of Recopy as MP3 ([again]) is passed over. The caller deletes the file. [spent] gets
-     * the time it took. Throws [Mp3Convert.Cancelled] when [stop] said so.
+     * song is then copied as its original (or, with MP3 only, held back), a song of Recopy as MP3 ([again]) is passed over. The caller
+     * deletes the file. [spent] gets the time it took. Throws [Mp3Convert.Cancelled] when [stop] said so.
      */
     private fun makeMp3(context: Context, c: ZemerNasPlan.Copy, cover: ByteArray?, again: Boolean, stop: () -> Boolean, spent: AtomicLong): File? {
         val dir = File(context.cacheDir, TMP_DIR)
@@ -879,7 +942,12 @@ object ZemerNasCopy {
             } else {
                 mp3Failed.add(c.song.id)
             }
-            EventLog.log(TAG, "Couldn't make an MP3 of \"${c.song.title}\" (${e.message})" + if (again) "; its Ogg copy on the NAS stays" else "; copying the original instead")
+            val what = when {
+                again -> "; its Ogg copy on the NAS stays"
+                _config.value.oggFallback -> "; copying the original instead"
+                else -> "; it waits on the tablet"
+            }
+            EventLog.log(TAG, "Couldn't make an MP3 of \"${c.song.title}\" (${e.message})$what")
             try { tmp.delete() } catch (_: Exception) {}
             return null
         } catch (e: Throwable) {
@@ -1240,6 +1308,7 @@ object ZemerNasCopy {
         _status.value = _status.value.copy(
             onTablet = songs.size, copied = songs.count { l.onNas(it) }, deletable = songs.count { l.mayDelete(it) },
             ogg = songs.count { l.copiedAsOriginal(it) },
+            noMp3 = if (mp3Only(_config.value)) heldBack(songs, l) else 0,
         )
     }
 }

@@ -51,6 +51,9 @@ import java.util.Locale
 //
 // Dec 16: "Check the NAS for missing songs" ([ZemerNasCopy.recheckNas]): CamDeck remembers which songs it copied and never asked the NAS
 // again, so files removed from the NAS by hand still counted as copied. The button asks the NAS and forgets the songs that are gone.
+//
+// Dec 16: with Convert to MP3 on, a song that can't be made into an MP3 is no longer copied as Ogg. It waits on the tablet, the card says how
+// many, and "Try them again" tries them once more. "Copy the Ogg when a song can't be made into an MP3" brings the old behaviour back.
 
 /** "1 song" / "3 songs". */
 private fun count(n: Int, one: String, many: String): String = "$n " + if (n == 1) one else many
@@ -208,6 +211,15 @@ fun ZemerNasSettings() {
                 )
             }
             if (st.text.isNotBlank()) Text(st.text, color = cs.onSurfaceVariant, style = note)
+            // Songs held back because no MP3 could be made of them: they stay on the tablet, and can be tried again.
+            if (cfg.mp3 && !cfg.oggFallback && st.noMp3 > 0) {
+                Text(
+                    "${count(st.noMp3, "song couldn't be made into an MP3 and is", "songs couldn't be made into MP3s and are")} waiting on the tablet. " +
+                        "The reason for each is in Settings \u2192 Diagnostics.",
+                    color = Palette.Warn, style = note, modifier = Modifier.padding(top = 4.dp)
+                )
+                OutlinedButton(enabled = !st.running && dest.ready, onClick = { ZemerNasCopy.retryMp3(context); AppState.touch() }) { Text("Try them again") }
+            }
             // Files removed from the NAS by hand: ask the NAS and forget the songs that are gone, so the next copy sends them again.
             OutlinedButton(enabled = !st.running && !rechecking && dest.ready, onClick = { recheck() }) {
                 Text(if (rechecking) "Checking\u2026" else "Check the NAS for missing songs")
@@ -222,13 +234,18 @@ fun ZemerNasSettings() {
             SwitchRow(
                 "Convert to MP3",
                 "Makes each song a 256 kbps MP3 with its title, artist, album artist, album, track number and cover inside, so any player " +
-                    "shows them. Songs already copied as Ogg stay as they are until you tap Recopy as MP3. A song that can't be converted " +
-                    "is copied as it is. Slower than a plain copy.",
+                    "shows them. Songs already copied as Ogg stay as they are until you tap Recopy as MP3. Slower than a plain copy.",
                 cfg.mp3,
             ) { v -> ZemerNasCopy.update { it.copy(mp3 = v) } }
             // Why MP3 isn't being used (encoder missing on this tablet, or it stopped during the last copy). Shown only while it is on.
             if (cfg.mp3 && st.mp3Note.isNotBlank()) Text(st.mp3Note, color = Palette.Warn, style = note)
             if (cfg.mp3) {
+                SwitchRow(
+                    "Copy the Ogg when a song can't be made into an MP3",
+                    "Off: such a song stays on the tablet until an MP3 can be made of it, so the NAS only gets MP3s. On: its original Ogg file " +
+                        "is copied instead, and it stays Ogg until you tap Recopy as MP3.",
+                    cfg.oggFallback,
+                ) { v -> ZemerNasCopy.update { it.copy(oggFallback = v) } }
                 SwitchRow(
                     "Quick check for MP3s",
                     "Doesn't read each MP3 back from the NAS after writing it (the NAS still confirms its size), so each one uses half the " +
