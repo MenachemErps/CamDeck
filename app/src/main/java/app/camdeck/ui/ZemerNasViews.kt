@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +54,9 @@ import java.util.Locale
  * Removing songs from the tablet after they are copied is a second switch, off by default. Android doesn't let one app delete another
  * app's files quietly, so CamDeck asks Android, and Android shows its own box to confirm, once for the whole batch. Only songs whose NAS
  * copy was read back and matched, that are unchanged on the tablet, and that the NAS still has at the right size are offered.
+ *
+ * Recopy as MP3: songs copied before Convert to MP3 was on are on the NAS as Ogg. The button redoes the ones still on the tablet as
+ * MP3s ([ZemerNasCopy.recopyAsMp3]); a box asks first whether the old Ogg files should be removed from the NAS or kept.
  */
 @Composable
 fun ZemerNasSettings() {
@@ -69,6 +73,7 @@ fun ZemerNasSettings() {
     var pendingCount by remember { mutableIntStateOf(0) }
     // After Copy now with removal on: ask Android once, when the copy finishes.
     var askAfterCopy by remember { mutableStateOf(false) }
+    var askRecopy by remember { mutableStateOf(false) }
     val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) {
             ZemerNasCopy.afterDelete(context, pendingCount)
@@ -106,6 +111,32 @@ fun ZemerNasSettings() {
             askAfterCopy = false
             if (cfg.deleteAfter && st.copied > 0) askToDelete()
         }
+    }
+    fun startRecopy(dropOld: Boolean) {
+        askRecopy = false
+        AppState.touch()
+        ZemerNasCopy.recopyAsMp3(context, dropOld)
+    }
+    if (askRecopy) {
+        AlertDialog(
+            onDismissRequest = { askRecopy = false },
+            title = { Text("Recopy as MP3") },
+            text = {
+                Text(
+                    "${st.ogg} song(s) are on the NAS as Ogg files. Each one is made into a 256 kbps MP3 with its tags and cover, and " +
+                        "copied into the same album folder. Songs already removed from the tablet can't be redone. It starts now and " +
+                        "carries on in the background.\n\nRemove the old Ogg files from the NAS once each MP3 is checked? An Ogg file " +
+                        "is only removed when it is still exactly the file that was copied. Keeping them means each of these songs is on the NAS twice."
+                )
+            },
+            confirmButton = { TextButton(onClick = { startRecopy(dropOld = true) }) { Text("Remove Ogg") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { askRecopy = false }) { Text("Cancel") }
+                    TextButton(onClick = { startRecopy(dropOld = false) }) { Text("Keep Ogg") }
+                }
+            },
+        )
     }
 
     SectionHeader(
@@ -147,9 +178,27 @@ fun ZemerNasSettings() {
             SwitchRow(
                 "Convert to MP3",
                 "Makes each song a 256 kbps MP3 with its title, artist, album, track number and cover inside, so any player shows them. " +
-                    "Songs already copied stay as they are. A song that can't be converted is copied as it is. Slower than a plain copy.",
+                    "Songs already copied as Ogg stay as they are until you tap Recopy as MP3. A song that can't be converted is copied as " +
+                    "it is. Slower than a plain copy.",
                 cfg.mp3,
             ) { v -> ZemerNasCopy.update { it.copy(mp3 = v) } }
+            // Why MP3 isn't being used (encoder missing on this tablet, or it stopped during the last copy). Shown only while it is on.
+            if (cfg.mp3 && st.mp3Note.isNotBlank()) Text(st.mp3Note, color = Palette.Warn, fontSize = 13.sp)
+            // Songs copied before MP3 was on: redo them as MP3s (the button), or show how far the recopy is and let it be stopped.
+            if (cfg.recopy) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Recopying as MP3: ${st.ogg} song(s) still Ogg on the NAS" +
+                            (if (cfg.dropOld) "; each old Ogg file is removed once its MP3 is checked." else "; the old Ogg files are kept."),
+                        color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { ZemerNasCopy.stopRecopy() }) { Text("Stop") }
+                }
+            } else if (st.ogg > 0) {
+                OutlinedButton(enabled = !st.running && dest.ready, onClick = { askRecopy = true; AppState.touch() }) {
+                    Text("Recopy ${st.ogg} Ogg song(s) as MP3")
+                }
+            }
             ThinDivider()
             SwitchRow(
                 "Remove from the tablet after copying",
