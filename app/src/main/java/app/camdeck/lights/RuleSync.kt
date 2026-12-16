@@ -42,11 +42,22 @@ private class RuleAbort(message: String, val lock: Boolean) : Exception(message)
  * switches are still synced, against an empty plan, so deleting the last rule also takes its orders off the switches. Writing and
  * [LegacyTools.clearDevice] take turns ([exclusive]), so "Remove CamDeck's rules" never races a sync.
  *
+ * Stopping (review pass 9): the Shabbos / Yom Tov lock and the time limit are checked only between rounds, never between the writes
+ * of one round. A round can delete a rule and then add the one that takes its time slot; stopping between the two used to leave the
+ * switch without either, and when the lock was the reason no sync could put it back until Shabbos was over. A switch, and each
+ * round, is only started when the lock is more than [LOCK_LOOKAHEAD_MIN] minutes away; the lock itself starts an hour before candle
+ * lighting, so a round that is finished inside it is still well before Shabbos.
+ *
  * An order due within [SOON_SEC] seconds of the sync is not written as a rule (by the time it is on the switch its minute may have
  * started, and whether the switch still runs it then isn't measured): CamDeck switches the light itself at that time ([splitSoon]).
- * Not in the Shabbos / Yom Tov window, where it is written as a rule like any other; and a direct order (or its retry) that would
- * run inside that window is dropped. An order already due but not yet done when the next sync starts is kept ([carryOver]): that
- * sync's plan starts from "now", so it no longer lists it.
+ * If the switch already holds that rule from an earlier sync it is left there ([LegacyPlan.diff]'s keep), so a failed direct order
+ * still has the switch's own; doing it twice does no harm. Not in the Shabbos / Yom Tov window, where it is written as a rule like any
+ * other; and a direct order (or its retry) that would run inside that window is dropped. An order already due but not yet done when
+ * the next sync starts is kept ([carryOver]): that sync's plan starts from "now", so it no longer lists it.
+ *
+ * Weekly copies (backups): when a more specific rule replaces a rule on some day in the next 7 days (one Shabbos, every Yom Tov, a
+ * skip), that rule's weekly copy is taken off that switch ([RuleCompile.overridden]); the one-time rules cover the week, and the copy
+ * goes back on at the first sync after the day has passed. Before, the switch still fired the copy that day by itself.
  *
  * A rule the switch refuses (a time it already holds, [ERR_CONFLICT]; a full rule list; a bad value) is reported by its time and the
  * switch's other rules are still written. Only a lost connection ends the switch's turn.
@@ -78,6 +89,8 @@ object RuleSync {
     private const val PRESET_GAP_MIN = 2L
     private const val LIT_POLL_MS = 120_000L
     private const val LIT_GIVE_UP_HOURS = 12L
+    /** A switch, and each round of writes to it, only starts when the Shabbos / Yom Tov lock is at least this far away. */
+    internal const val LOCK_LOOKAHEAD_MIN = 10L
     internal const val SOON_SEC = 90L
     /** A due direct order older than this is no longer carried into the next sync's list (it's too late to be useful). */
     internal const val CARRY_MAX_MIN = 10L
@@ -90,6 +103,10 @@ object RuleSync {
     fun <T> exclusive(block: () -> T): T = synchronized(writeLock) { block() }
 
     fun run(cfg: LightConfig, planner: LightPlanner): SyncReport = exclusive { runLocked(cfg, planner) }
+
+    /** True when the lock is on now or starts within [LOCK_LOOKAHEAD_MIN] minutes of [now] (pure, unit-tested). */
+    internal fun lockedSoon(now: LocalDateTime, locked: (LocalDateTime) -> Boolean): Boolean =
+        locked(now) || locked(now.plusMinutes(LOCK_LOOKAHEAD_MIN))
 
     /**
      * [events] split into the orders CamDeck carries out itself (due by [now] + [SOON_SEC], outside the Shabbos / Yom Tov window) and
@@ -121,6 +138,18 @@ object RuleSync {
         return (kept + fresh).distinctBy { Triple(it.deviceId, it.at, it.on) }.sortedBy { it.at }
     }
 
+    /** The weekly copies to write: those of [ids]' switches whose rule wasn't replaced this week ([overridden]) (pure, unit-tested). */
+    internal fun liveBackups(backups: List<BackupRule>, ids: Set<String>, overridden: Set<String>): List<BackupRule> =
+        backups.filter { it.deviceId in ids && RuleCompiler.overrideKey(it.ruleId, it.deviceId) !in overridden }
+
+    /** The current address of switch [id] in [found] (MAC -> IP), matching the MAC in any notation, or null (pure, unit-tested). */
+    internal fun foundIp(found: Map<String, String>, id: String): String? {
+        found[id]?.let { return it }
+        val k = macKey(id)
+        if (k.isEmpty()) return null
+        return found.entries.firstOrNull { macKey(it.key) == k }?.value
+    }
+
     private fun runLocked(cfg: LightConfig, planner: LightPlanner): SyncReport {
         val now = System.currentTimeMillis()
         markLegacy(cfg.devices)
@@ -141,7 +170,11 @@ object RuleSync {
         val events = comp.events.filter { it.deviceId in ids }
         val (soon, later) = splitSoon(events, ldt) { planner.locked(it) }
         val bk = RuleCompiler.backups(rules, Prefs.current.candleMinutes)
-        val want = LegacyPlan.want(later, bk.rules.filter { it.deviceId in ids }, ldt.toLocalDate())
+        val bkAll = bk.rules.filter { it.deviceId in ids }
+        val bkLive = liveBackups(bkAll, ids, comp.overridden)
+        val want = LegacyPlan.want(later, bkLive, ldt.toLocalDate())
+        // Orders CamDeck does itself in the next 90 seconds: their rules may stay on a switch that already holds them.
+        val keepSoon = soon.groupBy { it.deviceId }.mapValues { (_, l) -> l.map { LegacyRules.once(LegacyPlan.onceName(it), it.on, it.at) } }
         val ruleNames = all.associate { it.id to it.name }
         val devNames = devices.associate { it.id to it.name }
 
@@ -149,7 +182,7 @@ object RuleSync {
         var stopped = false
         var found: Map<String, String>? = null
         for (dev0 in devices) {
-            if (stopped || planner.locked(LocalDateTime.now())) {
+            if (stopped || lockedSoon(LocalDateTime.now()) { planner.locked(it) }) {
                 stopped = true
                 reports[dev0.id] = DeviceReport(dev0.id, false, "Not written: Shabbos / Yom Tov is about to start.")
                 continue
@@ -157,15 +190,16 @@ object RuleSync {
             var dev = dev0
             val planned = events.filter { it.deviceId == dev.id }.map { describe(it, ruleNames) }
             val w = want.rules[dev.id].orEmpty()
-            var r = syncDevice(dev, w, planned, planner)
+            val keep = keepSoon[dev.id].orEmpty()
+            var r = syncDevice(dev, w, keep, planned, planner)
             if (r.unreachable) {
                 val f = found ?: (try { findLegacy() } catch (_: Exception) { emptyMap() }).also { found = it }
-                val ip = f[dev.id]
+                val ip = foundIp(f, dev.id)
                 if (ip != null && ip != dev.ip) {
                     LightStore.update { c -> c.copy(devices = c.devices.map { if (it.id == dev.id) it.copy(ip = ip) else it }) }
                     LightStore.appendLog("${dev.name} moved to $ip")
                     dev = dev.copy(ip = ip)
-                    r = syncDevice(dev, w, planned, planner)
+                    r = syncDevice(dev, w, keep, planned, planner)
                 }
             }
             if (r.stoppedForLock) stopped = true
@@ -184,6 +218,11 @@ object RuleSync {
         comp.clashes.forEach { c ->
             val names = c.ruleIds.map { ruleNames[it]?.ifBlank { null } ?: "unnamed" }.joinToString("\", \"", "\"", "\"")
             notes += "${devNames[c.deviceId] ?: c.deviceId}: rules $names give different orders at ${c.at.format(WHEN)}. The more specific one is used."
+        }
+        (bkAll - bkLive.toSet()).distinctBy { it.ruleId to it.deviceId }.forEach { b ->
+            val name = ruleNames[b.ruleId]?.ifBlank { null } ?: "unnamed"
+            notes += "${devNames[b.deviceId] ?: b.deviceId}: the weekly copy of \"$name\" is off the switch this week, because another rule " +
+                "replaces it on one day. It goes back on after that day."
         }
         notes += comp.unresolved
         notes += bk.cannot
@@ -268,12 +307,22 @@ object RuleSync {
             "internet; check that it's online."
     }
 
-    private fun syncDevice(dev: LightDevice, want: List<JSONObject>, planned: List<String>, planner: LightPlanner): DeviceReport {
+    private fun syncDevice(
+        dev: LightDevice, want: List<JSONObject>, keep: List<JSONObject>, planned: List<String>, planner: LightPlanner,
+    ): DeviceReport {
         val t0 = System.currentTimeMillis()
-        fun guard() {
-            if (planner.locked(LocalDateTime.now())) throw RuleAbort("Stopped: Shabbos / Yom Tov is about to start. Nothing more was written.", true)
-            if (System.currentTimeMillis() - t0 > DEVICE_BUDGET_MS) throw RuleAbort("Took too long; it will be tried again.", false)
+        // Before each write: only that the switch is still on CamDeck's list. Never the lock or the time limit, so a round is never
+        // cut between a delete and the add that takes its slot.
+        fun stillListed() {
             if (LightStore.config.value.devices.none { it.id == dev.id }) throw RuleAbort("Removed from the list while it was being written.", false)
+        }
+        // Before each round (a whole set of writes): the lock, with [LOCK_LOOKAHEAD_MIN] to spare, and the time limit.
+        fun roundGuard() {
+            if (lockedSoon(LocalDateTime.now()) { planner.locked(it) }) {
+                throw RuleAbort("Stopped: Shabbos / Yom Tov is about to start. Nothing more was written.", true)
+            }
+            if (System.currentTimeMillis() - t0 > DEVICE_BUDGET_MS) throw RuleAbort("Took too long; it will be tried again.", false)
+            stillListed()
         }
         val c = LegacyKasaClient(dev.ip)
         return try {
@@ -286,22 +335,23 @@ object RuleSync {
                 notes += "Couldn't read this switch's clock."
             }
             var have = c.rules()
-            var d = LegacyPlan.diff(want, have.list)
+            var d = LegacyPlan.diff(want, have.list, keep)
             // Rules the switch refused, by name, with why. They are reported; the switch's other rules are still written.
             val refused = LinkedHashMap<String, String>()
             var added = 0
             var round = 0
             while ((d.add.any { it.optString("name") !in refused } || d.deleteIds.isNotEmpty()) && round < ROUNDS) {
+                roundGuard()
                 round++
                 val first = d.deleteFirst.toSet()
                 for (id in d.deleteFirst) {
-                    guard()
+                    stillListed()
                     deleteQuiet(c, id)
                 }
                 for (r in d.add) {
                     val name = r.optString("name")
                     if (name in refused) continue
-                    guard()
+                    stillListed()
                     try {
                         c.addRule(r)
                         added++
@@ -315,14 +365,14 @@ object RuleSync {
                 }
                 for (id in d.deleteIds) {
                     if (id in first) continue
-                    guard()
+                    stillListed()
                     deleteQuiet(c, id)
                 }
                 have = c.rules()
-                d = LegacyPlan.diff(want, have.list)
+                d = LegacyPlan.diff(want, have.list, keep)
             }
             if (want.isNotEmpty() && !have.enabled) {
-                guard()
+                roundGuard()
                 try {
                     c.request("schedule", "set_overall_enable", JSONObject().put("enable", 1), change = true)
                 } catch (e: TpLinkException) {
