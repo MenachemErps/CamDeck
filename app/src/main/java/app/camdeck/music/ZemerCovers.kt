@@ -66,14 +66,25 @@ object CoverNames {
 class CoverIndex(tracks: List<MusicPlayer.Track>) {
     private val zemer = tracks.filter { it.isZemer && !CoverNames.isSingles(it.album) }
     private val bySong = HashMap<String, MusicPlayer.Track>()
+    private val byAlbum = HashMap<Long, MutableList<MusicPlayer.Track>>()
 
     init {
-        for (t in zemer) bySong.putIfAbsent(CoverNames.songKey(t.title, t.artist), t)
+        for (t in zemer) {
+            bySong.putIfAbsent(CoverNames.songKey(t.title, t.artist), t)
+            if (t.albumId != 0L) byAlbum.getOrPut(t.albumId) { ArrayList() } += t
+        }
     }
 
     /** A Zemer song with this album name (and artist, when both are known). The strongest match. */
     fun album(album: String, artist: String): MusicPlayer.Track? =
         if (CoverNames.isSingles(album)) null else zemer.firstOrNull { CoverNames.sameAlbum(album, artist, it.album, it.listArtist) }
+
+    /**
+     * The other Zemer songs of the same album as [t] (never [t] itself), in Zemer's order; empty for a song without an album id.
+     * Dec 16: the album's picture is asked for through one song, and that song may have none while its neighbours do.
+     */
+    fun sameAlbumAs(t: MusicPlayer.Track): List<MusicPlayer.Track> =
+        if (t.albumId == 0L) emptyList() else byAlbum[t.albumId].orEmpty().filter { it.id != t.id }
 
     /**
      * The Zemer album that most of [songs] belong to, found by song title and artist, when at least half of the songs agree.
@@ -115,9 +126,16 @@ class CoverIndex(tracks: List<MusicPlayer.Track>) {
  *  3. the cover of the Zemer album that at least half of the songs belong to (by title and artist);
  *  4. the cover of another copy of the album that [AlbumCopies] knows (a share, or Zemer);
  *  5. a picture Android's media library made for the file (Android 10 and newer).
- * Never throws (except for a cancelled coroutine); null when nothing was found.
+ * In steps 2 to 4 the album's picture is asked for through one song of that album; when that song has none, [SIBLINGS] of the album's other
+ * Zemer songs are asked too (Dec 16), so one song without a picture doesn't leave the whole album without its photo. Whatever is found is
+ * the album's photo, the same for every song of the album.
+ * Never throws (except for a cancelled coroutine); null when nothing was found. The copy goes on without a picture then: the songs are
+ * copied (an MP3 is made without a cover), and the cover check looks again on a later run, so the folder gets its cover.jpg once one exists.
  */
 object ZemerCovers {
+    /** How many other songs of an album are asked for its picture when the first one has none. */
+    private const val SIBLINGS = 4
+
     suspend fun find(context: Context, songs: List<LocalSong>, index: CoverIndex): Bitmap? {
         if (songs.isEmpty()) return null
         for (s in songs.take(5)) embedded(context, s.id)?.let { return it }
@@ -139,6 +157,8 @@ object ZemerCovers {
             // Songs of one album share its picture: ask once per album (a track without an album id is asked on its own).
             if (!tried.add(if (t.albumId != 0L) t.albumId else t.id)) continue
             fromTrack(context, t)?.let { return it }
+            // That song has no picture: the album's other songs may have it.
+            if (t.isZemer) for (other in index.sameAlbumAs(t).take(SIBLINGS)) fromTrack(context, other)?.let { return it }
         }
         for (s in songs.take(5)) thumbnail(context, s.id)?.let { return it }
         return null
