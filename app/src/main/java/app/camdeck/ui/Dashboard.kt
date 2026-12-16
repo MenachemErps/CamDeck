@@ -52,7 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -672,6 +675,16 @@ private fun FrozenOverlay(health: VideoHealth, use24h: Boolean, shape: RoundedCo
     }
 }
 
+/** A video camera, drawn here (the core icon set has none): the picture shown when a camera is offline and on the "No camera yet" card. */
+private val CameraGlyph: ImageVector by lazy {
+    ImageVector.Builder(name = "Camera", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+        .addPath(
+            pathData = addPathNodes("M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z"),
+            fill = SolidColor(Color.Black),
+        )
+        .build()
+}
+
 @Composable
 private fun StatusOverlay(name: String, status: StreamStatus, health: VideoHealth, use24h: Boolean, modifier: Modifier) {
     Box(modifier.background(Color(0xE60A0E13)), contentAlignment = Alignment.Center) {
@@ -679,7 +692,7 @@ private fun StatusOverlay(name: String, status: StreamStatus, health: VideoHealt
             if (status.state == StreamState.CONNECTING || status.state == StreamState.RECONNECTING) {
                 CircularProgressIndicator(color = Palette.Accent, strokeWidth = 3.dp, modifier = Modifier.size(42.dp))
             } else {
-                Text("\uD83D\uDCF7", fontSize = 40.sp)
+                Icon(CameraGlyph, contentDescription = null, tint = Palette.TextDim, modifier = Modifier.size(44.dp))
             }
             if (status.state != StreamState.IDLE) {
                 Text("NOT LIVE", color = Color(0xFFFF8A80), fontSize = 22.sp, fontWeight = FontWeight.Black)
@@ -719,7 +732,7 @@ private fun EmptyCameraCard(onOpenSettings: () -> Unit, modifier: Modifier) {
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("\uD83D\uDCF9", fontSize = 56.sp)
+            Icon(CameraGlyph, contentDescription = null, tint = Palette.TextDim, modifier = Modifier.size(60.dp))
             Text("No camera yet", color = Palette.Text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 "Add your RTSP stream (for example rtsp\u003A//10.0.0.1:7447/\u2026) in Settings.",
