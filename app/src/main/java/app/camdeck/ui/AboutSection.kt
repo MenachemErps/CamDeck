@@ -83,6 +83,7 @@ fun AboutContent(activity: MainActivity) {
         Text("Built with", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Hint("Video: libVLC (VideoLAN, LGPL-2.1-or-later) and Media3 ExoPlayer (Apache-2.0), used as published libraries.")
         Hint("Network: OkHttp for UniFi Protect and smbj for music shares, both Apache-2.0.")
+        Hint("Music: the optional Convert to MP3 for the Zemer copy uses the LAME encoder (LGPL) through TAndroidLame (GPL-3.0).")
         Hint("Weather: US National Weather Service, Google Weather API or Open-Meteo (CC BY 4.0).")
         Hint("Jewish calendar and zmanim: Hebcal (CC BY 4.0) and Chabad.org, with an offline sunrise and sunset calculation (US Naval Observatory algorithm) as the fallback.")
         Hint("Photos: your own Immich server. Optional on-device picture and text checks use Google ML Kit.")

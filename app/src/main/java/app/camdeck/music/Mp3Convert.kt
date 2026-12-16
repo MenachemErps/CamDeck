@@ -28,7 +28,13 @@ import java.nio.ByteOrder
  * from building or starting: [problem] says why MP3 is not available and the copy then copies the original Ogg files as before.
  *
  * 256 kbps constant bit rate on purpose: a variable-rate file needs a header that this wrapper does not write, and without it
- * players show a wrong length and seek badly. Ogg to MP3 is lossy to lossy, so the rate is kept high.
+ * players show a wrong length and seek badly. Ogg to MP3 is lossy to lossy, so the rate is kept high. The empty summary frame
+ * LAME leaves at the start (it is only filled in by a call the wrapper doesn't make) is left out ([Mp3Head]).
+ *
+ * The wrapper has ONE encoder for the whole app (its native code keeps it in a single global, read Dec 15 from
+ * naman14/TAndroidLame `AndroidLame.c`), and closing it twice, or using it after closing, frees memory twice and would crash the app
+ * in native code, where no Kotlin `catch` helps. So [Encoder] allows one open encoder at a time ([Encoder.open] waits for nothing:
+ * it fails instead) and closes each one exactly once.
  *
  * Runs at background priority (the cameras come first on this tablet), one song at a time, and every problem becomes a [Failed]
  * (or [Cancelled] when the copy was stopped); nothing else is thrown.
@@ -49,6 +55,7 @@ object Mp3Convert {
     /** At least this share of the song's length must come out of the decoder, else the MP3 would be cut short and is not used. */
     private const val MIN_SHARE = 0.97
     private const val BUILDER = "com.naman14.androidlame.LameBuilder"
+    private const val LAME = "com.naman14.androidlame.AndroidLame"
 
     @Volatile private var probed = false
     @Volatile private var probeResult: String? = null
@@ -58,13 +65,17 @@ object Mp3Convert {
         if (!probed) {
             synchronized(this) {
                 if (!probed) {
-                    probeResult = try {
+                    try {
                         Encoder.open(44100).close()
-                        null
+                        probeResult = null
+                        probed = true
                     } catch (e: Failed) {
-                        e.message ?: "unknown reason"
+                        // Only a problem with the library itself is remembered; "in use" is asked again next time.
+                        if (e.encoder) {
+                            probeResult = e.message ?: "unknown reason"
+                            probed = true
+                        }
                     }
-                    probed = true
                 }
             }
         }
@@ -192,11 +203,13 @@ object Mp3Convert {
     }
 
     /** Takes decoded sound, makes it stereo, hands it to the encoder a piece at a time and writes what comes out. */
-    private class Pump(private val os: OutputStream, rate: Int) {
-        private val encoder = Encoder.open(rate)
+    private class Pump(os: OutputStream, rate: Int) {
+        private val sink = Mp3Head.Filter(os)
         private val stereo = ShortArray(FRAMES_PER_CALL * 2)
         // LAME needs room for 1.25 x the samples plus 7200 bytes.
         private val mp3 = ByteArray((FRAMES_PER_CALL * 1.25).toInt() + 7200)
+        // Last: once it is open nothing else here can fail, so it is always closed by [close].
+        private val encoder = Encoder.open(rate)
 
         /** Sample frames (one sample per channel) decoded so far. */
         var frames = 0L
@@ -217,7 +230,7 @@ object Mp3Convert {
                     stereo[2 * f + 1] = right
                 }
                 val bytes = encoder.encode(stereo, n, mp3)
-                if (bytes > 0) os.write(mp3, 0, bytes)
+                if (bytes > 0) sink.write(mp3, 0, bytes)
                 done += n
             }
             frames += total
@@ -225,7 +238,8 @@ object Mp3Convert {
 
         fun finish() {
             val bytes = encoder.flush(mp3)
-            if (bytes > 0) os.write(mp3, 0, bytes)
+            if (bytes > 0) sink.write(mp3, 0, bytes)
+            sink.finish()
         }
 
         fun close() = encoder.close()
@@ -234,23 +248,34 @@ object Mp3Convert {
             if (isFloat) (buf.getFloat(at).coerceIn(-1f, 1f) * 32767f).toInt().toShort() else buf.getShort(at)
     }
 
-    /** The LAME wrapper, reached by name (see the class comment). */
+    /**
+     * The LAME wrapper, reached by name (see the class comment). One open at a time ([busy]); [close] is safe to call more than once
+     * and only reaches the native code the first time; nothing reaches it after that.
+     */
     private class Encoder private constructor(
         private val lame: Any,
         private val mEncode: Method,
         private val mFlush: Method,
-        private val mClose: Method?,
+        private val mClose: Method,
     ) {
+        private var closed = false
+
         /** [frames] = samples per channel in [pcm] (left, right, left, right ...). Returns the bytes written to [out]. */
         fun encode(pcm: ShortArray, frames: Int, out: ByteArray): Int = call(mEncode, pcm, frames, out)
 
         fun flush(out: ByteArray): Int = call(mFlush, out)
 
         fun close() {
-            try { mClose?.invoke(lame) } catch (_: Throwable) {}
+            synchronized(LOCK) {
+                if (closed) return
+                closed = true
+                try { mClose.invoke(lame) } catch (_: Throwable) {}
+                busy = false
+            }
         }
 
         private fun call(m: Method, vararg args: Any): Int {
+            if (closed) throw Failed("the MP3 encoder was already closed", true)
             val r = try {
                 m.invoke(lame, *args)
             } catch (e: InvocationTargetException) {
@@ -263,10 +288,32 @@ object Mp3Convert {
         }
 
         companion object {
+            private val LOCK = Any()
+
+            /** True while an encoder is open: the wrapper has only one, shared by everything in the app. */
+            private var busy = false
+
             fun open(rate: Int): Encoder {
+                synchronized(LOCK) {
+                    if (busy) throw Failed("the MP3 encoder is already in use", false)
+                    val e = start(rate)
+                    busy = true
+                    return e
+                }
+            }
+
+            private fun start(rate: Int): Encoder {
                 try {
                     val int = Int::class.javaPrimitiveType!!
                     val builderClass = Class.forName(BUILDER)
+                    // Everything is looked up before the native encoder is made, so a missing name can't leave one open (and leaked).
+                    // Public names in TAndroidLame 1.1 (AndroidLame.java): encodeBufferInterLeaved, with a capital L. The lower-case
+                    // encodeBufferInterleaved is the private native method behind it, which getMethod can't see.
+                    val lameClass = Class.forName(LAME)
+                    val encode = lameClass.getMethod("encodeBufferInterLeaved", ShortArray::class.java, int, ByteArray::class.java)
+                    val flush = lameClass.getMethod("flush", ByteArray::class.java)
+                    val close = lameClass.getMethod("close")
+                    val build = builderClass.getMethod("build")
                     val builder = builderClass.getConstructor().newInstance()
                     builderClass.getMethod("setInSampleRate", int).invoke(builder, rate)
                     builderClass.getMethod("setOutChannels", int).invoke(builder, 2)
@@ -276,17 +323,14 @@ object Mp3Convert {
                     val joint = modeClass.enumConstants?.firstOrNull { (it as Enum<*>).name == "JSTEREO" }
                         ?: throw Failed("the MP3 encoder has no joint-stereo mode", true)
                     builderClass.getMethod("setMode", modeClass).invoke(builder, joint)
-                    val lame = builderClass.getMethod("build").invoke(builder) ?: throw Failed("the MP3 encoder didn't start", true)
-                    val c = lame.javaClass
-                    val close = try { c.getMethod("close") } catch (_: NoSuchMethodException) { null }
-                    return Encoder(
-                        lame,
-                        c.getMethod("encodeBufferInterleaved", ShortArray::class.java, int, ByteArray::class.java),
-                        c.getMethod("flush", ByteArray::class.java),
-                        close,
-                    )
+                    val lame = build.invoke(builder) ?: throw Failed("the MP3 encoder didn't start", true)
+                    return Encoder(lame, encode, flush, close)
                 } catch (e: Failed) {
                     throw e
+                } catch (e: InvocationTargetException) {
+                    // Thrown inside the library, e.g. its native part isn't there for this tablet's processor.
+                    val t = e.targetException ?: e
+                    throw Failed("the MP3 encoder couldn't start (" + t.javaClass.simpleName + ")", true, t)
                 } catch (e: ReflectiveOperationException) {
                     throw Failed("the MP3 encoder isn't in this build (" + e.javaClass.simpleName + ")", true, e)
                 } catch (e: LinkageError) {
