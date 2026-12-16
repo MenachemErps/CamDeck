@@ -88,6 +88,10 @@ data class NetShare(
  * A saved list that can't be read is copied aside first ("smb_shares_corrupt", kept, never replaced by a later failure) and the
  * event log says so. Before, it came back empty and the next save of a share wrote over it, losing every other share.
  *
+ * A share saved or removed before the saved list could be read (storage not ready yet, or reading it failed) is refused and
+ * [status] says so. Before, the change was made to an empty list and saved, which wiped every other share. A failure to write
+ * the list is logged and the change still applies until the app restarts; before, it came out of the Save button and closed the app.
+ *
  * Scanning:
  *  - a subfolder the account can't open (or that vanished mid-scan) is skipped instead of failing the whole share;
  *  - NAS housekeeping folders (Synology @eaDir and #recycle, QNAP @Recycle, Windows recycle bins) are not searched, so
@@ -123,12 +127,22 @@ object NetShares {
 
     // ------------------------------------------------------------ saved list
 
+    /**
+     * Reads the saved list once. When storage isn't ready, or reading it fails, nothing is marked as read, so it is tried again
+     * later and no change can be saved over it in the meantime.
+     */
     fun load() {
         if (loaded || !Prefs.ready) return
         synchronized(listLock) {
             if (loaded) return
+            val raw = try {
+                Prefs.getCache("smb_shares")
+            } catch (e: Exception) {
+                EventLog.log("Music", "Couldn't read the saved network shares yet: ${e.javaClass.simpleName}")
+                return
+            }
             loaded = true
-            val raw = Prefs.getCache("smb_shares") ?: return
+            if (raw == null) return
             _shares.value = try {
                 val a = JSONArray(raw)
                 (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(NetShare::fromJson) }
@@ -145,15 +159,32 @@ object NetShares {
 
     private fun persist(list: List<NetShare>) {
         _shares.value = list
-        Prefs.putCache("smb_shares", JSONArray().apply { list.forEach { put(it.toJson()) } }.toString())
+        try {
+            Prefs.putCache("smb_shares", JSONArray().apply { list.forEach { put(it.toJson()) } }.toString())
+        } catch (e: Exception) {
+            EventLog.log("Music", "Couldn't save the network shares: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** True when the saved list has been read, so a change may be saved; otherwise [status] says to try again. */
+    private fun readyToChange(): Boolean {
+        load()
+        if (loaded) return true
+        _status.value = "The saved network shares aren't loaded yet. Try again in a moment."
+        EventLog.log("Music", "A network share change was made before the saved list was read; ignored so the list isn't replaced")
+        return false
     }
 
     /**
      * [password] null or empty keeps the saved one. If the Keystore can't encrypt the password (a rare device fault),
      * the share is still saved and [status] says the password must be entered again; before, that error crashed the app.
+     * False (nothing saved) when the saved list hasn't been read yet.
      */
-    fun save(s: NetShare, password: CharArray?) {
-        load()
+    fun save(s: NetShare, password: CharArray?): Boolean {
+        if (!readyToChange()) {
+            password?.fill('\u0000')
+            return false
+        }
         val clean = s.copy(host = NetShare.cleanHost(s.host), share = NetShare.cleanPath(s.share), folder = NetShare.cleanPath(s.folder), user = s.user.trim(), domain = s.domain.trim())
         synchronized(listLock) {
             if (password != null && password.isNotEmpty()) {
@@ -170,18 +201,21 @@ object NetShares {
         }
         invalidate(clean.id)
         EventLog.log("Music", "Saved network share ${clean.label}")
+        return true
     }
 
-    fun remove(id: String) {
-        load()
+    /** False (nothing removed) when the saved list hasn't been read yet. */
+    fun remove(id: String): Boolean {
+        if (!readyToChange()) return false
         synchronized(listLock) {
             persist(_shares.value.filter { it.id != id })
-            Prefs.removeCache("smbpw_$id")
+            try { Prefs.removeCache("smbpw_$id") } catch (_: Exception) {}
         }
         invalidate(id)
+        return true
     }
 
-    fun hasPassword(id: String): Boolean = Prefs.getCache("smbpw_$id") != null
+    fun hasPassword(id: String): Boolean = try { Prefs.getCache("smbpw_$id") != null } catch (_: Exception) { false }
 
     // ------------------------------------------------------------ password encryption (Android Keystore)
 
@@ -214,8 +248,8 @@ object NetShares {
 
     /** The saved password, or null when there is none or it can't be decrypted (then it must be typed again). */
     private fun password(id: String): CharArray? {
-        val s = Prefs.getCache("smbpw_$id") ?: return null
         return try {
+            val s = Prefs.getCache("smbpw_$id") ?: return null
             val (iv, ct) = s.split(":", limit = 2).let { Base64.decode(it[0], Base64.NO_WRAP) to Base64.decode(it[1], Base64.NO_WRAP) }
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
