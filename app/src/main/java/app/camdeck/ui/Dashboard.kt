@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -418,11 +419,19 @@ private fun SafeModeBanner(info: CrashGuard.Info, onNormal: () -> Unit, modifier
     }
 }
 
+/**
+ * The settings gear. With [attention] a small dot shows that setup isn't finished (CamDeck isn't the Home app and can't draw over other apps, or battery
+ * saving is on). The dot is a color only, so the gear itself says so for TalkBack (Dec 16); before, it said just "Settings" either way.
+ */
 @Composable
 fun GearButton(attention: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(modifier) {
         IconButton(onClick = onClick) {
-            Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = Palette.TextDim)
+            Icon(
+                Icons.Filled.Settings,
+                contentDescription = if (attention) "Settings. Setup isn't finished: open Settings and look at Always on." else "Settings",
+                tint = Palette.TextDim
+            )
         }
         if (attention) {
             Box(
@@ -617,6 +626,7 @@ private fun StartingOverlay(name: String, modifier: Modifier) {
  * old picture and a banner with how long it has been frozen and when the last real picture arrived.
  * The frame's pulse is read only while drawing (graphicsLayer on its own box), so the banner isn't
  * rebuilt on every animation frame; it changes once a second with the frozen time.
+ * The warning sign in front of "NOT LIVE" is an icon (Dec 16), not a character, so it is the same on every tablet font.
  */
 @Composable
 private fun FrozenOverlay(health: VideoHealth, use24h: Boolean, shape: RoundedCornerShape, modifier: Modifier) {
@@ -639,7 +649,10 @@ private fun FrozenOverlay(health: VideoHealth, use24h: Boolean, shape: RoundedCo
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text("\u26A0 NOT LIVE", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Black)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Filled.Warning, contentDescription = null, tint = Color.White, modifier = Modifier.size(34.dp))
+                Text("NOT LIVE", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Black)
+            }
             Text(
                 "Picture frozen for ${health.frozenSec}s",
                 color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold
