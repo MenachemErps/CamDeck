@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -172,14 +173,15 @@ private fun setStrength(slot: TintSlot, percent: Int) = ExtraPrefs.update {
 /** "+20%", "-15%", "0%". */
 private fun signed(points: Int): String = if (points == 0) "0%" else String.format(Locale.US, "%+d%%", points)
 
+/** One color to tap. 48 dp (it was 44), with its name and whether it is the chosen one for TalkBack. */
 @Composable
 private fun Swatch(color: Color, name: String, selected: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Box(
-        Modifier.size(44.dp).clip(CircleShape).background(color)
+        Modifier.size(48.dp).clip(CircleShape).background(color)
             .border(if (selected) 3.dp else 1.dp, if (selected) scheme.onSurface else scheme.outlineVariant, CircleShape)
             .clickable(role = Role.RadioButton, onClickLabel = "Use $name", onClick = onClick)
-            .semantics { contentDescription = name },
+            .semantics { contentDescription = name; this.selected = selected },
         contentAlignment = Alignment.Center
     ) {
         if (selected) Icon(Icons.Filled.Check, null, Modifier.size(20.dp), tint = if (color.luminance() > 0.5f) Color.Black else Color.White)
@@ -265,19 +267,37 @@ private fun TintCard(slot: TintSlot, chosen: Int?, strength: Int) {
     }
 }
 
+/**
+ * Settings \u2192 Colors. Dec 16: "Reset all colors" asks first (it clears the color, transparency, shade and text color of every part at once);
+ * the last line says what is in the settings backup: the colors and transparencies are in every backup and in the copied text, the shade and
+ * text color are in the automatic backup file ("tint_tweaks" in [app.camdeck.data.BackupMore]) but not in the copied text.
+ */
 @Composable
 fun ColorSettings() {
     val x = ExtraPrefs.current
+    var confirmReset by remember { mutableStateOf(false) }
     SectionHeader("Colors", "Choose the color of each part, how see-through it is, its shade and its text color. Automatic keeps the theme color.")
     TintSlot.entries.groupBy { it.group }.forEach { (group, slots) ->
         SectionHeader(group)
         slots.forEach { slot -> TintCard(slot, x.tintColors[slot.key], x.tintStrength[slot.key] ?: 100) }
     }
     SettingsCard {
-        OutlinedButton(onClick = {
-            ExtraPrefs.update { it.copy(tintColors = emptyMap(), tintStrength = emptyMap()) }
-            TintTweakPrefs.clearAll()
-        }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Reset all colors") }
+        OutlinedButton(onClick = { confirmReset = true }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Reset all colors") }
     }
-    Hint("The Zmanim colors apply to the Zmanim card. Zmanim shown next to the clock or under the camera keep the theme colors. Shade and text color are saved on this tablet but are not part of the settings backup or export; the colors and transparencies are.")
+    Hint("The Zmanim colors apply to the Zmanim card. Zmanim shown next to the clock or under the camera keep the theme colors. The colors and transparencies are in the settings backup and in the copied settings text. Shade and text color are in the automatic backup file, but not in the copied text.")
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset all colors?") },
+            text = { Text("Every part goes back to the theme's color, with no transparency, shade or text color chosen. Use Reset this part on a card to reset only that one.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReset = false
+                    ExtraPrefs.update { it.copy(tintColors = emptyMap(), tintStrength = emptyMap()) }
+                    TintTweakPrefs.clearAll()
+                }) { Text("Reset all") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
+        )
+    }
 }
