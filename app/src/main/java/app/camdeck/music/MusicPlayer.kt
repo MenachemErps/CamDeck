@@ -76,7 +76,8 @@ import java.util.concurrent.Executors
  *  - the queue and the position are kept, so after Shabbos one tap carries on where it stopped.
  *
  * Also:
- *  - a file that can't be played is skipped (up to 5 in a row) instead of stopping the queue;
+ *  - a file that can't be played is skipped (up to 5 in a row) instead of stopping the queue; after that, Next and Previous
+ *    start the player again (before, they only moved to the other song and nothing played until Play was tapped);
  *  - the queue and position are saved, so after a restart the tile shows the last track, paused,
  *    and one tap carries on;
  *  - speaker / headphone buttons (play, pause, next, previous) work through a media session,
@@ -85,6 +86,8 @@ import java.util.concurrent.Executors
  *    of the track;
  *  - Play next / Add to queue (a song, or a whole album or folder with [enqueueAll]) / Remove from Up next / Move to play next /
  *    Move to end, like other music players (tablet and network songs). See "Queue order" below for how they work with shuffle.
+ *    When the queue has finished (or stopped on a file that can't be played), the songs added start playing; before, they were
+ *    only added after the end and Play started the old queue again from the top.
  *
  * Queue order and shuffle: the queue ([queue], the player's media items) keeps the order the songs were added in; with shuffle on,
  * the player plays them in its shuffle order, and Up next ([upNext]) shows that play order. Media3's default shuffle order puts a song
@@ -97,8 +100,9 @@ import java.util.concurrent.Executors
  * remote, and from then on [state], [position], the queue (Up next), shuffle and repeat follow what Zemer reports, so the tile,
  * the strip, the big player and its buttons look and work the same as for any other album. A tapped song starts its own album
  * at that song; Play all / Shuffle / an artist start every album in turn (Zemer plays one album at a time, so the next one is
- * started when the last ends). While Zemer is the source the end-of-track sleep timer isn't available, the queue can't be edited,
- * and the queue isn't saved for a restart. Starting a track from the other source pauses the one that was playing.
+ * started when the last ends). While Zemer is the source the end-of-track sleep timer isn't available (one that was set is turned
+ * off when Zemer takes over), the queue can't be edited, and the queue isn't saved for a restart. Starting a track from the other
+ * source pauses the one that was playing.
  *
  * Keeping it light (it runs next to the live cameras for hours):
  *  - [state] only changes when something the screen shows changes (track, play/pause, lock,
@@ -110,6 +114,8 @@ import java.util.concurrent.Executors
  *  - The watcher loop runs twice a second only while music is playing or about to; otherwise
  *    every 5 s. The Hebcal download it needs runs in its own loop, so a slow server can never
  *    delay the Shabbos lock.
+ *  - Download ahead follows repeat: with Repeat all the first song is fetched before the queue wraps round, with Repeat one
+ *    nothing is (the same song plays again).
  *
  * Crash safety: everything the player does in the background (the loop, player callbacks) is
  * wrapped, so an unexpected error is written to Settings \u2192 Diagnostics instead of closing the
@@ -419,6 +425,28 @@ object MusicPlayer {
         }
     }
 
+    /**
+     * Shows tags read in the background ([NetTags]) for the network songs [remotes]: the library already loaded is rebuilt with them
+     * on the tablet ([NetShares.retag]), without listing the shares again, and the saved network list is updated so they show after
+     * a restart too. Before, every 400 songs read meant a full network scan of every share ([loadLibrary] with force).
+     * A load that is under way is waited for first; one that finishes meanwhile already has the new tags, so nothing more is done.
+     */
+    suspend fun applyNetworkTags(ctx: Context, remotes: Set<String>) {
+        if (!baseLoaded || remotes.isEmpty()) return
+        if (_loading.value) withTimeoutOrNull(10 * 60_000L) { _loading.first { !it } }
+        if (_loading.value) return
+        val before = baseLibrary
+        val updated = withContext(Dispatchers.Default) { NetShares.retag(before, remotes) }
+        if (baseLibrary !== before || _loading.value) return
+        baseLibrary = updated
+        rebuildLibrary()
+        val at = indexAt
+        if (at > 0 && NetShares.status.value.isBlank()) {
+            val network = updated.filter { it.isNetwork }
+            withContext(Dispatchers.IO) { saveIndex(ctx, network, at) }
+        }
+    }
+
     private val artCache = object : LruCache<Long, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap): Int = value.byteCount
     }
@@ -471,6 +499,9 @@ object MusicPlayer {
 
     private const val INDEX_MAX_AGE = 24 * 3600_000L
 
+    /** When the saved network list was made by a scan (0 = no saved list known). Updating it with new tags keeps this time. */
+    @Volatile private var indexAt = 0L
+
     private fun sharesSig(): String =
         NetShares.shares.value.sortedBy { it.id }.joinToString("|") { "${it.id}:${it.host}:${it.share}:${it.folder}" }
 
@@ -489,10 +520,12 @@ object MusicPlayer {
         val f = indexFile(ctx)
         if (!f.exists() || NetShares.shares.value.isEmpty()) null else {
             val o = JSONObject(f.readText())
-            if (o.optString("sig") != sharesSig() || System.currentTimeMillis() - o.optLong("at") > INDEX_MAX_AGE) null
+            val at = o.optLong("at")
+            if (o.optString("sig") != sharesSig() || System.currentTimeMillis() - at > INDEX_MAX_AGE) null
             else {
                 val a = o.getJSONArray("t")
                 (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(::trackOf) }.also {
+                    indexAt = at
                     EventLog.log("Music", "Network music list loaded from the tablet (${it.size} tracks); Refresh scans the shares again")
                 }
             }
@@ -501,22 +534,36 @@ object MusicPlayer {
         null
     }
 
-    private fun saveIndex(ctx: Context, list: List<Track>) {
+    /** [at]: when the list was scanned (a list updated with new tags keeps its scan time, so it still expires after a day). */
+    private fun saveIndex(ctx: Context, list: List<Track>, at: Long = System.currentTimeMillis()) {
         try {
             val a = JSONArray()
             list.forEach { a.put(trackJson(it)) }
             val f = indexFile(ctx)
             val tmp = java.io.File(f.parentFile, f.name + ".tmp")
-            tmp.writeText(JSONObject().put("sig", sharesSig()).put("at", System.currentTimeMillis()).put("t", a).toString())
-            if (!tmp.renameTo(f)) tmp.delete()
+            tmp.writeText(JSONObject().put("sig", sharesSig()).put("at", at).put("t", a).toString())
+            if (tmp.renameTo(f)) indexAt = at else tmp.delete()
         } catch (_: Exception) {
         }
     }
 
-    /** Downloads the next network track ahead while this one plays (see [MusicCache]). */
+    /**
+     * Downloads the next network track ahead while this one plays (see [MusicCache]): the one the player really goes to next, so
+     * with Repeat all the first song when the queue wraps round, and nothing with Repeat one (the same song plays again). Before,
+     * Repeat was ignored: Repeat one fetched a song that wasn't going to play, and Repeat all never fetched the first one.
+     */
     private fun prefetchNext() {
         try {
-            MusicCache.prefetch(upNext(1).firstOrNull()?.second)
+            val p = player
+            val next: Track? = if (source != Source.LOCAL || p == null || p.repeatMode == Player.REPEAT_MODE_ONE) null else {
+                val tl = p.currentTimeline
+                val cur = p.currentMediaItemIndex
+                if (tl.isEmpty || cur !in 0 until tl.windowCount) null else {
+                    val i = tl.getNextWindowIndex(cur, p.repeatMode, p.shuffleModeEnabled)
+                    if (i == C.INDEX_UNSET || i == cur) null else queue.getOrNull(i)
+                }
+            }
+            MusicCache.prefetch(next)
         } catch (_: Exception) {
         }
     }
@@ -650,6 +697,14 @@ object MusicPlayer {
         return true
     }
 
+    /**
+     * After a file that couldn't be played the player stands still (idle) until it is prepared again. A skip there (Next, Previous)
+     * prepares it, so the song skipped to really plays when playback was on; before, the skip only moved to the other song.
+     */
+    private fun wakeIfIdle(p: ExoPlayer) {
+        if (p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0) p.prepare()
+    }
+
     /** Hands playback over to the app's own player: Zemer, if it was the one playing, is paused. */
     private fun takeOverFromZemer() {
         if (source == Source.ZEMER) {
@@ -714,6 +769,7 @@ object MusicPlayer {
      * next on an album plays the album next from its first song (adding songs one by one would have reversed it). Tablet and network
      * songs only; Zemer songs in [tracks] are left out. When nothing of the app's own is playing (or Zemer is), the songs simply start.
      * With shuffle on, the block is also placed in the play order (next, or last) and plays in its own order ([placeInPlayOrder]).
+     * When the queue had already played to its end, or stopped on a file that couldn't be played, the added songs start playing.
      * Returns false when it couldn't (no tablet or network song, or the Shabbos / Yom Tov lock).
      */
     fun enqueueAll(tracks: List<Track>, next: Boolean): Boolean {
@@ -723,12 +779,22 @@ object MusicPlayer {
         val p = player
         if (source == Source.ZEMER || p == null || queue.isEmpty() || p.mediaItemCount == 0) return playQueue(local, 0, whole = true)
         return try {
+            // Nothing will play by itself any more: the queue ended, or stopped on a file that couldn't be played.
+            val stopped = p.playbackState == Player.STATE_ENDED || (p.playbackState == Player.STATE_IDLE && p.playerError != null)
             val at = if (next) (p.currentMediaItemIndex + 1).coerceIn(0, queue.size) else queue.size
             p.addMediaItems(at, local.map(::itemOf))
             queue = ArrayList(queue).apply { addAll(at, local) }
             if (p.shuffleModeEnabled) placeInPlayOrder(p, (at until at + local.size).toList(), next)
             queueVersion++
             if (local.any { it.isNetwork }) p.setWakeMode(C.WAKE_MODE_NETWORK)
+            if (stopped) {
+                errorRun = 0
+                p.seekTo(at, 0L)
+                if (p.playbackState == Player.STATE_IDLE) p.prepare()
+                if (sleepAt == 0L) p.volume = 1f
+                p.play()
+                note("")
+            }
             val what = if (local.size == 1) "\u201C${local[0].title}\u201D" else "${local.size} songs"
             EventLog.log("Music", (if (next) "Play next: " else "Added to the queue: ") + what)
             publish()
@@ -840,13 +906,23 @@ object MusicPlayer {
         return true
     }
 
-    /** After Zemer was told to play: whatever the app's own player was playing is paused, and Zemer becomes the source. */
+    /**
+     * After Zemer was told to play: whatever the app's own player was playing is paused, and Zemer becomes the source. A sleep timer
+     * set to "end of this track" is turned off: Zemer can't do it, and before, the strip kept saying "Stops after this track" while
+     * Zemer played on.
+     */
     private fun afterZemerStart(msg: String?): Boolean {
         if (msg != null) {
             if (source == Source.ZEMER) ZemerRemote.setNotice(msg) else note(msg)
             return false
         }
         player?.let { if (it.playWhenReady || it.isPlaying) it.pause() }
+        if (sleepEndOfTrack) {
+            sleepEndOfTrack = false
+            sleepStage = 0
+            player?.pauseAtEndOfMediaItems = false
+            EventLog.log("Music", "Sleep timer: \"end of this track\" turned off (Zemer is playing)")
+        }
         source = Source.ZEMER
         note("")
         publishZemer()
@@ -900,7 +976,10 @@ object MusicPlayer {
         }
         if (refuseIfLocked()) return@safely
         val p = player ?: return@safely
-        if (p.hasNextMediaItem()) p.seekToNextMediaItem()
+        if (p.hasNextMediaItem()) {
+            p.seekToNextMediaItem()
+            wakeIfIdle(p)
+        }
         publish()
     }
 
@@ -910,7 +989,9 @@ object MusicPlayer {
             return@safely
         }
         if (refuseIfLocked()) return@safely
-        player?.seekToPrevious()
+        val p = player ?: return@safely
+        p.seekToPrevious()
+        wakeIfIdle(p)
         publish()
     }
 
@@ -1005,6 +1086,7 @@ object MusicPlayer {
         repeatPref = p.repeatMode
         publish()
         saveResume()
+        prefetchNext()   // the next track depends on repeat too
     }
 
     // ------------------------------------------------------------ sleep timer
@@ -1052,13 +1134,17 @@ object MusicPlayer {
         }
     }
 
-    /** The sleep timer while Zemer plays: Zemer has no volume to fade from here, so it just pauses when the time is up. */
+    /**
+     * The sleep timer while Zemer plays: Zemer has no volume to fade from here, so it just pauses when the time is up. The app's own
+     * player gets its full volume back (a fade it had started before Zemer took over would otherwise stay).
+     */
     private fun tickSleepZemer() {
         if (sleepAt == 0L || SystemClock.elapsedRealtime() < sleepAt) return
         ZemerRemote.pause()
         sleepAt = 0L
         sleepEndOfTrack = false
         sleepStage = 0
+        player?.volume = 1f
         EventLog.log("Music", "Sleep timer: stopped Zemer")
         publishZemer()
     }

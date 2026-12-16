@@ -13,6 +13,7 @@ import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.smbj.share.DiskShare
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,13 +45,13 @@ import java.util.concurrent.atomic.AtomicInteger
  *    camera starts or freezes. Before, it pulled the whole file at full Wi-Fi speed, which could
  *    make the live video stutter for several seconds at every track change.
  *  - Album art for network tracks, the way music players find it: a picture in the album's folder
- *    (cover / folder / front / album art by name first, otherwise the largest picture there), else
- *    the picture inside the song itself, read from the share without downloading the whole song
- *    ([NetTags.embeddedPicture]). Before, only a picture named cover / folder / front / album was
- *    looked for, so albums whose cover is inside the files (most of them) showed no cover until a
- *    song had been played. Looked up once per folder and saved.
+ *    (cover / folder / front / album art by name first, otherwise the largest picture there) is the
+ *    whole folder's cover; a folder without one uses each song's own picture, read from the share
+ *    without downloading the whole song ([NetTags.embeddedPicture]). Before, the picture inside the
+ *    first song looked up was saved as the whole folder's cover, so in a folder of singles by
+ *    different artists every song showed that one song's cover.
  *  - Oldest-played copies are removed above the size set in Settings → Music (1 GB by default,
- *    never more than a quarter of the free space). 0 turns the cache off.
+ *    never more than a quarter of the space the cache could have, see [CacheLimit]). 0 turns the cache off.
  *  - A song replaced on the share is noticed (review MC-1): each copy keeps the size and last-changed time the file had when it
  *    was saved ([CacheStamp], a small "<key>.meta" file). After a saved copy plays, the share is asked once (at most every 6 hours
  *    per song, after the cameras settle) for the file's size and time; when they changed, the copy is deleted and the next play
@@ -59,8 +60,12 @@ import java.util.concurrent.atomic.AtomicInteger
  * Stability:
  *  - A half-downloaded track (".part") left behind when the app was closed or crashed mid-download is deleted at the next start.
  *    Before, these were skipped by the size trim and by Clear, so they used storage for good.
+ *  - A download still under way doesn't count towards the trim: before, a big ".part" (which can't be removed while it is written)
+ *    made the trim remove extra finished songs to make up for it.
  *  - Each cover save writes its own temporary file. Before, the player and a finished download could save the same song's cover
  *    at the same moment into one temporary file and leave a broken picture.
+ *  - A folder the share refuses (missing, no rights) only stops the cover lookup for that song. Before, any failure stopped every
+ *    cover lookup for 5 minutes; that pause is now kept for real network failures.
  *
  * Everything here is read-only towards the share; files are only written in the app's own
  * cache folder.
@@ -70,14 +75,20 @@ object MusicCache {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writing = HashSet<String>()
     private var prefetchJob: Job? = null
-    private val folderLookups = HashSet<String>()
-    /** At most two folder-art lookups at once; after a network failure, none for 5 minutes. */
+    private val artLookups = HashSet<String>()
+    /** At most two cover lookups at once; after a network failure, none for 5 minutes. */
     private val artGate = Semaphore(2)
     @Volatile private var artFailAt = 0L
     private val tmpIds = AtomicInteger()
     /** When each saved song was last checked against the share (MC-1). In memory only; at most one check at a time. */
     private val lastVerified = HashMap<String, Long>()
     private val verifyGate = Semaphore(1)
+
+    /** "This folder has no picture of its own" (each song's own cover is used). */
+    private const val NO_PICTURE = ".nopic3"
+    /** "This song has no cover" (no folder picture and none inside the song). */
+    private const val NO_ART = ".noart3"
+    private const val RECHECK_MS = 3 * 86_400_000L
 
     fun init(context: Context) {
         if (appContext != null) return
@@ -103,6 +114,13 @@ object MusicCache {
                 artDir()?.listFiles()?.filter { it.name.endsWith(".tmp") && it.lastModified() < now }?.forEach { it.delete() }
                 // A stamp whose copy is gone (trimmed by an older version) is removed too.
                 root()?.listFiles()?.filter { it.name.endsWith(META) && !File(it.parentFile, it.name.removeSuffix(META)).exists() }?.forEach { it.delete() }
+                // Once, after the update that stopped using one song's picture as the whole folder's cover: the folder covers saved
+                // before (and the old "no cover" answers) are forgotten, so each folder is looked up again the new way.
+                val artMarker = File(app.filesDir, "music_art.v3")
+                if (!artMarker.exists()) {
+                    artDir()?.listFiles()?.filter { it.name.startsWith("f") }?.forEach { it.delete() }
+                    artMarker.writeText("")
+                }
             } catch (_: Exception) {
             }
         }
@@ -120,7 +138,7 @@ object MusicCache {
         val mb = try { ExtraPrefs.current.musicCacheMb } catch (_: Exception) { 1024 }
         if (mb <= 0) return 0
         val free = root()?.usableSpace ?: 0L
-        return minOf(mb * 1024L * 1024L, free / 4 + currentSize())
+        return CacheLimit.bytes(mb * 1024L * 1024L, free, currentSize())
     }
 
     val enabled: Boolean get() = appContext != null && limitBytes() > 0
@@ -142,7 +160,8 @@ object MusicCache {
         return f
     }
 
-    fun currentSize(): Long = root()?.listFiles()?.sumOf { it.length() } ?: 0L
+    /** Finished copies and their stamps; a download still under way (".part") isn't counted. */
+    fun currentSize(): Long = root()?.listFiles()?.filter { !it.name.endsWith(".part") }?.sumOf { it.length() } ?: 0L
 
     fun clear() {
         prefetchJob?.cancel()
@@ -152,18 +171,20 @@ object MusicCache {
         EventLog.log("Music", "Network music cache cleared")
     }
 
-    /** Removes the oldest-played copies (and their stamps) until the cache fits its limit. */
+    /** Removes the oldest-played copies (and their stamps) until the cache fits its limit. Downloads under way aren't counted. */
     fun trim() {
         val r = root() ?: return
         val limit = limitBytes()
         val all = r.listFiles() ?: return
-        val files = all.filter { !it.name.endsWith(".part") && !it.name.endsWith(META) }.sortedBy { it.lastModified() }
-        var total = all.sumOf { it.length() }
+        val done = all.filter { !it.name.endsWith(".part") }
+        val files = done.filter { !it.name.endsWith(META) }.sortedBy { it.lastModified() }
+        var total = done.sumOf { it.length() }
         for (f in files) {
             if (total <= limit) break
-            total -= f.length()
+            val meta = File(r, f.name + META)
+            total -= f.length() + (if (meta.exists()) meta.length() else 0L)
             f.delete()
-            File(r, f.name + META).delete()
+            meta.delete()
         }
     }
 
@@ -202,6 +223,7 @@ object MusicCache {
                             File(r, key + META).delete()
                         }
                         artFile("t$key")?.delete()
+                        artDir()?.let { File(it, "t$key$NO_ART").delete() }
                         EventLog.log("Music", "A song changed on the network share; it will be fetched again next time")
                     } else if (saved == null) {
                         writeStamp(key, remote)
@@ -310,7 +332,7 @@ object MusicCache {
     /**
      * Downloads [t] completely in the background, unless it is cached already. Starts after
      * [delayMs] (so the track that just started has filled its own buffer first) and once the
-     * cameras are settled, then runs at the shared background pace.
+     * cameras are settled, then runs at the shared background pace. Null only stops a download ahead that is waiting or running.
      */
     fun prefetch(t: MusicPlayer.Track?, delayMs: Long = 30_000) {
         prefetchJob?.cancel()
@@ -416,79 +438,98 @@ object MusicCache {
     private val PICTURE = Regex("^[^.].*\\.(jpe?g|png|webp)$", RegexOption.IGNORE_CASE)
     private val ORDER = listOf("cover", "folder", "front", "albumart", "album")
 
+    /** A marker written less than [RECHECK_MS] ago. */
+    private fun recent(f: File): Boolean = f.exists() && System.currentTimeMillis() - f.lastModified() < RECHECK_MS
+
     /**
-     * Looks once for the album's cover: a picture next to the track on the share (cover.jpg,
-     * folder.jpg \u2026, or the largest picture there), else the picture inside the track itself.
-     * Found or not, the answer is remembered (a missing one is checked again after 3 days), so
-     * scrolling a long list never sends more than one request per folder.
-     * Returns true when new art was saved.
+     * Looks once for the song's cover: a picture next to it on the share (cover.jpg, folder.jpg …, or the largest picture there),
+     * which then counts for the whole folder; when the folder has none, the picture inside the song itself, which counts for that
+     * song only. Found or not, the answer is remembered (a missing one is checked again after 3 days), so scrolling a long list
+     * lists each folder once and reads each song at most once. Returns true when new art was saved.
      */
     suspend fun lookUpFolderArt(t: MusicPlayer.Track): Boolean = withContext(Dispatchers.IO) {
         val uri = t.uri
         val fk = "f" + folderKeyOf(uri)
-        if (artFile(fk)?.exists() == true) return@withContext false
-        // ".none2": "no cover" answers from before pictures inside songs were read (".none") are asked again.
-        val none = artDir()?.let { File(it, "$fk.none2") } ?: return@withContext false
-        if (none.exists() && System.currentTimeMillis() - none.lastModified() < 3 * 86_400_000L) return@withContext false
+        val tk = "t" + keyOf(uri)
+        if (artFile(fk)?.exists() == true || artFile(tk)?.exists() == true) return@withContext false
+        val dir = artDir() ?: return@withContext false
+        val folderNoPicture = File(dir, fk + NO_PICTURE)
+        val trackNone = File(dir, tk + NO_ART)
+        if (recent(trackNone)) return@withContext false
         if (System.currentTimeMillis() - artFailAt < 5 * 60_000L) return@withContext false
-        synchronized(folderLookups) { if (!folderLookups.add(fk)) return@withContext false }
+        synchronized(artLookups) { if (!artLookups.add(tk)) return@withContext false }
         try {
-            artGate.withPermit { folderArtFromShare(uri, fk, none) }
+            artGate.withPermit { artFromShare(uri, fk, tk, folderNoPicture, trackNone) }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            artFailAt = System.currentTimeMillis()
+        } catch (e: Exception) {
+            // A folder or file the share refuses only ends this song's lookup; a network failure pauses all lookups for a while.
+            if (SmbDataSource.isFileProblem(e)) {
+                noCover(trackNone)
+            } else {
+                artFailAt = System.currentTimeMillis()
+            }
             false
         } finally {
-            synchronized(folderLookups) { folderLookups.remove(fk) }
+            synchronized(artLookups) { artLookups.remove(tk) }
         }
     }
 
-    private fun noCover(none: File) {
-        none.writeText("")
-        none.setLastModified(System.currentTimeMillis())
+    private fun noCover(marker: File) {
+        try {
+            marker.writeText("")
+            marker.setLastModified(System.currentTimeMillis())
+        } catch (_: Exception) {
+        }
     }
 
-    private fun folderArtFromShare(uri: Uri, fk: String, none: File): Boolean {
+    private fun artFromShare(uri: Uri, fk: String, tk: String, folderNoPicture: File, trackNone: File): Boolean {
         val id = uri.authority ?: return false
-        val dir = uri.pathSegments.dropLast(1).joinToString("\\")
         val disk = NetShares.disk(id)
-        val pictures = disk.list(dir).filter { PICTURE.matches(it.fileName) && it.endOfFile in 1..(8L * 1024 * 1024) }
-        // A cover by its usual name first; otherwise any picture in the folder (the largest: usually the front cover).
-        val pick = pictures.filter { COVER.matches(it.fileName) }
-            .minByOrNull { f -> ORDER.indexOfFirst { f.fileName.lowercase().startsWith(it) }.let { if (it < 0) 99 else it } }
-            ?: pictures.maxByOrNull { it.endOfFile }
-        if (pick == null) {
-            // No picture in the folder: the picture inside the song (most music keeps its cover there).
-            val track = uri.pathSegments.joinToString("\\")
-            val ok = NetTags.embeddedPicture(disk, track)?.let { saveArt(fk, it) } == true
-            if (!ok) noCover(none)
-            return ok
+        if (!recent(folderNoPicture)) {
+            // Another song of this folder may have found the folder's cover meanwhile.
+            if (artFile(fk)?.exists() == true) return true
+            val dir = uri.pathSegments.dropLast(1).joinToString("\\")
+            val pictures = disk.list(dir).filter { PICTURE.matches(it.fileName) && it.endOfFile in 1..(8L * 1024 * 1024) }
+            // A cover by its usual name first; otherwise any picture in the folder (the largest: usually the front cover).
+            val pick = pictures.filter { COVER.matches(it.fileName) }
+                .minByOrNull { f -> ORDER.indexOfFirst { f.fileName.lowercase().startsWith(it) }.let { if (it < 0) 99 else it } }
+                ?: pictures.maxByOrNull { it.endOfFile }
+            if (pick != null) {
+                val path = if (dir.isEmpty()) pick.fileName else dir + "\\" + pick.fileName
+                val bytes = readPicture(disk, path, pick.endOfFile.toInt())
+                if (bytes != null && saveArt(fk, bytes)) return true
+            }
+            // No picture of its own (or none that could be read): every song of this folder uses its own cover.
+            noCover(folderNoPicture)
         }
-        val path = if (dir.isEmpty()) pick.fileName else dir + "\\" + pick.fileName
+        val track = uri.pathSegments.joinToString("\\")
+        val ok = NetTags.embeddedPicture(disk, track)?.let { saveArt(tk, it) } == true
+        if (!ok) noCover(trackNone)
+        return ok
+    }
+
+    /** A picture file of [size] bytes from the share, paced like the other background downloads; null when it came short. */
+    private fun readPicture(disk: DiskShare, path: String, size: Int): ByteArray? {
         val f = disk.openFile(
             path, EnumSet.of(AccessMask.GENERIC_READ), EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
             EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ), SMB2CreateDisposition.FILE_OPEN,
             EnumSet.noneOf(SMB2CreateOptions::class.java),
         )
-        val bytes = try {
-            val size = pick.endOfFile.toInt()
+        try {
             val out = ByteArray(size)
             var pos = 0
             while (pos < size) {
-                // Paced like the other background downloads (a cover can be several MB).
+                // A cover can be several MB.
                 val want = minOf(NetBudget.CHUNK, size - pos)
                 NetBudget.bulk.acquireBlocking(want)
                 val n = f.read(out, pos.toLong(), pos, want)
                 if (n <= 0) break
                 pos += n
             }
-            if (pos == size) out else null
+            return if (pos == size) out else null
         } finally {
             try { f.close() } catch (_: Exception) {}
         }
-        val ok = bytes != null && saveArt(fk, bytes)
-        if (!ok) noCover(none)
-        return ok
     }
 }
