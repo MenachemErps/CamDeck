@@ -42,12 +42,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
@@ -135,6 +134,10 @@ private class GridDrag {
  * not that lock is on). It is checked every 30 seconds, which costs nothing: the Shabbos windows are worked out once a day.
  * Edit mode edits the layout that is showing; with the Shabbos layout on, the toolbar has a Weekday / Shabbos choice so either
  * one can be set up at any time. Switching keeps the changes made to the layout you leave.
+ *
+ * Material 3 pass (Dec 16): the Edit button and each card's Remove button have the 48 dp touch area (they were 36 and 32 dp: the
+ * picture keeps its size, the area around it is what grew); edit mode's text uses the theme's text styles instead of fixed sizes; the
+ * layout rows say what a tap does.
  */
 @Composable
 fun HomeGrid(
@@ -339,7 +342,7 @@ fun HomeGrid(
                         .border(2.dp, Palette.Accent, RoundedCornerShape(24.dp)).background(Palette.Accent.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
                         contentAlignment = Alignment.Center) {
                         drag.target()?.let { tt ->
-                            Text("${tt.w} \u00D7 ${tt.h}", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            Text("${tt.w} \u00D7 ${tt.h}", color = Palette.Text, style = MaterialTheme.typography.titleSmall,
                                 modifier = Modifier.background(Palette.Surface.copy(alpha = 0.85f), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp))
                         }
                     }
@@ -357,9 +360,13 @@ fun HomeGrid(
         }
         if (!editing) {
             val colors = MaterialTheme.colorScheme
-            Surface(onClick = { requestEdit() }, shape = CircleShape, color = colors.secondaryContainer.copy(alpha = 0.9f),
-                contentColor = colors.onSecondaryContainer, modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(36.dp)) {
-                Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Edit, "Edit home screen", Modifier.size(18.dp)) }
+            // 48 dp touch area; the round button inside it is the 36 dp it was.
+            Box(Modifier.align(Alignment.BottomEnd).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Edit the home screen") { requestEdit() },
+                contentAlignment = Alignment.Center) {
+                Surface(shape = CircleShape, color = colors.secondaryContainer.copy(alpha = 0.9f), contentColor = colors.onSecondaryContainer,
+                    modifier = Modifier.size(36.dp)) {
+                    Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Edit, "Edit home screen", Modifier.size(18.dp)) }
+                }
             }
         }
         AnimatedVisibility(visible = editing, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
@@ -393,7 +400,7 @@ private fun LayoutChoice(shabbos: Boolean, onPick: (Boolean) -> Unit) {
     Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp, shadowElevation = 8.dp) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Editing", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            Text("Editing", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
             FilterChip(selected = !shabbos, onClick = { onPick(false) }, label = { Text("Weekday") })
             FilterChip(selected = shabbos, onClick = { onPick(true) }, label = { Text("Shabbos & Yom Tov") })
         }
@@ -457,8 +464,8 @@ private fun TileContent(t: HomeTile, activity: MainActivity, settings: AppSettin
 @Composable
 private fun NoteTile(title: String, text: String, modifier: Modifier) {
     PanelCard(modifier, padding = 14.dp) {
-        Text(title, color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        Text(text, color = Palette.TextDim, fontSize = 13.sp)
+        Text(title, color = Palette.Text, style = MaterialTheme.typography.titleSmall)
+        Text(text, color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -481,12 +488,15 @@ private fun EditOverlay(title: String, lifted: Boolean, onMoveStart: () -> Unit,
         }) {
         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(Icons.Filled.Edit, null, tint = Color.White, modifier = Modifier.size(20.dp))
-            Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 260.dp).padding(horizontal = 8.dp))
         }
-        Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(32.dp).clip(CircleShape).background(colors.errorContainer).clickable { onRemove() },
+        // 48 dp touch area around the 32 dp round button.
+        Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(48.dp).clip(CircleShape).clickable(role = Role.Button) { onRemove() },
             contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Close, "Remove $title", tint = colors.onErrorContainer, modifier = Modifier.size(18.dp))
+            Box(Modifier.size(32.dp).clip(CircleShape).background(colors.errorContainer), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, "Remove $title", tint = colors.onErrorContainer, modifier = Modifier.size(18.dp))
+            }
         }
         Box(Modifier.align(Alignment.BottomEnd).size(48.dp).pointerInput(Unit) {
             detectDragGestures(onDragStart = { resizeStart() }, onDragEnd = { drop() }, onDragCancel = { cancel() }) { change, amount ->
@@ -567,13 +577,14 @@ private fun PresetDialog(onPick: (HomeLayout.Preset) -> Unit, onDismiss: () -> U
     SheetDialog("Layouts", "Start from a ready-made layout, then adjust it. Undo brings yours back.", onDismiss) {
         HomeLayout.Preset.entries.forEach { p ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(18.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest).clickable { onPick(p) }.padding(14.dp),
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .clickable(role = Role.Button, onClickLabel = "Use the ${p.label} layout") { onPick(p) }.padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 PresetThumb(p, Modifier.size(width = 96.dp, height = 64.dp))
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(p.label, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text(p.blurb, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text(p.label, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                    Text(p.blurb, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
