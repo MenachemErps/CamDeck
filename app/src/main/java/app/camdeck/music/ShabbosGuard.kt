@@ -34,6 +34,9 @@ import java.time.YearMonth
  * margin (review SG-1). Before, the music lock ignored that setting and could open while the screen still said Shabbos. A lock is only
  * ever made longer by this, never shorter.
  *
+ * Windows that overlap are one lock ([LockChain]): [windowNow] and [blockedNow] give the end of the whole stretch, so the screen shows
+ * when music really comes back. Before, an offline Yom Tov right after Shabbos showed Shabbos's end.
+ *
  * When in doubt it locks: a wrong lock costs a song; a missed one is exactly what this prevents.
  *
  * [blockedNow], [windowNow] and [nextWindow] never throw. Every caller (CamDeck's own player, the Zemer remote, backup restore,
@@ -238,11 +241,16 @@ object ShabbosGuard {
     }
 
     /**
-     * The Shabbos / Yom Tov window [now] is in (with the music lock's margins), whether or not the music lock is switched on.
-     * Used by the Shabbos home layout. Never throws.
+     * The Shabbos / Yom Tov lock [now] is in (with the music lock's margins), whether or not the music lock is switched on, as one
+     * stretch: overlapping windows are joined, so the end is when the whole lock ends ([LockChain]). Used by the Shabbos home layout.
+     * Never throws.
      */
-    fun windowNow(now: LocalDateTime = LocalDateTime.now()): Window? =
+    fun windowNow(now: LocalDateTime = LocalDateTime.now()): Window? = try {
+        LockChain.current(safeWindows(now), now)
+    } catch (e: Exception) {
+        logFailure("joining the lock windows", e)
         safeWindows(now).filter { !now.isBefore(it.start) && now.isBefore(it.end) }.maxByOrNull { it.end }
+    }
 
     /** The lock in effect now, or null. Null also when the lock is turned off in Settings. Never throws. */
     fun blockedNow(now: LocalDateTime = LocalDateTime.now()): Window? {
