@@ -112,11 +112,16 @@ object RipNas {
         return lostText(e)
     }
 
+    /**
+     * What went wrong, in words. Dec 16: a folder that is no longer on the NAS (moved or removed after its songs were copied) is said
+     * plainly; the server's own text (STATUS_OBJECT_PATH_NOT_FOUND ... Create failed for ...) made it look like a fault of the file.
+     */
     fun friendly(e: Throwable): String {
         val m = generateSequence(e) { it.cause }.mapNotNull { it.message }.joinToString(" ").lowercase()
         return when {
             "logon_failure" in m || "logon failure" in m -> "Wrong username or password."
             "bad_network_name" in m -> "The server has no share with that name."
+            "path_not_found" in m -> "That folder isn't on the NAS (was it moved or removed?)."
             "access_denied" in m -> "This account isn't allowed to write to that share."
             "disk_full" in m || "quota" in m -> "The share is full."
             "already been closed" in m -> "The connection to the NAS was closed."
