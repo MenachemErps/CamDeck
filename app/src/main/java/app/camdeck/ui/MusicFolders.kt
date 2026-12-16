@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,7 +20,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.music.MusicPlayer
 
 /**
@@ -70,29 +71,36 @@ internal object FolderIndex {
 }
 
 /**
- * A folder in All folders: its cover, name, track count and where it is. Tap to open it in the folder tree; Play plays it; the
- * \u22EE menu has Play next and Add to queue for the whole folder.
+ * A folder in All folders: its cover, name, track count and where it is. Tap to open it in the folder tree; the play button plays it;
+ * the \u22EE menu has Play next and Add to queue for the whole folder. Material 3 pass (Dec 16): laid out like the album rows (a
+ * tonal play button and a chevron icon; it had a Play text button and a text arrow), with the theme's type roles and shape.
  */
 @Composable
 internal fun MpFolderAlbumRow(f: FolderIndex.Folder<MusicPlayer.Track>, canPlay: Boolean, onOpen: () -> Unit, onPlay: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOpen() }.padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable(onClickLabel = "Open folder") { onOpen() }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         MpArt(f.tracks.first(), 56.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(Bidi.ltrLine(f.name), color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                Bidi.ltrLine(f.name), color = cs.onSurface, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
             val count = "${f.tracks.size} ${if (f.tracks.size == 1) "track" else "tracks"}"
             Text(
                 Bidi.ltrLine(if (f.parent.isBlank()) count else "$count \u00B7 ${f.parent}"),
-                color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
-        TextButton(onClick = onPlay, enabled = canPlay) { Text("Play") }
+        FilledTonalIconButton(onClick = onPlay, enabled = canPlay) {
+            Icon(MusicIcons.Play, contentDescription = "Play " + f.name)
+        }
         MpEnqueueMenu(f.tracks, enabled = canPlay)
-        Text("\u203A", color = cs.onSurfaceVariant, fontSize = 22.sp, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, end = 4.dp))
     }
 }
 

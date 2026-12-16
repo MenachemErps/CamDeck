@@ -14,18 +14,21 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -53,8 +56,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.data.Prefs
 import app.camdeck.music.AlbumCopies
@@ -66,6 +69,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // ------------------------------------------------------------------ library (moved out of MusicViews.kt)
+//
+// Material 3 pass (Dec 16): Play all / Shuffle / Sort / View keep the 48 dp touch area of a Material button (they were squeezed to
+// 36 dp), Play all and Shuffle have their icons, Sort and View have a drop-down arrow and their menus mark the choice with a check icon
+// (they used text glyphs), the search box has a search icon, the empty library has an icon over its text, and the text uses the theme's
+// type roles instead of fixed sizes.
 
 private enum class LibMode(val label: String) { HOME("Home"), FOLDERS("Folders"), ARTISTS("Artists"), SONGS("Songs"), ALBUMS("Albums") }
 
@@ -74,7 +82,7 @@ private enum class LibSort(val songLabel: String, val albumLabel: String) {
     TITLE("Title", "Album name"), ARTIST("Artist", "Artist"), ALBUM("Album", "Album name"), LENGTH("Length (longest first)", "Album name")
 }
 
-/** The small buttons of the action row: the default Material padding made the row as tall as two. */
+/** The buttons of the action row: no extra vertical padding (the default made the row as tall as two); the 48 dp touch area stays. */
 private val CompactButton = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
 
 /**
@@ -202,7 +210,7 @@ private fun folderSections(lib: List<MusicPlayer.Track>): List<FolderIndex.Secti
  * and arrive here through [MusicNav].
  *
  * Artists are grouped by album artist, decided per album ([ArtistGroups]). The long lists (Songs, Albums, Artists) have an A-Z
- * letter bar on the side; tap a letter to jump there.
+ * letter bar on the side; tap a letter (or drag along the bar) to jump there.
  */
 @Composable
 internal fun MpLibrary(modifier: Modifier) {
@@ -249,6 +257,7 @@ internal fun MpLibrary(modifier: Modifier) {
     val noteAlbum: (Long) -> Unit = { id -> saveRecent(RecentAlbums.touch(recentIds, id)) }
     val listState = rememberLazyListState()
     val cs = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
 
     val searching = query.isNotBlank()
     // Lower-cased once per library, not once per track on every key press.
@@ -376,15 +385,17 @@ internal fun MpLibrary(modifier: Modifier) {
         else -> 0
     }
     val showSort = songList || albumTop
+    // The check icon that marks the current choice in the Sort and View menus.
+    val chosen: @Composable () -> Unit = { Icon(Icons.Filled.Check, contentDescription = "Selected") }
 
     Column(modifier) {
         if (!granted) {
             Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer)
+                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(MaterialTheme.shapes.medium).background(cs.secondaryContainer)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Allow CamDeck to see music saved on this tablet.", color = cs.onSecondaryContainer, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Text("Allow CamDeck to see music saved on this tablet.", color = cs.onSecondaryContainer, style = type.bodyMedium, modifier = Modifier.weight(1f))
                 TextButton(onClick = { launcher.launch(MusicPlayer.audioPermission()) }) { Text("Allow") }
             }
         }
@@ -394,6 +405,7 @@ internal fun MpLibrary(modifier: Modifier) {
                 val focus = remember { FocusRequester() }
                 OutlinedTextField(
                     query, { query = it; AppState.touch() }, placeholder = { Text("Search songs, artists, albums, folders") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     singleLine = true, modifier = Modifier.weight(1f).focusRequester(focus)
                 )
                 LaunchedEffect(Unit) { try { focus.requestFocus() } catch (_: Exception) {} }
@@ -433,24 +445,34 @@ internal fun MpLibrary(modifier: Modifier) {
                 }
                 Button(
                     onClick = { MusicPlayer.setShuffle(false); MusicPlayer.playQueue(playable, 0, whole = true) },
-                    enabled = !locked && playable.isNotEmpty(), contentPadding = CompactButton, modifier = Modifier.height(36.dp)
-                ) { Text(playLabel) }
+                    enabled = !locked && playable.isNotEmpty(), contentPadding = CompactButton
+                ) {
+                    Icon(MusicIcons.Play, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                    Text(playLabel)
+                }
                 OutlinedButton(
                     onClick = { MusicPlayer.setShuffle(true); MusicPlayer.playQueue(playable, playable.indices.random(), whole = true) },
-                    enabled = !locked && playable.isNotEmpty(), contentPadding = CompactButton, modifier = Modifier.height(36.dp)
-                ) { Text("Shuffle") }
+                    enabled = !locked && playable.isNotEmpty(), contentPadding = CompactButton
+                ) {
+                    Icon(MusicIcons.Shuffle, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                    Text("Shuffle")
+                }
                 if (showSort) {
                     Box {
                         var sortOpen by remember { mutableStateOf(false) }
                         val label = if (songList) sort.songLabel else sort.albumLabel
-                        TextButton(onClick = { sortOpen = true; AppState.touch() }, contentPadding = CompactButton, modifier = Modifier.height(36.dp)) {
-                            Text("Sort: $label \u25BE")
+                        TextButton(onClick = { sortOpen = true; AppState.touch() }, contentPadding = CompactButton) {
+                            Text("Sort: $label")
+                            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
                         }
                         DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
                             val choices = if (songList) LibSort.entries.toList() else listOf(LibSort.TITLE, LibSort.ARTIST)
                             choices.forEach { s ->
                                 DropdownMenuItem(
-                                    text = { Text((if (s == sort) "\u2713 " else "") + if (songList) s.songLabel else s.albumLabel) },
+                                    text = { Text(if (songList) s.songLabel else s.albumLabel) },
+                                    trailingIcon = if (s == sort) chosen else null,
                                     onClick = { sortOpen = false; sortName = s.name },
                                 )
                             }
@@ -461,25 +483,26 @@ internal fun MpLibrary(modifier: Modifier) {
                     // One small View button, like the View / Sort by menu of a PC's file manager.
                     Box {
                         var viewOpen by remember { mutableStateOf(false) }
-                        TextButton(onClick = { viewOpen = true; AppState.touch() }, contentPadding = CompactButton, modifier = Modifier.height(36.dp)) {
-                            Text("View \u25BE")
+                        TextButton(onClick = { viewOpen = true; AppState.touch() }, contentPadding = CompactButton) {
+                            Text("View")
+                            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
                         }
                         DropdownMenu(expanded = viewOpen, onDismissRequest = { viewOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text((if (!allFolders) "\u2713 " else "") + "Folders, like a PC") },
+                                text = { Text("Folders, like a PC") }, trailingIcon = if (!allFolders) chosen else null,
                                 onClick = { viewOpen = false; allFolders = false },
                             )
                             DropdownMenuItem(
-                                text = { Text((if (allFolders) "\u2713 " else "") + "All folders with music") },
+                                text = { Text("All folders with music") }, trailingIcon = if (allFolders) chosen else null,
                                 onClick = { viewOpen = false; allFolders = true },
                             )
                             if (!allFolders) {
                                 DropdownMenuItem(
-                                    text = { Text((if (folderByName) "\u2713 " else "") + "Songs by file name") },
+                                    text = { Text("Songs by file name") }, trailingIcon = if (folderByName) chosen else null,
                                     onClick = { viewOpen = false; folderByName = true },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text((if (!folderByName) "\u2713 " else "") + "Songs by track number") },
+                                    text = { Text("Songs by track number") }, trailingIcon = if (!folderByName) chosen else null,
                                     onClick = { viewOpen = false; folderByName = false },
                                 )
                             }
@@ -488,7 +511,7 @@ internal fun MpLibrary(modifier: Modifier) {
                 }
                 Text(
                     if (loading) "Loading\u2026" else "${playable.size} tracks",
-                    color = cs.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp)
+                    color = cs.onSurfaceVariant, style = type.labelMedium, modifier = Modifier.padding(start = 4.dp)
                 )
             }
             Box {
@@ -506,13 +529,20 @@ internal fun MpLibrary(modifier: Modifier) {
             }
         }
         if (locked) Hint("Locked for Shabbos / Yom Tov: you can look through the library, but nothing can be played until it ends.")
-        if (libStatus.isNotBlank() && libStatus != "Loading\u2026") Text(libStatus, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+        if (libStatus.isNotBlank() && libStatus != "Loading\u2026") Text(libStatus, color = Palette.Warn, style = type.bodySmall, modifier = Modifier.padding(bottom = 6.dp))
         if (lib.isEmpty() && !loading) {
-            Text(
-                "No music yet. Copy audio files into the tablet's Music folder (USB cable, Google Drive or My Files), " +
-                    "or add a network share in Settings \u2192 Music, then tap Refresh library in the \u22EE menu.",
-                color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp)
-            )
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(MusicIcons.Note, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(48.dp))
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "No music yet. Copy audio files into the tablet's Music folder (USB cable, Google Drive or My Files), " +
+                        "or add a network share in Settings \u2192 Music, then tap Refresh library in the \u22EE menu.",
+                    color = cs.onSurfaceVariant, style = type.bodyMedium, textAlign = TextAlign.Center
+                )
+            }
         }
         if (mode == LibMode.FOLDERS && !searching && !allFolders && lib.isNotEmpty()) {
             MusicBreadcrumb(path) { path = it; AppState.touch() }

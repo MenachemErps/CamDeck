@@ -2,6 +2,7 @@ package app.camdeck.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,12 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
@@ -27,17 +26,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.music.MusicPlayer
 
@@ -46,6 +47,10 @@ import app.camdeck.music.MusicPlayer
 // Material 3 (Dec 14): these are list items in the Material 3 pattern. The name is the body-large role and the line under it the small variant
 // role; the playing one sits on the secondary container with a 16 dp corner; the menu and the chevron are icons (they were text glyphs); the Play
 // button of an album or an artist is a tonal icon button (it was a text button on every row); the row that goes back has an arrow.
+//
+// Material 3 pass (Dec 16): the music-file symbol and the network globe are icons (they were a text glyph and an emoji); the rows say
+// what a tap does (Play, Open album, Open artist, Back) and the menus say whose they are; the shapes are the theme's; and the letter bar
+// can be dragged along, like the fast-scroll bar of the Android contacts app, besides tapping a letter.
 
 /**
  * One track in a list. Everything it shows comes in as parameters, so a row only redraws when
@@ -72,16 +77,16 @@ internal fun MpTrackRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.medium)
             .background(if (current) cs.secondaryContainer else Color.Transparent)
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(enabled = enabled, onClickLabel = "Play") { onClick() }
             .alpha(if (enabled) 1f else 0.5f)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (asFile) {
-            Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                Text("\u266B", color = cs.onSurfaceVariant, fontSize = 20.sp)
+            Box(Modifier.size(44.dp).clip(MaterialTheme.shapes.small).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                Icon(MusicIcons.Note, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
             }
         } else {
             MpArt(t, 44.dp)
@@ -93,12 +98,19 @@ internal fun MpTrackRow(
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
-            val sub = if (asFile) listOf(t.title, t.artist).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" \u00B7 ") else trackSub(t)
-            if (sub.isNotBlank()) Text(
-                Bidi.ltrLine(sub),
-                color = if (current) cs.onSecondaryContainer.copy(alpha = 0.75f) else cs.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
+            val sub = if (asFile) listOf(t.title, t.artist).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" \u00B7 ") else musicSubText(t)
+            val subColor = if (current) cs.onSecondaryContainer.copy(alpha = 0.75f) else cs.onSurfaceVariant
+            val globe = !asFile && t.isNetwork
+            if (sub.isNotBlank() || globe) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (globe) {
+                    Icon(MusicIcons.Public, contentDescription = "Network share", tint = subColor, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    Bidi.ltrLine(sub), color = subColor,
+                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Spacer(Modifier.width(8.dp))
         if (current && playing) EqBars(cs.primary)
@@ -110,7 +122,7 @@ internal fun MpTrackRow(
             Box {
                 var menuOpen by remember { mutableStateOf(false) }
                 IconButton(onClick = { menuOpen = true; AppState.touch() }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = cs.onSurfaceVariant)
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More for " + t.title, tint = cs.onSurfaceVariant)
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     if (canAdd) {
@@ -159,7 +171,8 @@ internal fun MpAlbumRow(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpe
     val cs = MaterialTheme.colorScheme
     val first = tracks.first()
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen() }.padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable(onClickLabel = "Open album") { onOpen() }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         MpArt(first, 56.dp)
@@ -167,13 +180,19 @@ internal fun MpAlbumRow(tracks: List<MusicPlayer.Track>, canPlay: Boolean, onOpe
         Column(Modifier.weight(1f)) {
             Text(Bidi.ltrLine(first.album.ifBlank { "Unknown album" }), color = cs.onSurface, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val artist = albumArtistLine(tracks)
-            Text(
-                Bidi.ltrLine((if (first.isNetwork) "\uD83C\uDF10 " else "") + "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
-                color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (first.isNetwork) {
+                    Icon(MusicIcons.Public, contentDescription = "Network share", tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    Bidi.ltrLine("${tracks.size} ${if (tracks.size == 1) "track" else "tracks"}" + if (artist.isNotBlank()) " \u00B7 $artist" else ""),
+                    color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         FilledTonalIconButton(onClick = onPlay, enabled = canPlay) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = "Play " + first.album.ifBlank { "album" })
+            Icon(MusicIcons.Play, contentDescription = "Play " + first.album.ifBlank { "album" })
         }
         MpEnqueueMenu(tracks, enabled = canPlay)
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, end = 4.dp))
@@ -195,7 +214,8 @@ internal fun MpArtistRow(name: String, tracks: List<MusicPlayer.Track>, canPlay:
     val first = tracks.first()
     val albumCount = tracks.map { it.albumId }.distinct().size
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen() }.padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable(onClickLabel = "Open artist") { onOpen() }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         MpArt(first, 56.dp)
@@ -208,7 +228,7 @@ internal fun MpArtistRow(name: String, tracks: List<MusicPlayer.Track>, canPlay:
             )
         }
         FilledTonalIconButton(onClick = onPlay, enabled = canPlay) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = "Play " + name)
+            Icon(MusicIcons.Play, contentDescription = "Play " + name)
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, end = 4.dp))
     }
@@ -219,10 +239,12 @@ internal fun MpArtistRow(name: String, tracks: List<MusicPlayer.Track>, canPlay:
 internal fun MpBackRow(backLabel: String, title: String, onBack: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onBack() }.padding(horizontal = 4.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+            .clickable(role = Role.Button, onClickLabel = "Back to $backLabel") { onBack() }
+            .padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Back", tint = cs.primary)
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null, tint = cs.primary)
         Text(backLabel, color = cs.primary, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(12.dp))
         Text(
@@ -257,21 +279,49 @@ internal fun <T> letterIndex(list: List<T>, key: ((T) -> String)?): List<Pair<St
     return out
 }
 
+/** Which of [count] equal slots a finger at [y] is over, on a bar [height] tall (clamped to the bar). */
+internal fun letterAt(y: Float, height: Int, count: Int): Int {
+    if (count <= 0 || height <= 0) return 0
+    return ((y / height) * count).toInt().coerceIn(0, count - 1)
+}
+
 /**
  * The letter bar along the side of a long list, like the fast-scroll bar of Poweramp, Musicolet and the Android contacts app:
- * tap a letter to jump to the first item that starts with it. Only letters that occur are shown; each gets an equal share of the
- * height, so it fits on any screen.
+ * tap a letter to jump to the first item that starts with it, or drag along the bar to run through the letters. Only letters that
+ * occur are shown; each gets an equal share of the height, so it fits on any screen.
  */
 @Composable
 internal fun MpLetterBar(letters: List<String>, onPick: (String) -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
+    val pick by rememberUpdatedState(onPick)
     Column(
-        modifier.width(28.dp).clip(RoundedCornerShape(14.dp)).background(cs.surfaceContainerHigh).padding(vertical = 4.dp),
+        modifier.width(28.dp).clip(MaterialTheme.shapes.small).background(cs.surfaceContainerHigh)
+            .pointerInput(letters) {
+                var last = -1
+                fun at(y: Float) {
+                    if (letters.isEmpty()) return
+                    val i = letterAt(y, size.height, letters.size)
+                    if (i != last) {
+                        last = i
+                        AppState.touch()
+                        pick(letters[i])
+                    }
+                }
+                detectVerticalDragGestures(
+                    onDragStart = { o -> last = -1; at(o.y) },
+                    onDragEnd = { last = -1 },
+                    onDragCancel = { last = -1 },
+                ) { change, _ ->
+                    change.consume()
+                    at(change.position.y)
+                }
+            }
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         letters.forEach { l ->
             Box(
-                Modifier.weight(1f).fillMaxWidth().clickable { AppState.touch(); onPick(l) },
+                Modifier.weight(1f).fillMaxWidth().clickable(onClickLabel = "Jump to $l") { AppState.touch(); onPick(l) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(l, color = cs.primary, style = MaterialTheme.typography.labelSmall, maxLines = 1, textAlign = TextAlign.Center)

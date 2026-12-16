@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -12,7 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.music.MusicPlayer
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,7 +59,10 @@ internal object MusicNav {
         if (t.folder.isNotBlank() || !t.isZemer) Target.Folder(t.folder.ifBlank { MusicPlayer.TABLET_ROOT }) else null
 }
 
-/** "Go to: Album \u00B7 Artist \u00B7 Folder" under the song in the now-playing pane. [center] in the big (landscape) pane. */
+/**
+ * "Go to: Album \u00B7 Artist \u00B7 Folder" under the song in the now-playing pane. [center] in the big (landscape) pane.
+ * Material 3 pass (Dec 16): the links keep the 48 dp touch area of a text button (they were squeezed to 32 dp).
+ */
 @Composable
 internal fun MpGoToLinks(t: MusicPlayer.Track, center: Boolean, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
@@ -72,7 +73,7 @@ internal fun MpGoToLinks(t: MusicPlayer.Track, center: Boolean, modifier: Modifi
         horizontalArrangement = if (center) Arrangement.Center else Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Go to", color = cs.onSurfaceVariant, fontSize = 12.sp)
+        Text("Go to", color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
         MpGoLink("Album", album)
         MpGoLink("Artist", MusicNav.artistOf(t))
         MpGoLink("Folder", folder)
@@ -85,6 +86,5 @@ private fun MpGoLink(label: String, target: MusicNav.Target?) {
         onClick = { if (target != null) { AppState.touch(); MusicNav.go(target) } },
         enabled = target != null,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-        modifier = Modifier.height(32.dp),
-    ) { Text(label, fontSize = 13.sp) }
+    ) { Text(label, style = MaterialTheme.typography.labelLarge) }
 }
