@@ -48,6 +48,9 @@ import java.util.Locale
 
 // Material 3 pass (Dec 16): the status lines use the theme's type roles (bodyMedium, bodySmall) instead of fixed 13 / 12 sp, counts say
 // "1 song" / "2 songs" instead of "song(s)", and the line next to Copy now takes the space left, so a long date no longer squeezes the button.
+//
+// Dec 16: "Check the NAS for missing songs" ([ZemerNasCopy.recheckNas]): CamDeck remembers which songs it copied and never asked the NAS
+// again, so files removed from the NAS by hand still counted as copied. The button asks the NAS and forgets the songs that are gone.
 
 /** "1 song" / "3 songs". */
 private fun count(n: Int, one: String, many: String): String = "$n " + if (n == 1) one else many
@@ -80,6 +83,9 @@ fun ZemerNasSettings() {
     var deleteMsg by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
     var pendingCount by remember { mutableIntStateOf(0) }
+    // Check the NAS for missing songs: what it found, and whether it is asking right now.
+    var recheckMsg by remember { mutableStateOf("") }
+    var rechecking by remember { mutableStateOf(false) }
     // After Copy now with removal on: ask Android once, when the copy finishes.
     var askAfterCopy by remember { mutableStateOf(false) }
     var askRecopy by remember { mutableStateOf(false) }
@@ -112,6 +118,24 @@ fun ZemerNasSettings() {
                 EventLog.log("ZemerNAS", "Delete request failed: " + e.javaClass.simpleName)
             } finally {
                 checking = false
+            }
+        }
+    }
+    fun recheck() {
+        if (rechecking) return
+        rechecking = true
+        recheckMsg = "Asking the NAS\u2026"
+        AppState.touch()
+        scope.launch {
+            try {
+                recheckMsg = ZemerNasCopy.recheckNas(context)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                recheckMsg = "Couldn't check the NAS (" + e.javaClass.simpleName + ")."
+                EventLog.log("ZemerNAS", "NAS recheck failed: " + e.javaClass.simpleName)
+            } finally {
+                rechecking = false
             }
         }
     }
@@ -184,6 +208,16 @@ fun ZemerNasSettings() {
                 )
             }
             if (st.text.isNotBlank()) Text(st.text, color = cs.onSurfaceVariant, style = note)
+            // Files removed from the NAS by hand: ask the NAS and forget the songs that are gone, so the next copy sends them again.
+            OutlinedButton(enabled = !st.running && !rechecking && dest.ready, onClick = { recheck() }) {
+                Text(if (rechecking) "Checking\u2026" else "Check the NAS for missing songs")
+            }
+            if (recheckMsg.isNotBlank()) Text(recheckMsg, color = cs.onSurfaceVariant, style = note)
+            Hint(
+                "CamDeck remembers every song it copied and doesn't ask the NAS again. If you removed or moved files on the NAS (the Ogg " +
+                    "files, an album folder), tap this: it asks the NAS about each copied song, forgets the ones that are gone, and the next " +
+                    "copy sends them again. Files that are still there are not touched, and nothing is written to the NAS."
+            )
             ThinDivider()
             SwitchRow(
                 "Convert to MP3",
