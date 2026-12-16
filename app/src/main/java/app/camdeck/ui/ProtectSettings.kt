@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +39,8 @@ import kotlinx.coroutines.launch
  * key, the live status, People only, the certificate, which Protect camera goes with each CamDeck camera, and adding cameras from Protect. How the strip
  * looks and behaves (side, keep time, how many, close time, one visit, UniFi against the tablet) is on the Detections page ([DetectionsSettings]), shared with
  * movement detection on this tablet; the movement-detection card and the small-second-camera card have their own pages as well.
+ *
+ * Dec 16: Remove (the API key) asks first: a saved key can't be shown again, and without it the detection strip stops.
  */
 @Composable
 fun ProtectEventsSettings(s: AppSettings) {
@@ -50,6 +53,7 @@ fun ProtectEventsSettings(s: AppSettings) {
     var hostDraft by remember(cfg.host) { mutableStateOf(cfg.host) }
     var keyDraft by remember { mutableStateOf("") }
     var testResult by remember { mutableStateOf<String?>(null) }
+    var confirmRemoveKey by remember { mutableStateOf(false) }
     SectionHeader("UniFi detections", "Optional. Shows recent detections from UniFi Protect in a strip beside the camera, like the Protect app.")
     SettingsCard {
         SwitchRow("Show UniFi detections", "Off: CamDeck doesn't connect to UniFi Protect at all.", cfg.enabled) { v ->
@@ -80,7 +84,7 @@ fun ProtectEventsSettings(s: AppSettings) {
                 Button(onClick = { ProtectPrefs.update { it.copy(apiKey = keyDraft) }; keyDraft = "" }, enabled = keyDraft.isNotBlank()) { Text("Save") }
                 if (cfg.apiKey.isNotBlank()) {
                     Spacer(Modifier.width(6.dp))
-                    TextButton(onClick = { ProtectPrefs.update { it.copy(apiKey = "") } }) { Text("Remove") }
+                    TextButton(onClick = { confirmRemoveKey = true }) { Text("Remove") }
                 }
             }
             Hint("Create a local API key on your UniFi console and paste it here. It stays on this tablet and isn't included in settings exports. Nothing else has to be set up on the console: CamDeck sends the key with every request, so it connects by itself whenever the home screen is showing (at start, after an update or reboot, and again if the connection drops).")
@@ -126,6 +130,15 @@ fun ProtectEventsSettings(s: AppSettings) {
             }
             Hint("If the console can't be reached, the strip just stays empty and it tries again later. The video isn't affected. Detections that happen while Settings is open, another app is in front or the tablet is off are not collected.")
         }
+    }
+    if (confirmRemoveKey) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveKey = false },
+            title = { Text("Remove the UniFi Protect key?") },
+            text = { Text("CamDeck stops showing UniFi detections until a key is entered again. The key can't be shown again, so create a new one on the console if you need it back. Nothing is changed on the console.") },
+            confirmButton = { TextButton(onClick = { confirmRemoveKey = false; ProtectPrefs.update { it.copy(apiKey = "") } }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { confirmRemoveKey = false }) { Text("Cancel") } },
+        )
     }
 }
 

@@ -57,6 +57,9 @@ import kotlin.coroutines.cancellation.CancellationException
  *  1. The main service (provider, model, key) - the same settings the invitation scanner always used.
  *  2. Backup keys, tried in order when the main one fails.
  *  3. Limits on invitation scans.
+ *
+ * Dec 16: deleting a backup key asks first (it was one tap, and a key can't be shown again to copy it back); the move and edit buttons of
+ * each backup say which one they are for TalkBack (they all said just "Move up", "Move down" and "Edit").
  */
 @Composable
 fun AiSettingsSection(s: AppSettings) {
@@ -95,6 +98,7 @@ private fun AiBackupsSettings(s: AppSettings) {
             if (i > 0) ThinDivider()
             val route = AiRoute("Backup ${i + 1}", b.provider, b.model, b.key)
             val rest = remember(b, restTick) { AiKeys.restingFor(route) }
+            val who = "backup ${i + 1}, ${b.provider.label}"
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -105,12 +109,12 @@ private fun AiBackupsSettings(s: AppSettings) {
                     if (rest != null) Text("Resting: $rest", color = Palette.Warn, fontSize = 12.sp)
                 }
                 IconButton(onClick = { AiKeys.move(b.id, -1) }, enabled = i > 0) {
-                    Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = Palette.TextDim)
+                    Icon(Icons.Filled.KeyboardArrowUp, "Move $who up", tint = Palette.TextDim)
                 }
                 IconButton(onClick = { AiKeys.move(b.id, 1) }, enabled = i < backups.size - 1) {
-                    Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = Palette.TextDim)
+                    Icon(Icons.Filled.KeyboardArrowDown, "Move $who down", tint = Palette.TextDim)
                 }
-                IconButton(onClick = { editing = b }) { Icon(Icons.Filled.Edit, "Edit", tint = Palette.Accent) }
+                IconButton(onClick = { editing = b }) { Icon(Icons.Filled.Edit, "Edit $who", tint = Palette.Accent) }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
@@ -139,6 +143,7 @@ private fun AiBackupDialog(initial: AiBackup, isNew: Boolean, onDismiss: () -> U
     var enabled by remember { mutableStateOf(initial.enabled) }
     var test by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     // A saved key belongs to its service: switching the service needs a new key.
     val keepOld = !isNew && provider == initial.provider
     val key = keyDraft.ifBlank { if (keepOld) initial.key else "" }
@@ -190,7 +195,7 @@ private fun AiBackupDialog(initial: AiBackup, isNew: Boolean, onDismiss: () -> U
         },
         dismissButton = {
             Row {
-                if (!isNew) TextButton(onClick = { AiKeys.remove(initial.id); onDismiss() }) {
+                if (!isNew) TextButton(onClick = { confirmDelete = true }) {
                     Icon(Icons.Filled.Delete, null, tint = Palette.Bad)
                     Text(" Delete", color = Palette.Bad)
                 }
@@ -198,6 +203,20 @@ private fun AiBackupDialog(initial: AiBackup, isNew: Boolean, onDismiss: () -> U
             }
         }
     )
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this backup key?") },
+            text = {
+                Text(
+                    "The ${initial.provider.label} key ${AiKeys.mask(initial.key)} is deleted from this tablet. A saved key can't be shown again, " +
+                        "so keep it somewhere safe (or a key backup in Settings \u2192 Backup) if you may want it back."
+                )
+            },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; AiKeys.remove(initial.id); onDismiss() }) { Text("Delete", color = Palette.Bad) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep it") } },
+        )
+    }
 }
 
 @Composable
