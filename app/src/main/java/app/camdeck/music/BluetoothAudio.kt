@@ -135,6 +135,13 @@ object BluetoothAudio {
         }
     }
 
+    /** Gives the speaker-connection helper back to Android (if there is one) and forgets it. */
+    private fun closeProxy(ctx: Context) {
+        val p = a2dp
+        a2dp = null
+        try { if (p != null) adapter(ctx)?.closeProfileProxy(BluetoothProfile.A2DP, p) } catch (_: Exception) {}
+    }
+
     /** Called when the Bluetooth page opens. */
     fun start(ctx: Context) {
         val app = ctx.applicationContext
@@ -166,8 +173,7 @@ object BluetoothAudio {
         try { adapter(app)?.cancelDiscovery() } catch (_: Exception) {}
         _scanning.value = false
         _busy.value = null
-        try { a2dp?.let { adapter(app)?.closeProfileProxy(BluetoothProfile.A2DP, it) } } catch (_: Exception) {}
-        a2dp = null
+        closeProxy(app)
     }
 
     fun refresh(ctx: Context) {
@@ -292,9 +298,12 @@ object BluetoothAudio {
             }
             BluetoothAdapter.ACTION_STATE_CHANGED -> {
                 if (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_OFF) {
-                    a2dp = null
+                    // Give the helper back rather than just dropping it (it used to stay open until the page closed), and clear a
+                    // pair or connect that was waiting: it can't finish with Bluetooth off, and the spinner stayed on.
+                    closeProxy(c.applicationContext)
                     proxyRequested = false
                     _scanning.value = false
+                    _busy.value = null
                 }
                 refresh(c)
             }
