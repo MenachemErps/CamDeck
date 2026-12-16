@@ -124,6 +124,10 @@ object ZemerLock {
  * wrapped and log the error instead. The Shabbos / Yom Tov lock comes from [ShabbosGuard.blockedNow], which never throws and falls
  * back to the plain Shabbos times itself when its full calculation fails, so it is safe to ask from every control button.
  *
+ * Only the connection in use can report that Zemer closed it. Before, releasing a connection on purpose (Retry, switching Zemer off, a
+ * reconnect) also fired its "disconnected" call a moment later, which put "Zemer closed the connection" (FAILED) over the new connection
+ * that was still being made, or over "switched off" after Zemer was turned off in Settings.
+ *
  * With "Zemer music" switched on in Settings > Diagnostics > More logging ([DebugLog]) it also writes when a song was asked for and how many
  * milliseconds it took to start, and why a read of Zemer waited or an album read was refused. Off, that costs nothing.
  */
@@ -345,7 +349,10 @@ object ZemerRemote {
     private val listener = object : MediaBrowser.Listener {
         override fun onDisconnected(controller: MediaController) {
             main.post {
-                if (browser === controller) browser = null
+                // Only the connection in use counts. A connection CamDeck released itself (Retry, switched off, a reconnect) also
+                // reports this a moment later; it used to mark the new connection, or "switched off", as failed.
+                if (browser !== controller) return@post
+                browser = null
                 fail("Zemer closed the connection. Open the Zemer app once, then press Retry.")
             }
         }
