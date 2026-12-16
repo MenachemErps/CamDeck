@@ -512,7 +512,11 @@ private fun ZemerSearchTab(cfg: ZemerConfig, canPlay: Boolean, seed: String?, on
     }
 }
 
-/** The folder [parent]: albums, playlists, or what is inside one. A folder opens; a song plays through the music player. */
+/**
+ * The folder [parent]: albums, playlists, or what is inside one. A folder opens; a song plays through the music player. An item that
+ * is both (an album Zemer can also play as a whole) plays when music may play, and opens during the Shabbos / Yom Tov lock, so it can
+ * still be looked through instead of only answering with the lock message.
+ */
 @Composable
 private fun ZemerFolder(
     parent: String, empty: String, retry: Int, onRetry: () -> Unit, canPlay: Boolean,
@@ -524,7 +528,7 @@ private fun ZemerFolder(
             items(items, key = { it.id }) { it0 ->
                 ZemerRow(
                     it0.title, it0.subtitle, it0.iconUri, enabled = it0.browsable || canPlay,
-                    onClick = { if (it0.browsable && !it0.playable) onOpen(it0) else onResult(MusicPlayer.playZemerMedia(it0.id)) }
+                    onClick = { if (it0.browsable && (!it0.playable || !canPlay)) onOpen(it0) else onResult(MusicPlayer.playZemerMedia(it0.id)) }
                 )
             }
         }
