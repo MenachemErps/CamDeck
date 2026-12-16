@@ -10,7 +10,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,7 +21,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.music.MusicPlayer
 
 /** One subfolder in the music browser: its name, full path, the songs anywhere inside it, and how many folders are directly in it. */
@@ -211,24 +209,24 @@ internal fun folderContents(f: MusicFolder): String {
 }
 
 /**
- * A folder row, like a PC's file manager: a folder symbol (the places at the top, This tablet and the network shares, keep their
- * own icon), the folder's name, and what is inside it.
+ * A folder row, like a PC's file manager: a folder icon (the places at the top keep their own: a house for This tablet, a globe for
+ * a network share), the folder's name, and what is inside it. Material 3 pass (Dec 16): the folder is a Material Symbol in the
+ * theme's colours (it was an emoji), and a share has the globe (it had the Share icon, which means "send to").
  */
 @Composable
 fun MusicFolderRow(f: MusicFolder, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.medium
-    val topIcon = when {
-        f.path.contains('/') -> null
-        f.name.startsWith(NETWORK_MARKER) -> Icons.Filled.Share
+    val icon = when {
+        f.path.contains('/') -> MusicIcons.Folder
+        f.name.startsWith(NETWORK_MARKER) -> MusicIcons.Public
         f.name == MusicPlayer.TABLET_ROOT -> Icons.Filled.Home
-        else -> null
+        else -> MusicIcons.Folder
     }
     Row(Modifier.fillMaxWidth().clip(shape).clickable(role = Role.Button, onClickLabel = "Open folder", onClick = onOpen)
         .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(44.dp).clip(shape).background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
-            if (topIcon != null) Icon(topIcon, null, Modifier.size(22.dp), tint = colors.onSecondaryContainer)
-            else Text("\uD83D\uDCC1", fontSize = 22.sp)
+            Icon(icon, null, Modifier.size(22.dp), tint = colors.onSecondaryContainer)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
