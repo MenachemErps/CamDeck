@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.Process
 import android.os.SystemClock
+import app.camdeck.util.EventLog
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -46,6 +47,12 @@ import java.nio.ByteOrder
  * size ([noAudioText]) and, from its first bytes, what kind of file it looks like ([AudioSniff]). Many songs failed that way in one second
  * each in a Recopy as MP3 run, and the bare message could not say whether the files are empty, cut short, not Ogg at all, or in a form
  * this tablet's extractor doesn't read.
+ *
+ * Dec 16 (later): the log then showed the failing files are 1 to 8 MB, so not empty or cut short, and that the extractor found NO tracks in
+ * them. The extractor is first given the song's address ([Uri]); when that finds no audio track it is tried again with a file descriptor
+ * of the same song, and then with a copy of the song in the app's cache folder ([findAudio]). A song that opens one of those ways is
+ * converted as usual (and the log says which way it was); one that opens none still ends as "there is no audio in the file", now saying
+ * all three ways were tried. This is a guess at a cause, not a known one: it only acts on songs that would have failed anyway.
  */
 object Mp3Convert {
     /** The song couldn't be turned into an MP3. The copy then copies the original file instead. [encoder] is true when the cause is the encoder library. */
@@ -65,8 +72,12 @@ object Mp3Convert {
     private const val BUILDER = "com.naman14.androidlame.LameBuilder"
     private const val LAME = "com.naman14.androidlame.AndroidLame"
 
+    /** How many songs opened a second or third way get a line in the log in one run of the app (so the log isn't flooded). */
+    private const val RESCUE_LOGS = 5
+
     @Volatile private var probed = false
     @Volatile private var probeResult: String? = null
+    @Volatile private var rescueLogged = 0
 
     /** null when the encoder library is in the app and starts; else a short reason. Asked once for each run of the app. */
     fun problem(): String? {
@@ -152,25 +163,93 @@ object Mp3Convert {
         }
     }
 
+    /** The audio track [extractor] found, already selected, with the types of every track it saw; both empty when there is none. */
+    private class Found(val format: MediaFormat?, val seen: List<String>)
+
+    private fun scan(extractor: MediaExtractor): Found {
+        val seen = ArrayList<String>()
+        for (i in 0 until extractor.trackCount) {
+            val f = extractor.getTrackFormat(i)
+            val type = f.getString(MediaFormat.KEY_MIME) ?: ""
+            seen += type.ifBlank { "unknown" }
+            if (type.startsWith("audio/")) {
+                extractor.selectTrack(i)
+                return Found(f, seen)
+            }
+        }
+        return Found(null, seen)
+    }
+
+    /** Which way the extractor was given the song. */
+    private enum class Way(val text: String) { ADDRESS("its address"), DESCRIPTOR("a file descriptor"), COPY("a copy in the cache") }
+
+    /** What [findAudio] opened: the extractor to read from, the audio track, the way that worked, and the copy to delete afterwards (if one was made). */
+    private class Opened(val extractor: MediaExtractor, val found: Found, val way: Way, val copy: File?)
+
+    /**
+     * Opens [source] for reading its audio. First by its address, as always. When that finds no audio track the song is tried again through
+     * a file descriptor ([ContentResolver.openAssetFileDescriptor]), and then from a copy in the app's cache folder; the first way that finds an
+     * audio track wins. Only a song that found no audio the first way goes further, so a song that opened before behaves exactly as before.
+     * When no way finds audio the last extractor is returned with `found.format == null`. The caller releases [Opened.extractor] and deletes
+     * [Opened.copy]. Never throws for a song that can't be read (that is a [Failed] by the caller); an extractor is never left open on an error.
+     */
+    private fun findAudio(context: Context, source: Uri): Opened {
+        var extractor = MediaExtractor()
+        extractor.setDataSource(context, source, null)
+        var found = scan(extractor)
+        if (found.format != null) return Opened(extractor, found, Way.ADDRESS, null)
+
+        // The next way: a new extractor for each, so a half-open one never carries over. [extractor] is the last one tried.
+        fun again(way: Way, open: (MediaExtractor) -> Unit): Boolean {
+            val next = MediaExtractor()
+            try {
+                open(next)
+            } catch (_: Exception) {
+                try { next.release() } catch (_: Throwable) {}
+                return false
+            }
+            try { extractor.release() } catch (_: Throwable) {}
+            extractor = next
+            found = scan(next)
+            return found.format != null
+        }
+
+        val viaDescriptor = again(Way.DESCRIPTOR) { ex ->
+            val afd = context.contentResolver.openAssetFileDescriptor(source, "r") ?: throw IOException("no descriptor")
+            afd.use { ex.setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+        }
+        if (viaDescriptor) return Opened(extractor, found, Way.DESCRIPTOR, null)
+
+        var copy: File? = null
+        val viaCopy = again(Way.COPY) { ex ->
+            val f = File(context.cacheDir, "mp3src_" + System.nanoTime())
+            copy = f
+            val ins = context.contentResolver.openInputStream(source) ?: throw IOException("can't open")
+            ins.use { i -> FileOutputStream(f).use { o -> i.copyTo(o, 64 * 1024) } }
+            ex.setDataSource(f.path)
+        }
+        if (viaCopy) return Opened(extractor, found, Way.COPY, copy)
+        try { copy?.delete() } catch (_: Exception) {}
+        return Opened(extractor, found, Way.COPY, null)
+    }
+
     private fun decodeAndEncode(context: Context, source: Uri, tag: Id3Tag.Fields, cover: ByteArray?, out: File, cancelled: () -> Boolean) {
-        val extractor = MediaExtractor()
+        var extractor: MediaExtractor? = null
+        var copy: File? = null
         var codec: MediaCodec? = null
         var pump: Pump? = null
         try {
-            extractor.setDataSource(context, source, null)
-            var found: MediaFormat? = null
-            val seen = ArrayList<String>()
-            for (i in 0 until extractor.trackCount) {
-                val f = extractor.getTrackFormat(i)
-                val type = f.getString(MediaFormat.KEY_MIME) ?: ""
-                seen += type.ifBlank { "unknown" }
-                if (type.startsWith("audio/")) {
-                    extractor.selectTrack(i)
-                    found = f
-                    break
-                }
+            val opened = findAudio(context, source)
+            extractor = opened.extractor
+            copy = opened.copy
+            val format = opened.found.format
+                ?: throw Failed(noAudioText(context, source, opened.extractor.trackCount, opened.found.seen) +
+                    "; also tried it through a file descriptor and from a copy in the cache")
+            if (opened.way != Way.ADDRESS && rescueLogged < RESCUE_LOGS) {
+                rescueLogged++
+                EventLog.log("ZemerNAS", "A song found no audio by its address and opened through " + opened.way.text)
             }
-            val format = found ?: throw Failed(noAudioText(context, source, extractor.trackCount, seen))
+            val ex = opened.extractor
             val mime = format.getString(MediaFormat.KEY_MIME) ?: throw Failed("unknown audio type")
             var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
@@ -196,13 +275,13 @@ object Mp3Convert {
                         val i = dec.dequeueInputBuffer(POLL_US)
                         if (i >= 0) {
                             val buf = dec.getInputBuffer(i) ?: throw Failed("no decoder input buffer")
-                            val n = extractor.readSampleData(buf, 0)
+                            val n = ex.readSampleData(buf, 0)
                             if (n < 0) {
                                 dec.queueInputBuffer(i, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
-                                dec.queueInputBuffer(i, 0, n, extractor.sampleTime, 0)
-                                extractor.advance()
+                                dec.queueInputBuffer(i, 0, n, ex.sampleTime, 0)
+                                ex.advance()
                             }
                             lastProgress = SystemClock.uptimeMillis()
                         }
@@ -241,7 +320,8 @@ object Mp3Convert {
             try { pump?.close() } catch (_: Throwable) {}
             try { codec?.stop() } catch (_: Throwable) {}
             try { codec?.release() } catch (_: Throwable) {}
-            try { extractor.release() } catch (_: Throwable) {}
+            try { extractor?.release() } catch (_: Throwable) {}
+            try { copy?.delete() } catch (_: Throwable) {}
         }
     }
 
