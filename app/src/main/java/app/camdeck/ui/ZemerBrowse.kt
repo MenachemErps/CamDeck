@@ -6,18 +6,25 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -28,7 +35,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.music.MusicPlayer
 import app.camdeck.music.ShabbosGuard
@@ -47,6 +53,12 @@ import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+
+// Material 3 pass (Dec 16): the Shabbos / Yom Tov lock is the same lock banner as the player's (a lock on the tertiary container; it
+// was a candle emoji on the error container), Back is an arrow icon button (it was a "\u2039 Back" text button), the Approve chips show
+// a check while on and the artist chips in Search a check or a plus icon (they were text glyphs), the view chips scroll when they don't
+// fit, rows that can't play during the lock are dimmed like the library's, the search box has a search icon, Play all, Unlock and Lock
+// have their icons, and a song without a picture shows the music-note icon.
 
 private class ZemerNode(val id: String, val title: String, val pic: String)
 
@@ -154,20 +166,35 @@ fun ZemerBrowser(modifier: Modifier) {
                     OutlinedButton(onClick = { ZemerLibrary.refreshNow() }, enabled = !sync.syncing) { Text(if (sync.syncing) "Syncing\u2026" else "Sync") }
                     OutlinedButton(onClick = { message = ZemerApp.open(context).orEmpty() }) { Text("Open Zemer") }
                     Spacer(Modifier.weight(1f))
-                    FilledTonalButton(onClick = { ZemerLock.lock(); ZemerRemote.enforce() }) { Text("Lock") }
+                    FilledTonalButton(onClick = { ZemerLock.lock(); ZemerRemote.enforce() }) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                        Text("Lock")
+                    }
                 } else {
                     OutlinedButton(onClick = {
                         if (cfg.hasPin) askPin = true else message = "Set a Zemer PIN first: Settings \u2192 Music \u2192 Zemer."
-                    }) { Text("Unlock") }
+                    }) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                        Text("Unlock")
+                    }
                 }
             }
         }
         shabbos?.let { w ->
-            Surface(shape = MaterialTheme.shapes.large, color = cs.errorContainer, contentColor = cs.onErrorContainer, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                Text(
-                    "\uD83D\uDD6F\uFE0F Music is locked for Shabbos / Yom Tov until ${ZemerRemote.whenText(w.end)}. Nothing here plays until then.",
-                    Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium
-                )
+            Surface(
+                shape = MaterialTheme.shapes.medium, color = cs.tertiaryContainer, contentColor = cs.onTertiaryContainer,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+            ) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Music is locked for Shabbos / Yom Tov until ${ZemerRemote.whenText(w.end)}. Nothing here plays until then.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
         }
         if (message.isNotBlank()) Text(message, color = Palette.Warn, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
@@ -178,7 +205,10 @@ fun ZemerBrowser(modifier: Modifier) {
                 !cfg.enabled || st.link != ZemerRemote.Link.CONNECTED -> ZemerStatusCard(st, cfg.enabled) { ZemerRemote.retry(context) }
                 !unlocked -> ZemerLockedInfo(cfg.approved)
                 else -> Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         BROWSE_TABS.forEachIndexed { i, label ->
                             FilterChip(selected = tab == i, onClick = { tab = i; stack = emptyList() }, label = { Text(label) })
                         }
@@ -211,7 +241,7 @@ fun ZemerBrowser(modifier: Modifier) {
                         }
                         else -> Column(Modifier.fillMaxSize()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { stack = stack.dropLast(1) }) { Text("\u2039 Back") }
+                                ZemerBackButton { stack = stack.dropLast(1) }
                                 Text(Bidi.ltrLine(top.title), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             ZemerFolder(
@@ -256,7 +286,7 @@ private fun ZemerBody(load: ZemerLoad, empty: String, onRetry: () -> Unit, conte
             OutlinedButton(onClick = onRetry) { Text("Try again") }
         }
         is ZemerLoad.Ok -> if (load.items.isEmpty()) {
-            Text(empty, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
+            Text(empty, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
         } else {
             content(load.items)
         }
@@ -266,6 +296,25 @@ private fun ZemerBody(load: ZemerLoad, empty: String, onRetry: () -> Unit, conte
 @Composable
 private fun ZemerLabel(text: String) {
     Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 4.dp))
+}
+
+/** Back one level: an arrow icon button with a spoken label, like the library's back row. */
+@Composable
+private fun ZemerBackButton(onBack: () -> Unit) {
+    IconButton(onClick = onBack) {
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Back", tint = MaterialTheme.colorScheme.primary)
+    }
+}
+
+/** Approve / Approved as a Material 3 filter chip: a check while the artist is approved. */
+@Composable
+private fun ApproveChip(approved: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = approved, onClick = onClick, label = { Text(if (approved) "Approved" else "Approve") },
+        leadingIcon = if (approved) {
+            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
+        } else null
+    )
 }
 
 // ---------------------------------------------------------------- screens
@@ -329,7 +378,7 @@ private fun ZemerArtistsTab(
             ZemerRow(
                 a.name, if (a.byName) "Tap to search for their songs" else "", a.thumb,
                 onClick = { if (a.byName) onSearch(a.name) else onOpen(ZemerRemote.ARTISTS + "/" + a.id, a.name, a.thumb) },
-                trailing = { FilterChip(selected = true, onClick = { ZemerPrefs.unapprove(a.id) }, label = { Text("Approved") }) }
+                trailing = { ApproveChip(true) { ZemerPrefs.unapprove(a.id) } }
             )
         }
         item(key = "h-lib") { ZemerLabel("In the Zemer app's own library") }
@@ -356,16 +405,12 @@ private fun ZemerArtistsTab(
                             z.title, z.subtitle, z.iconUri,
                             onClick = { if (isArtistFolder(z.id)) onOpen(z.id, z.title, z.iconUri) },
                             trailing = {
-                                FilterChip(
-                                    selected = isOk,
-                                    onClick = {
-                                        if (isOk) {
-                                            ZemerPrefs.unapprove(artistId)
-                                            ZemerPrefs.unapproveName(z.title)
-                                        } else ZemerPrefs.approve(ZemerArtist(artistId, z.title, z.iconUri))
-                                    },
-                                    label = { Text(if (isOk) "Approved" else "Approve") }
-                                )
+                                ApproveChip(isOk) {
+                                    if (isOk) {
+                                        ZemerPrefs.unapprove(artistId)
+                                        ZemerPrefs.unapproveName(z.title)
+                                    } else ZemerPrefs.approve(ZemerArtist(artistId, z.title, z.iconUri))
+                                }
                             }
                         )
                     }
@@ -407,6 +452,7 @@ private fun ZemerSearchTab(cfg: ZemerConfig, canPlay: Boolean, seed: String?, on
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 6.dp)) {
             OutlinedTextField(
                 q, { q = it; SearchMemory.query = it; AppState.touch() }, label = { Text("Search Zemer: artist, album or song") }, singleLine = true,
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 modifier = Modifier.weight(1f),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { go++ })
             )
@@ -428,7 +474,7 @@ private fun ZemerSearchTab(cfg: ZemerConfig, canPlay: Boolean, seed: String?, on
                 if (songs.isEmpty()) {
                     Text(
                         "Nothing found for \"" + q.trim() + "\". Zemer may leave out artists that aren't on its own approved list; if you expected results, open Zemer, let it sync, and try again.",
-                        color = cs.onSurfaceVariant, modifier = Modifier.padding(8.dp)
+                        color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp)
                     )
                 } else {
                     val names = songs.flatMap { splitCredit(it.subtitle) }.distinctBy { ZemerRules.normalize(it) }.take(16)
@@ -441,7 +487,14 @@ private fun ZemerSearchTab(cfg: ZemerConfig, canPlay: Boolean, seed: String?, on
                                     FilterChip(
                                         selected = on,
                                         onClick = { if (on) ZemerPrefs.unapproveName(n) else ZemerPrefs.approve(ZemerArtist.byName(n)) },
-                                        label = { Text(Bidi.ltrLine(n) + if (on) "  \u2713" else "  +") }
+                                        label = { Text(Bidi.ltrLine(n)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (on) Icons.Filled.Check else Icons.Filled.Add,
+                                                contentDescription = if (on) "Approved" else "Approve",
+                                                modifier = Modifier.size(FilterChipDefaults.IconSize)
+                                            )
+                                        }
                                     )
                                 }
                             })
@@ -487,17 +540,19 @@ private fun ZemerArtistPage(
     val load = rememberZemerChildren(ZemerRemote.ARTISTS + "/" + artist.id, retry)
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("\u2039 Back") }
+            ZemerBackButton(onBack)
             Text(Bidi.ltrLine(artist.name), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            FilterChip(selected = isApprovedArtist, onClick = onToggleApprove, label = { Text(if (isApprovedArtist) "Approved" else "Approve") })
+            ApproveChip(isApprovedArtist, onToggleApprove)
         }
         ZemerBody(load, "No songs found for this artist in Zemer's library. Try Search.", onRetry) { all ->
             val songs = all.filter { it.playable }
             if (songs.isEmpty()) {
-                Text("No songs here.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
+                Text("No songs here.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
             } else {
                 Column(Modifier.fillMaxSize()) {
                     Button(onClick = { onResult(MusicPlayer.playZemerMedia(songs.first().id)) }, enabled = canPlay, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        Icon(MusicIcons.Play, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
                         Text("Play all")
                     }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
@@ -511,10 +566,12 @@ private fun ZemerArtistPage(
 
 // ---------------------------------------------------------------- pieces
 
+/** A row of a Zemer list. One that can't be used right now (a song during the lock) is dimmed, like the library's rows. */
 @Composable
 private fun ZemerRow(title: String, subtitle: String, pic: String, enabled: Boolean = true, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.5f).padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ZemerPic(pic, 52.dp)
@@ -533,9 +590,9 @@ private fun ZemerPic(uri: String, size: Dp) {
     val cs = MaterialTheme.colorScheme
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(48, 400)
     val bmp by produceState<Bitmap?>(null, uri, px) { value = ZemerArt.load(context, uri, px) }
-    Box(Modifier.size(size).clip(RoundedCornerShape(12.dp)).background(cs.primaryContainer), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).clip(MaterialTheme.shapes.small).background(cs.primaryContainer), contentAlignment = Alignment.Center) {
         val b = bmp
         if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text("\u266A", color = cs.onPrimaryContainer, fontSize = 22.sp)
+        else Icon(MusicIcons.Note, contentDescription = null, tint = cs.onPrimaryContainer, modifier = Modifier.size(size * 0.45f))
     }
 }
