@@ -120,6 +120,11 @@ dependencies {
     // Music from network shares: SMB2/SMB3 client (github.com/hierynomus/smbj)
     implementation("com.hierynomus:smbj:0.15.0")                     // Apache-2.0
 
+    // Zemer copy, optional "Convert to MP3": the LAME MP3 encoder (wrapper from JitPack, see settings.gradle.kts). Its classes are
+    // reached by name at run time (music/Mp3Convert.kt), so the app still builds and runs if it is ever removed; the copy then keeps
+    // the original files.
+    implementation("com.github.naman14:TAndroidLame:1.1")            // LAME: LGPL
+
     // UniFi detections (optional): WebSocket + HTTPS client for the console's local Protect API
     implementation("com.squareup.okhttp3:okhttp:4.12.0")             // Apache-2.0
 

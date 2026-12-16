@@ -147,7 +147,7 @@ fun ZemerNasSettings() {
             SwitchRow(
                 "Convert to MP3",
                 "Makes each song a 256 kbps MP3 with its title, artist, album, track number and cover inside, so any player shows them. " +
-                    "Songs already copied stay as they are. A song that can't be converted is copied as it is. Slower: about a song a minute.",
+                    "Songs already copied stay as they are. A song that can't be converted is copied as it is. Slower than a plain copy.",
                 cfg.mp3,
             ) { v -> ZemerNasCopy.update { it.copy(mp3 = v) } }
             ThinDivider()
