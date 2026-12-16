@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
@@ -178,6 +179,7 @@ internal fun StatTiles(stats: List<Pair<String, String>>, size: TileSize = TileS
  * height), then the sideways hourly strip and the daily list.
  *
  * Dec 14: what falls is named for what it is (Snow, Ice, Hail, Rain), not always "Rain"; snow days show their snow depth.
+ * Dec 16: a daily row ends in a chevron icon (it was a text glyph).
  */
 @Composable
 fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
@@ -291,7 +293,7 @@ fun WeatherDetailDialog(s: AppSettings, w: Weather, onDismiss: () -> Unit) {
                                         if (end > 0f) Spacer(Modifier.weight(end))
                                     }
                                 }
-                                Text("\u203A", color = colors.onSurfaceVariant, style = type.titleLarge)
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = colors.onSurfaceVariant)
                             }
                         }
                     }
@@ -507,7 +509,7 @@ private fun DayDetails(day: LocalDate, holidays: List<HolidayItem>, events: List
         FlowRowSimple(listOf<@Composable () -> Unit>(
             { FilterChip(selected = showZ, onClick = { showZ = !showZ }, label = { Text(if (hebrewZ) "\u05D6\u05DE\u05E0\u05D9\u05DD" else "Zmanim") }) },
             { TextButton(onClick = onScan) { InviteScanIcon(20.dp); Spacer(Modifier.width(4.dp)); Text("Scan") } },
-            { TextButton(onClick = onAdd) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("Add event") } }
+            { TextButton(onClick = onAdd) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Add event") } }
         ))
         if (showZ) {
             val have = zDay?.entries?.map { it.key }.orEmpty().toSet()
