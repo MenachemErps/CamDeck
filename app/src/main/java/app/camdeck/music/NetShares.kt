@@ -97,7 +97,7 @@ data class NetShare(
  *    says so, so a folder that looks short on the tablet is explained.
  *
  * Songs are listed by their tags once they have been read ([NetTags]), like other music players, and keep their file name for the
- * PC-style folder view.
+ * PC-style folder view. Tags read after a scan are put into the songs already listed with [retag], without asking the share again.
  */
 object NetShares {
     private const val KEY_ALIAS = "camdeck_smb"
@@ -385,6 +385,26 @@ object NetShares {
             albumArtist = albumArtist,
             file = name,
         )
+    }
+
+    /**
+     * [tracks] again, with the tags just read for the songs in [remotes] ([NetTags]), worked out on the tablet: the share isn't
+     * asked. The address of a network song holds the share and the path on it, which is everything a scan would have used, so a
+     * song comes out exactly as the next scan would list it. Songs not in [remotes], tablet songs and songs of a share that was
+     * removed stay as they are. Before, showing new tags meant scanning every share again over the network.
+     */
+    fun retag(tracks: List<MusicPlayer.Track>, remotes: Set<String>): List<MusicPlayer.Track> {
+        if (remotes.isEmpty()) return tracks
+        val byId = _shares.value.associateBy { it.id }
+        return tracks.map { t ->
+            if (!t.isNetwork || t.remote !in remotes) return@map t
+            val tags = NetTags.latest(t.remote) ?: return@map t
+            val u = Uri.parse(t.remote)
+            val s = byId[u.authority] ?: return@map t
+            val segs = u.pathSegments
+            if (segs.isNullOrEmpty()) return@map t
+            trackFor(s, segs.joinToString("\\"), segs.dropLast(1).joinToString("\\"), segs.last(), t.remote, tags)
+        }
     }
 
     private fun walk(

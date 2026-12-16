@@ -17,10 +17,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -32,6 +30,9 @@ import java.util.concurrent.ConcurrentHashMap
  * A file on a network share that Android's MediaMetadataRetriever can read at any position. Reads are paced like the other
  * background downloads ([NetBudget.bulk]). [limit] caps the bytes read in total for one file (not the position), so a tag at the
  * end of a file (M4A) can still be reached, while a damaged file can never pull the whole song.
+ *
+ * Android's reader only reports "couldn't read the file", so what went wrong is kept here: [readError] (the share failed while
+ * reading) and [limitHit] (the cap was reached), so the caller can tell a flaky network or a very big tag from a file that has no tags.
  */
 internal class SmbMediaSource(
     private val f: com.hierynomus.smbj.share.File,
@@ -40,18 +41,28 @@ internal class SmbMediaSource(
 ) : MediaDataSource() {
     private var used = 0L
 
+    @Volatile var readError: Exception? = null
+        private set
+    @Volatile var limitHit = false
+        private set
+
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
         if (position >= length) return -1
         if (size <= 0) return 0
-        if (used >= limit) throw IOException("read limit reached")
+        if (used >= limit) {
+            limitHit = true
+            throw IOException("read limit reached")
+        }
         val want = minOf(size.toLong(), length - position, NetBudget.CHUNK.toLong()).toInt()
         NetBudget.bulk.acquireBlocking(want)
         // Android's native reader expects an IOException; anything else from the SMB library is passed on as one.
         val n = try {
             f.read(buffer, position, offset, want)
         } catch (e: IOException) {
+            readError = e
             throw e
         } catch (e: Exception) {
+            readError = e
             throw IOException(e.message ?: "network read failed", e)
         }
         if (n <= 0) return -1
@@ -71,7 +82,9 @@ internal class SmbMediaSource(
  *
  *  - A share scan ([NetShares.scanAll]) uses the tags already read. Files that are new or changed (by size and date) are read
  *    afterwards in the background, one at a time, at the shared background pace, waiting while the cameras settle.
- *  - Every [ROUND] files (and at the end) the library is loaded again so the new tags show.
+ *  - Every [ROUND] files (and at the end) the songs just read are shown with their tags ([MusicPlayer.applyNetworkTags]). That
+ *    happens on the tablet: the shares aren't listed again. Before, each round scanned every share again over the network, so the
+ *    first reading of a big library listed every folder of every share dozens of times, next to the live cameras.
  *  - What was read is kept on the tablet ([FILE]), so each file is read once. A file without readable tags is remembered as
  *    having none (it shows by its file name, as before) until it changes.
  *  - [embeddedPicture]: the cover inside a file, used by [MusicCache] when the album folder has no picture.
@@ -80,6 +93,11 @@ internal class SmbMediaSource(
  *  - A file the server won't open (no permission, locked, deleted since the scan) is remembered as having no tags and the
  *    reading goes on. Before, it stopped all reading and dropped the list; files come in the same order every scan, so one such
  *    file meant no song after it ever got its tags.
+ *  - A read that fails on the network part-way through a file is a network failure, not "no tags": the connection is renewed and
+ *    the file read again, and if it still fails the reading stops for this round (the next scan queues it again). Before, such a
+ *    file was remembered as having no tags for good (until it changed), so it showed by its file name.
+ *  - A file whose tags are bigger than the usual cap (a large cover inside an MP3) is read once more with a higher cap before
+ *    it counts as having none.
  *  - A connection that went stale is renewed once before the reading stops for this round.
  *  - Songs queued just as the reader was finishing are no longer left waiting for the next scan.
  *  - An unexpected error in the background reader (for example while the library reloads) is written to Settings \u2192
@@ -123,6 +141,9 @@ object NetTags {
     /** The tags of [remote] when they were read from this version of the file (same size and date), else null. */
     fun lookup(remote: String, size: Long, modified: Long): Tags? =
         cache[remote]?.takeIf { it.size == size && it.modified == modified }?.tags
+
+    /** The tags last read for [remote], whatever version of the file they came from. For songs whose tags were just read. */
+    internal fun latest(remote: String): Tags? = cache[remote]?.tags
 
     private fun file(ctx: Context) = File(ctx.filesDir, FILE)
 
@@ -205,12 +226,12 @@ object NetTags {
     }
 
     private suspend fun drain(ctx: Context) {
-        var round = 0
         var total = 0
         var withTags = 0
+        val readNow = LinkedHashSet<String>()
         while (true) {
             val p = next() ?: break
-            if (round % 25 == 0) NetBudget.awaitQuiet()
+            if (readNow.size % 25 == 0) NetBudget.awaitQuiet()
             val t = try {
                 readOne(p)
             } catch (e: CancellationException) {
@@ -224,19 +245,19 @@ object NetTags {
                 break
             }
             cache[p.remote] = Entry(p.size, p.modified, t)
-            round++
+            readNow += p.remote
             total++
             if (t.hasAny) withTags++
-            if (round >= ROUND) {
+            if (readNow.size >= ROUND) {
                 save(ctx)
-                reload(ctx)
-                round = 0
+                show(ctx, readNow.toSet())
+                readNow.clear()
             }
         }
         if (total == 0) return
         save(ctx)
         EventLog.log("Music", "Read the tags of $total network songs ($withTags had tags)")
-        if (round > 0) reload(ctx)
+        if (readNow.isNotEmpty()) show(ctx, readNow.toSet())
     }
 
     /**
@@ -261,17 +282,16 @@ object NetTags {
     }
 
     /**
-     * Shows the new tags: the shares' folders are listed again (the tags come from the tablet, so this is quick). A failure here only
-     * means the new tags show at the next reload; the reading goes on.
+     * Shows the new tags of [remotes] in the library, worked out on the tablet ([MusicPlayer.applyNetworkTags]). A failure here only
+     * means the new tags show at the next library load; the reading goes on.
      */
-    private suspend fun reload(ctx: Context) {
+    private suspend fun show(ctx: Context, remotes: Set<String>) {
         try {
-            withTimeoutOrNull(10 * 60_000L) { MusicPlayer.loading.first { !it } }
-            withContext(Dispatchers.Main) { MusicPlayer.loadLibrary(ctx, force = true) }
+            withContext(Dispatchers.Main) { MusicPlayer.applyNetworkTags(ctx, remotes) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            EventLog.log("Music", "Couldn't reload the library after reading tags: ${e.javaClass.simpleName}")
+            EventLog.log("Music", "Couldn't show the new tags in the library: ${e.javaClass.simpleName}")
         }
     }
 
@@ -294,18 +314,28 @@ object NetTags {
         return if (d in 1..99) d * 1000 + t else t
     }
 
-    /** The tags of one file. Throws when the share can't be reached; a file that can't be read gives empty tags. */
-    private fun readTags(disk: DiskShare, path: String): Tags {
+    /**
+     * The tags of one file. Throws when the share can't be reached or fails while the file is read; a file that can't be read gives
+     * empty tags. A file whose tags don't fit the usual cap is read once more with the higher one.
+     */
+    private fun readTags(disk: DiskShare, path: String): Tags =
+        readTagsWith(disk, path, TAG_LIMIT) ?: readTagsWith(disk, path, PICTURE_LIMIT) ?: Tags()
+
+    /** [readTags] with a read cap of [limit] bytes; null when the cap was reached before the tags were read. */
+    private fun readTagsWith(disk: DiskShare, path: String, limit: Long): Tags? {
         val f = openRead(disk, path)
         try {
             val length = f.fileInformation.standardInformation.endOfFile
+            val src = SmbMediaSource(f, length, limit)
             val mmr = MediaMetadataRetriever()
             try {
                 try {
-                    mmr.setDataSource(SmbMediaSource(f, length, TAG_LIMIT))
+                    mmr.setDataSource(src)
                 } catch (_: Exception) {
+                    // The share failed part-way: a network problem, not a file without tags.
+                    src.readError?.let { throw (it as? IOException) ?: IOException(it.message ?: "network read failed", it) }
                     if (!disk.isConnected) throw IOException("disconnected")
-                    return Tags()
+                    return if (src.limitHit) null else Tags()
                 }
                 fun tag(k: Int): String = (mmr.extractMetadata(k) ?: "").trim()
                 return Tags(
