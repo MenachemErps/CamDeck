@@ -760,10 +760,11 @@ fun MonthCalendarCard(s: AppSettings, compact: Boolean, modifier: Modifier) {
     }
 }
 
+/** The month arrows are 48 dp (they were 44, under the usual minimum touch area); "Today" is a text button. */
 @Composable
 internal fun NavText(label: String, onClick: () -> Unit) {
     when (label) {
-        "\u2039", "\u203A" -> FilledTonalIconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
+        "\u2039", "\u203A" -> FilledTonalIconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
             val previous = label == "\u2039"
             Icon(if (previous) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 if (previous) "Previous month" else "Next month")
@@ -779,6 +780,7 @@ private const val PAST_HOLIDAY_FADE = 0.8f
  * Filled tonal day: today uses its own color ([TintSlot.CAL_TODAY], the primary container by default), holidays the holiday color
  * ([TintSlot.CAL_DAYS], the tertiary container by default) and Shabbos its own ([TintSlot.CAL_SHABBOS], a soft shade of the text color by default).
  * All three can be changed in Settings \u2192 Display \u2192 Colors, color and strength. No outlines.
+ * The Hebrew day under the number is 11 sp (it was 10, under the usual minimum for small text).
  */
 @Composable
 private fun DayCell(cell: MonthCell?, shabbos: Boolean, today: LocalDate, holidays: List<HolidayItem>?, hasEvent: Boolean,
@@ -821,7 +823,7 @@ private fun DayCell(cell: MonthCell?, shabbos: Boolean, today: LocalDate, holida
                     Text("${cell.date.dayOfMonth}", color = if (isToday) colors.onPrimary else ink,
                         fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                 }
-                Text(heb, color = ink.copy(alpha = 0.75f), fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false,
+                Text(heb, color = ink.copy(alpha = 0.75f), fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1, softWrap = false,
                     overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -928,10 +930,11 @@ fun AgendaCard(compact: Boolean, modifier: Modifier) {
     }
 }
 
+/** A row of the Coming-up list: at least 48 dp tall (it was about 36), so it is easy to hit; the list scrolls, so no event is lost. */
 @Composable
 private fun EventRow(ev: CalEvent, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable(onClickLabel = "Open event details", onClick = onClick)
-        .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        .heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(4.dp).height(28.dp).background(Color(ev.color or 0xFF000000.toInt()), RoundedCornerShape(2.dp)))
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
