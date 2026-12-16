@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -24,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.data.KeyVault
 import app.camdeck.data.KeyVaultCrypto
@@ -43,6 +44,9 @@ private const val MAX_FILE_BYTES = 1_000_000
  * Drive, a USB stick. What is in it and how it is locked: docs/secrets.md.
  *
  * A warning line appears only when the tablet's key store couldn't lock a key (review SC-1); otherwise this card looks as before.
+ *
+ * Material 3 pass (Dec 16): "Forget them" asks first (it deletes the keys that couldn't be unlocked, and a restart or a key backup could
+ * still have given them back), and the text uses the theme's type roles.
  */
 @Composable
 fun KeyVaultSettings() {
@@ -56,6 +60,7 @@ fun KeyVaultSettings() {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<String?>(null) }
+    var confirmForget by remember { mutableStateOf(false) }
     val count = remember(locked, message) { KeyVault.count() }
 
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -100,23 +105,20 @@ fun KeyVaultSettings() {
             Text(
                 "The tablet's key store couldn't lock a key just now, so it wasn't saved (it is never saved unlocked). It still works until " +
                     "the app restarts, and every change in Settings tries again. If this stays, restart the tablet, then save a key backup below.",
-                color = Palette.Warn, fontSize = 14.sp, modifier = Modifier.padding(bottom = 4.dp)
+                color = Palette.Warn, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 4.dp)
             )
         }
         if (locked > 0) {
             Text(
                 "$locked saved key(s) couldn't be unlocked on this tablet. They are kept as they are, in case this was only a hiccup: a restart tries again. " +
                     "After a reinstall or on a new tablet, restore your key backup below, or enter the keys again.",
-                color = Palette.Warn, fontSize = 14.sp, modifier = Modifier.padding(bottom = 4.dp)
+                color = Palette.Warn, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 4.dp)
             )
-            TextButton(onClick = {
-                KeyVault.discardUnreadable()
-                message = "Forgot the keys that couldn't be unlocked."
-            }) { Text("Forget them") }
+            TextButton(onClick = { confirmForget = true }) { Text("Forget them") }
         }
         Text(
             if (count == 0) "No keys saved yet." else "$count key(s) would be saved: the AI keys, the Google weather key, the update token and the UniFi Protect key.",
-            color = Palette.Text, fontSize = 15.sp
+            color = Palette.Text, style = MaterialTheme.typography.bodyLarge
         )
         OutlinedTextField(
             pass, { pass = it; AppState.touch() }, label = { Text("Passphrase (at least ${KeyVaultCrypto.MIN_PASSPHRASE} characters)") },
@@ -170,11 +172,31 @@ fun KeyVaultSettings() {
                 enabled = !busy && pass.isNotEmpty()
             ) { Text("Restore from a backup\u2026") }
         }
-        message?.let { Text(it, color = Palette.TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+        message?.let { Text(it, color = Palette.TextDim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
         Hint(
             "The file is locked with your passphrase. CamDeck can't recover a forgotten one, so write it down somewhere safe. " +
                 "To restore, type the passphrase above first, then choose the file. Restoring only fills in keys that are in the file. " +
-                "Camera logins are in the normal settings backup; the Kasa, CD ripper, music share and Immich logins aren't in this file yet."
+                "Camera logins are in the normal settings backup; the Kasa, CD ripper (which the Zemer NAS copy also uses), music share and Immich logins aren't in this file yet."
+        )
+    }
+    if (confirmForget) {
+        AlertDialog(
+            onDismissRequest = { confirmForget = false },
+            title = { Text("Forget $locked saved key(s)?") },
+            text = {
+                Text(
+                    "They are deleted from this tablet and can't be brought back. If you have a key backup, restore it below instead; " +
+                        "otherwise you will have to enter those keys again."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmForget = false
+                    KeyVault.discardUnreadable()
+                    message = "Forgot the keys that couldn't be unlocked."
+                }) { Text("Forget") }
+            },
+            dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Keep them") } },
         )
     }
 }
