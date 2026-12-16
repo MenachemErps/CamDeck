@@ -30,6 +30,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +79,9 @@ private const val PIP_COVER_AFTER_MS = 8_000L
  * Shrinks by itself (Dec 13): an enlarged picture goes back to small after the same "Close the big picture after" time
  * the detection pictures use ([app.camdeck.protect.ProtectConfig.closeSeconds], 30 s by default, 5 s to 5 min), so it
  * never stays over the main camera. Tapping it again shrinks it sooner. The timer starts when it is enlarged.
+ *
+ * Dec 16: the cover's text is 11 sp (it was 10), and the picture is a button for TalkBack with the camera's name and what a tap does
+ * (it was a touch layer that only a finger could use).
  *
  * The setting lives in its own small preference file, so it doesn't touch the main settings or their export. The timer
  * is the one setting it borrows, from the UniFi preferences file; it is also shown in this camera's settings.
@@ -226,7 +234,7 @@ private fun PipVideo(camera: CameraConfig, url: String, settings: AppSettings, s
             Box(Modifier.fillMaxSize().background(Color(0xD90A0E13)), contentAlignment = Alignment.Center) {
                 Text(
                     camera.name + "\n" + if (status.state == StreamState.PLAYING) "waiting for a picture" else "connecting",
-                    color = Color.White, fontSize = 10.sp, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    color = Color.White, fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(6.dp)
                 )
             }
@@ -239,7 +247,14 @@ private fun PipVideo(camera: CameraConfig, url: String, settings: AppSettings, s
                     .background(Color(0x99000000), RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 2.dp)
             )
         }
-        Box(Modifier.fillMaxSize().pointerInput(onTap) { detectTapGestures(onTap = { onTap() }) })
+        // The touch layer is a button for TalkBack: the camera's name, and what a tap does.
+        Box(
+            Modifier.fillMaxSize().pointerInput(onTap) { detectTapGestures(onTap = { onTap() }) }.semantics {
+                contentDescription = camera.name + ", small camera"
+                role = Role.Button
+                onClick(label = if (showName) "Make the small camera small again" else "Enlarge the small camera") { onTap(); true }
+            }
+        )
     }
 }
 
