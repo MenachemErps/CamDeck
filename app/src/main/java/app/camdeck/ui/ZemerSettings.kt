@@ -5,10 +5,17 @@ package app.camdeck.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -26,7 +33,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.data.Prefs
 import app.camdeck.zemer.PinHash
@@ -38,6 +44,9 @@ import app.camdeck.zemer.ZemerRemote
 /**
  * Settings \u2192 Music \u2192 Zemer: switch it on, the Zemer PIN, the approved artists, and the options. These are in Settings (behind the Settings
  * PIN) and not in the music player on purpose: the player only holds what you use while listening.
+ *
+ * Dec 16: the connection line says "connected" with a check icon and "not connected" with a warning icon, each with a spoken label (it used the
+ * characters \u2705 and \u274C, which look different on every tablet font and say nothing to TalkBack); the text uses the theme's type roles.
  */
 @Composable
 fun ZemerSettings() {
@@ -68,15 +77,24 @@ fun ZemerSettings() {
             if (v) ZemerRemote.retry(context) else ZemerRemote.disconnect()
         }
         if (cfg.enabled) {
-            Text(
-                when (st.link) {
-                    ZemerRemote.Link.CONNECTED -> "\u2705 Connected to Zemer. " + songs.size + " songs by approved artists in the Library" + if (sync.syncing) " (syncing\u2026)" else "."
-                    ZemerRemote.Link.CONNECTING -> "Connecting\u2026"
-                    else -> "\u274C " + st.message.ifBlank { "Not connected." }
-                },
-                color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)
-            )
-            if (libStatus.isNotBlank()) Text(libStatus, color = Palette.Warn, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+            val link = st.link
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.Top) {
+                when (link) {
+                    ZemerRemote.Link.CONNECTED -> Icon(Icons.Filled.CheckCircle, contentDescription = "Connected", tint = Palette.Good, modifier = Modifier.padding(top = 2.dp).size(18.dp))
+                    ZemerRemote.Link.CONNECTING -> {}
+                    else -> Icon(Icons.Filled.Warning, contentDescription = "Not connected", tint = Palette.Warn, modifier = Modifier.padding(top = 2.dp).size(18.dp))
+                }
+                if (link != ZemerRemote.Link.CONNECTING) Spacer(Modifier.width(8.dp))
+                Text(
+                    when (link) {
+                        ZemerRemote.Link.CONNECTED -> "Connected to Zemer. " + songs.size + " songs by approved artists in the Library" + if (sync.syncing) " (syncing\u2026)" else "."
+                        ZemerRemote.Link.CONNECTING -> "Connecting\u2026"
+                        else -> st.message.ifBlank { "Not connected." }
+                    },
+                    color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f)
+                )
+            }
+            if (libStatus.isNotBlank()) Text(libStatus, color = Palette.Warn, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
                 OutlinedButton(onClick = { ZemerRemote.retry(context) }) { Text("Test the connection") }
                 OutlinedButton(onClick = { ZemerLibrary.refreshNow() }, enabled = !sync.syncing && st.link == ZemerRemote.Link.CONNECTED) {
@@ -95,7 +113,7 @@ fun ZemerSettings() {
     SettingsCard {
         Text(
             if (cfg.hasPin) "A Zemer PIN is set (${cfg.pinLength} digits)." else "No Zemer PIN yet, so nobody can unlock all of Zemer. Approved artists need none.",
-            color = cs.onSurface, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp)
+            color = cs.onSurface, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp)
         )
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
             OutlinedTextField(
@@ -131,7 +149,7 @@ fun ZemerSettings() {
                 } else sure = true
             }) { Text(if (sure) "Yes, remove the PIN" else "Remove PIN", color = Palette.Bad) }
         }
-        if (pinMsg.isNotBlank()) Text(pinMsg, color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        if (pinMsg.isNotBlank()) Text(pinMsg, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
         if (Prefs.current.pin.isBlank()) {
             Hint("There is no Settings PIN, so anyone can open Settings and change this one. Set a Settings PIN too (Settings \u2192 Always on).")
         }
@@ -142,7 +160,7 @@ fun ZemerSettings() {
         if (cfg.approved.isEmpty()) Hint("No artists approved yet.")
         cfg.approved.forEach { a ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(Bidi.ltrLine(a.name), color = cs.onSurface, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Text(Bidi.ltrLine(a.name), color = cs.onSurface, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 TextButton(onClick = { ZemerPrefs.unapprove(a.id) }) { Text("Remove", color = Palette.Bad) }
             }
             ThinDivider()
