@@ -2,13 +2,14 @@
 
 package app.camdeck.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,7 +27,14 @@ import kotlin.math.roundToInt
  * grouped content sits in rounded containers (24 dp, the same big corner as the page list, [SettingsLook.OUTER_DP]) on the plain background; a section
  * title is small and in the primary color; a switch shows a check in its thumb while it is on; a slider shows its value in a small pill. The names and
  * parameters of these functions are what every page calls, so they did not change: only how they look.
+ *
+ * Dec 16: a status row ([CheckRow]) shows its state as an icon with a spoken label (a check, a warning, an info mark) and not as a colored dot
+ * alone, which colour-blind users and TalkBack could not tell apart; a slider with many steps ([SliderRow]) is continuous, with no tick for every
+ * step (it still snaps to its step).
  */
+
+/** The most steps a slider shows tick marks for. A slider with more is drawn without ticks (M3 shows ticks only for a few choices). */
+private const val MAX_TICKS = 12
 
 /** A section title, as in a Material 3 list: small, in the primary color, with an optional line of explanation under it. */
 @Composable
@@ -67,7 +75,10 @@ fun SwitchRow(title: String, subtitle: String? = null, checked: Boolean, onChang
     }
 }
 
-/** A slider row: the name, the chosen value in a small pill (the secondary container), and the slider. The value is saved when the finger is lifted. */
+/**
+ * A slider row: the name, the chosen value in a small pill (the secondary container), and the slider. The value is saved when the finger is lifted.
+ * With more than [MAX_TICKS] steps the slider has no tick marks (one dot per step was a long row of dots); it still snaps to [step].
+ */
 @Composable
 fun SliderRow(title: String, value: Int, range: IntRange, step: Int = 1,
     format: (Int) -> String = { it.toString() }, onChange: (Int) -> Unit) {
@@ -81,7 +92,8 @@ fun SliderRow(title: String, value: Int, range: IntRange, step: Int = 1,
                 Text(format(v.roundToInt()), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
             }
         }
-        val steps = ((range.last - range.first) / step - 1).coerceAtLeast(0)
+        val allSteps = ((range.last - range.first) / step - 1).coerceAtLeast(0)
+        val steps = if (allSteps > MAX_TICKS) 0 else allSteps
         Slider(value = v,
             onValueChange = { v = (((it - range.first) / step).roundToInt() * step + range.first).coerceIn(range).toFloat() },
             onValueChangeFinished = { onChange(v.roundToInt()) },
@@ -141,6 +153,10 @@ fun FlowRowSimple(items: List<@Composable () -> Unit>) {
     }
 }
 
+/**
+ * A status row: [ok] true = fine (a check), false = a problem (a warning), null = not known yet or needs a look (an info mark). The state is the
+ * icon's shape and its spoken label as well as its color, so it is not lost to color blindness or a screen reader.
+ */
 @Composable
 fun CheckRow(title: String, detail: String, ok: Boolean?, button: String?, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -149,8 +165,18 @@ fun CheckRow(title: String, detail: String, ok: Boolean?, button: String?, onCli
             false -> MaterialTheme.colorScheme.error
             null -> Palette.Warn
         }
-        Box(Modifier.size(12.dp).background(color, CircleShape))
-        Spacer(Modifier.width(14.dp))
+        val icon = when (ok) {
+            true -> Icons.Filled.CheckCircle
+            false -> Icons.Filled.Warning
+            null -> Icons.Filled.Info
+        }
+        val state = when (ok) {
+            true -> "OK"
+            false -> "Problem"
+            null -> "Needs a look"
+        }
+        Icon(icon, contentDescription = state, tint = color, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
