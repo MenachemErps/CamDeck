@@ -35,7 +35,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.music.ZemerNasCopy
 import app.camdeck.rip.RipDest
@@ -46,6 +45,12 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+// Material 3 pass (Dec 16): the status lines use the theme's type roles (bodyMedium, bodySmall) instead of fixed 13 / 12 sp, counts say
+// "1 song" / "2 songs" instead of "song(s)", and the line next to Copy now takes the space left, so a long date no longer squeezes the button.
+
+/** "1 song" / "3 songs". */
+private fun count(n: Int, one: String, many: String): String = "$n " + if (n == 1) one else many
 
 /**
  * Settings \u2192 Music \u2192 Zemer downloads to the NAS ([ZemerNasCopy]). Off by default. The NAS login is the same saved login the CD ripper
@@ -70,6 +75,7 @@ fun ZemerNasSettings() {
     val st by ZemerNasCopy.status.collectAsState()
     val dest by RipPrefs.dest.collectAsState()
     val cs = MaterialTheme.colorScheme
+    val note = MaterialTheme.typography.bodyMedium
     var editLogin by remember { mutableStateOf(false) }
     var deleteMsg by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
@@ -126,7 +132,7 @@ fun ZemerNasSettings() {
             title = { Text("Recopy as MP3") },
             text = {
                 Text(
-                    "${st.ogg} song(s) are on the NAS as Ogg files. Each one is made into a 256 kbps MP3 with its tags and cover, and " +
+                    "${count(st.ogg, "song is", "songs are")} on the NAS as Ogg files. Each one is made into a 256 kbps MP3 with its tags and cover, and " +
                         "copied into its album folder. Songs already removed from the tablet can't be redone. It starts now and " +
                         "carries on in the background.\n\nRemove the old Ogg files from the NAS once each MP3 is checked? An Ogg file " +
                         "is only removed when it is still exactly the file that was copied, and never when Quick check is on. Keeping " +
@@ -154,7 +160,7 @@ fun ZemerNasSettings() {
         }
         Text(
             if (dest.ready) "NAS: " + dest.display + (if (cfg.folder.isNotBlank()) "\\" + cfg.folder else "") else "NAS: no login set yet",
-            color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)
+            color = cs.onSurfaceVariant, style = note, modifier = Modifier.padding(top = 4.dp)
         )
         TextButton(onClick = { editLogin = !editLogin; AppState.touch() }) { Text(if (editLogin) "Hide the NAS login" else "Set the NAS login") }
         if (editLogin) NasLoginFields(dest)
@@ -174,10 +180,10 @@ fun ZemerNasSettings() {
                 val last = if (st.lastRun > 0) SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(st.lastRun)) else ""
                 Text(
                     "${st.copied} of ${st.onTablet} on the NAS" + if (last.isNotEmpty()) " \u00B7 last $last" else "",
-                    color = cs.onSurfaceVariant, fontSize = 12.sp
+                    color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
                 )
             }
-            if (st.text.isNotBlank()) Text(st.text, color = cs.onSurfaceVariant, fontSize = 13.sp)
+            if (st.text.isNotBlank()) Text(st.text, color = cs.onSurfaceVariant, style = note)
             ThinDivider()
             SwitchRow(
                 "Convert to MP3",
@@ -187,7 +193,7 @@ fun ZemerNasSettings() {
                 cfg.mp3,
             ) { v -> ZemerNasCopy.update { it.copy(mp3 = v) } }
             // Why MP3 isn't being used (encoder missing on this tablet, or it stopped during the last copy). Shown only while it is on.
-            if (cfg.mp3 && st.mp3Note.isNotBlank()) Text(st.mp3Note, color = Palette.Warn, fontSize = 13.sp)
+            if (cfg.mp3 && st.mp3Note.isNotBlank()) Text(st.mp3Note, color = Palette.Warn, style = note)
             if (cfg.mp3) {
                 SwitchRow(
                     "Quick check for MP3s",
@@ -200,15 +206,15 @@ fun ZemerNasSettings() {
             if (cfg.recopy) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Recopying as MP3: ${st.ogg} song(s) still Ogg on the NAS" +
+                        "Recopying as MP3: ${count(st.ogg, "song", "songs")} still Ogg on the NAS" +
                             (if (cfg.dropOld) "; each old Ogg file is removed once its MP3 is checked." else "; the old Ogg files are kept."),
-                        color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.weight(1f)
+                        color = cs.onSurfaceVariant, style = note, modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = { ZemerNasCopy.stopRecopy() }) { Text("Stop") }
                 }
             } else if (st.ogg > 0) {
                 OutlinedButton(enabled = !st.running && dest.ready, onClick = { askRecopy = true; AppState.touch() }) {
-                    Text("Recopy ${st.ogg} Ogg song(s) as MP3")
+                    Text("Recopy ${count(st.ogg, "Ogg song", "Ogg songs")} as MP3")
                 }
             }
             ThinDivider()
@@ -222,10 +228,10 @@ fun ZemerNasSettings() {
                     Hint("This needs Android 11 or newer.")
                 } else {
                     OutlinedButton(enabled = !checking && !st.running && st.deletable > 0, onClick = { askToDelete() }) {
-                        Text(if (st.deletable > 0) "Remove ${st.deletable} copied song(s) from the tablet" else "Nothing copied yet")
+                        Text(if (st.deletable > 0) "Remove ${count(st.deletable, "copied song", "copied songs")} from the tablet" else "Nothing copied yet")
                     }
                 }
-                if (deleteMsg.isNotBlank()) Text(deleteMsg, color = cs.onSurfaceVariant, fontSize = 13.sp)
+                if (deleteMsg.isNotBlank()) Text(deleteMsg, color = cs.onSurfaceVariant, style = note)
             }
         }
         Hint(
@@ -293,6 +299,6 @@ private fun NasLoginFields(dest: RipDest) {
             result = "Saved."
         }) { Text("Save") }
     }
-    if (result.isNotBlank()) Text(result, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+    if (result.isNotBlank()) Text(result, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     Hint("The same login the CD ripper uses. The password is locked with the tablet's secure key store and never shown, logged or backed up.")
 }
