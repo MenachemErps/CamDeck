@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /**
  * What the Zemer-to-NAS copy ([ZemerNasCopy]) does with each song Zemer has saved on the tablet, worked out without Android or the
- * network, so it is unit tested (ZemerNasPlanTest).
+ * network, so it is unit tested (ZemerNasPlanTest, ZemerNasRecopyTest).
  *
  *  - Where a song goes: `<folder>\<album artist>\<album>\NN Title.ext`, like the CD ripper and most music libraries lay out music, so
  *    the network share lists it as one album and its `cover.jpg` is found ([MusicCache] looks for one in the song's folder).
@@ -16,6 +16,8 @@ import org.json.JSONObject
  *  - What has been copied is remembered ([Ledger]) by the song's tablet id, size and change time, with the place on the share and
  *    whether the copy was checked byte for byte. A song that changed on the tablet is copied again. Only a checked copy may let the
  *    tablet's file be deleted. A converted song's file on the share has its own size ([Entry.nasSize]), not the tablet file's.
+ *  - Recopy as MP3: a song whose checked copy on the share is its original Ogg file ([Ledger.copiedAsOriginal]) can be done again
+ *    as an MP3.
  */
 object ZemerNasPlan {
     /** One song Zemer saved on the tablet, as Android's media list has it. */
@@ -109,6 +111,15 @@ object ZemerNasPlan {
 
         /** True when [s] was copied as it is now and the copy was checked byte for byte: only then may the tablet's file go. */
         fun mayDelete(s: LocalSong): Boolean = map[s.id]?.let { it.fingerprint == s.fingerprint && it.verified && it.size == s.size } == true
+
+        /**
+         * True when [s] is on the share as its original file (an Ogg, not an MP3), copied as it is now and checked, and it isn't an MP3
+         * itself: Recopy as MP3 can make an MP3 of it.
+         */
+        fun copiedAsOriginal(s: LocalSong): Boolean {
+            val e = map[s.id] ?: return false
+            return e.fingerprint == s.fingerprint && e.verified && needsMp3(s) && !e.path.endsWith(".mp3", ignoreCase = true)
+        }
 
         fun put(s: LocalSong, path: String, verified: Boolean, nasSize: Long = s.size) {
             map[s.id] = Entry(s.fingerprint, path, s.size, verified, nasSize)
