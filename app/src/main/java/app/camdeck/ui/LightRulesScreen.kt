@@ -1,7 +1,6 @@
 package app.camdeck.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -18,8 +18,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -39,12 +44,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.camdeck.data.Prefs
@@ -78,6 +84,15 @@ import java.util.UUID
  * The lighting screen in rules mode: the legacy (port 9999) switches, the rules (Smart-Action style, plus Shabbos and Yom Tov) and
  * what they will do in the coming weeks. Only switches marked [LightDevice.legacy] are shown and used here; Kasa-account switches
  * stay with the older plan screen.
+ *
+ * Material 3 pass (Dec 16):
+ *  - Removing a switch and "Remove CamDeck's rules from all switches" ask first (they were one tap; deleting a rule already asked).
+ *  - The chips are Material 3 filter chips (48 dp touch area, button role, selected state for TalkBack) instead of bare clickable text.
+ *  - The on / off switches are rows you can tap anywhere ([SwitchRow]) and have a name; the buttons in a row say whose they are
+ *    ("Edit Friday night dining"), where every row used to say just "Edit".
+ *  - Warnings and notes are icons ([RNote]), not warning-sign / info emoji characters; the date and time buttons have no emoji.
+ *  - Text uses the theme's type roles; the dialogs use the theme's big corner.
+ *  - A switch left on "Skip" from a rule type that has no Skip no longer shows nothing selected (and no longer silently drops on save).
  */
 
 private enum class RKind(val label: String) {
@@ -170,15 +185,13 @@ private fun holyLabel(p: LightPlanner, d: LocalDate): String {
 @Composable
 internal fun LightModeSection(rulesMode: Boolean) {
     RCard("Mode") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Rules (for switches on the local port 9999, like the HS220 v3)", color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp)
-                RHint("On: the switches and rules below are used, no Kasa password needed. Off: the older plan with the Kasa account.")
-            }
-            Switch(checked = rulesMode, onCheckedChange = { v ->
-                LightStore.setRulesMode(v)
-                LightSync.requestSync()
-            })
+        SwitchRow(
+            "Rules (for switches on the local port 9999, like the HS220 v3)",
+            "On: the switches and rules below are used, no Kasa password needed. Off: the older plan with the Kasa account.",
+            rulesMode
+        ) { v ->
+            LightStore.setRulesMode(v)
+            LightSync.requestSync()
         }
     }
 }
@@ -200,6 +213,7 @@ internal fun LegacySwitchesSection(cfg: LightConfig, others: Int = 0) {
     var removing by remember { mutableStateOf(false) }
     var ipDraft by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf<LightDevice?>(null) }
+    var confirmRemove by remember { mutableStateOf<LightDevice?>(null) }
     var netDraft by remember { mutableStateOf(LightStore.scanSubnet().let { if (it.isBlank()) "" else "$it.x" }) }
     val own = remember { LightSync.ownSubnet() }
     RCard("1. Switches") {
@@ -280,11 +294,26 @@ internal fun LegacySwitchesSection(cfg: LightConfig, others: Int = 0) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(d.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text(d.name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     RHint("${d.model} \u00B7 ${d.ip}")
                 }
-                TextButton(onClick = { testing = d }) { Text("Test") }
-                TextButton(enabled = !busy && !removing, onClick = {
+                TextButton(onClick = { testing = d }, modifier = Modifier.semantics { contentDescription = "Test ${d.name}" }) { Text("Test") }
+                TextButton(
+                    enabled = !busy && !removing, onClick = { confirmRemove = d },
+                    modifier = Modifier.semantics { contentDescription = "Remove ${d.name}" }
+                ) { Text("Remove") }
+            }
+        }
+    }
+    testing?.let { d -> LegacyTestDialog(d) { testing = null } }
+    confirmRemove?.let { d ->
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
+            title = { Text("Remove ${d.name}?") },
+            text = { Text("It is taken off this list, and CamDeck's rules are taken off the switch itself. You can add it again later.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = null
                     removing = true
                     note = "Removing ${d.name}\u2026"
                     scope.launch {
@@ -298,10 +327,10 @@ internal fun LegacySwitchesSection(cfg: LightConfig, others: Int = 0) {
                         removing = false
                     }
                 }) { Text("Remove") }
-            }
-        }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } },
+        )
     }
-    testing?.let { d -> LegacyTestDialog(d) { testing = null } }
 }
 
 @Composable
@@ -320,7 +349,7 @@ private fun LegacyTestDialog(d: LightDevice, onDismiss: () -> Unit) {
         }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.padding(24.dp).trackTouches()) {
+        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.padding(24.dp).trackTouches()) {
             Column(
                 Modifier.widthIn(max = 760.dp).verticalScroll(rememberScrollState()).padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -333,10 +362,10 @@ private fun LegacyTestDialog(d: LightDevice, onDismiss: () -> Unit) {
                     OutlinedButton(enabled = !working, onClick = { go { LegacyTools.setPower(d, false, bri) } }) { Text("Off") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Brightness:", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(end = 8.dp))
+                    Text("Brightness:", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 8.dp))
                     listOf(10, 30, 60, 100).forEach { b -> RChip("$b%", bri == b) { bri = b } }
                 }
-                if (result.isNotBlank()) Text(result, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
+                if (result.isNotBlank()) Text(result, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
                 OutlinedButton(enabled = !working, onClick = {
                     working = true
                     dump = "Reading\u2026"
@@ -348,7 +377,7 @@ private fun LegacyTestDialog(d: LightDevice, onDismiss: () -> Unit) {
                 if (dump.isNotBlank()) {
                     SelectionContainer {
                         Text(
-                            dump, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                            dump, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())
                                 .clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(10.dp)
                         )
@@ -377,20 +406,28 @@ internal fun LightRulesSection(cfg: LightConfig) {
         )
         if (rules.isEmpty()) RHint("No rules yet.")
         rules.forEach { r ->
+            val rn = r.name.ifBlank { "Unnamed rule" }
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(r.name.ifBlank { "Unnamed rule" }, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text(rn, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     RHint(rScope(r.scope) + " \u00B7 " + rTime(r.time.base, r.time.minutes, rIsEve(r.scope)) + if (r.backup) " \u00B7 backup on the switch" else "")
-                    Text(rActions(r, cfg.devices), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(rActions(r, cfg.devices), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                Switch(checked = r.enabled, onCheckedChange = { v -> saveRule(r.copy(enabled = v)) })
-                TextButton(onClick = { editing = r }) { Text("Edit") }
-                TextButton(onClick = { editing = r.copy(id = UUID.randomUUID().toString(), name = (r.name.ifBlank { "Rule" }) + " (copy)") }) { Text("Copy") }
-                TextButton(onClick = { deleting = r }) { Text("Delete") }
+                // Named by the rule alone: TalkBack adds "switch" and on / off by itself.
+                Switch(
+                    checked = r.enabled, onCheckedChange = { v -> saveRule(r.copy(enabled = v)) },
+                    modifier = Modifier.semantics { contentDescription = rn }
+                )
+                TextButton(onClick = { editing = r }, modifier = Modifier.semantics { contentDescription = "Edit $rn" }) { Text("Edit") }
+                TextButton(
+                    onClick = { editing = r.copy(id = UUID.randomUUID().toString(), name = (r.name.ifBlank { "Rule" }) + " (copy)") },
+                    modifier = Modifier.semantics { contentDescription = "Copy $rn" }
+                ) { Text("Copy") }
+                TextButton(onClick = { deleting = r }, modifier = Modifier.semantics { contentDescription = "Delete $rn" }) { Text("Delete") }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -506,7 +543,7 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.padding(24.dp).trackTouches()) {
+        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.padding(24.dp).trackTouches()) {
             Column(
                 Modifier.widthIn(max = 900.dp).verticalScroll(rememberScrollState()).padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -514,27 +551,24 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
                 Text("Rule", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
                 OutlinedTextField(name, { name = it }, label = { Text("Name, e.g. Friday night dining") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-                Text("When", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                Text("When", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
                 FlowRowSimple(RKind.entries.map { k -> @Composable { RChip(k.label, kind == k) { kind = k } } })
                 when (kind) {
                     RKind.WEEKLY -> {
                         FlowRowSimple(RDAYS.map { d ->
                             @Composable { RChip(rDay(d), d in days) { days = if (d in days) days - d else days + d } }
                         })
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Switch(checked = exceptHoly, onCheckedChange = { exceptHoly = it })
-                            Text("Not on Shabbos / Yom Tov", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(start = 8.dp))
-                        }
-                        if (days.isEmpty()) Text("Pick at least one day.", color = Palette.Warn, fontSize = 13.sp)
+                        SwitchRow("Not on Shabbos / Yom Tov", null, exceptHoly) { exceptHoly = it }
+                        if (days.isEmpty()) RNote("Pick at least one day.", warn = true)
                     }
                     RKind.ONCE -> Row(verticalAlignment = Alignment.CenterVertically) {
                         RChip("\u22127", false) { date = date.minusDays(7) }
                         RChip("\u22121", false) { date = date.minusDays(1) }
                         Text(date.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US)), color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp))
+                            style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 10.dp))
                         RChip("+1", false) { date = date.plusDays(1) }
                         RChip("+7", false) { date = date.plusDays(7) }
-                        RChip("\uD83D\uDCC5 Pick a date\u2026", false) { pickDate = true }
+                        RChip("Pick a date\u2026", false) { pickDate = true }
                     }
                     RKind.ONE -> {
                         RHint("Which day (the Shabbos or Yom Tov day itself):")
@@ -559,7 +593,7 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
                     })
                 }
 
-                Text("Time", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                Text("Time", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
                 FlowRowSimple(TimeBase.entries.filter { !(eve && it == TimeBase.SUNRISE) }.map { b ->
                     @Composable {
                         RChip(rBase(b), base == b) {
@@ -576,24 +610,25 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
                     }
                     listOf(-60, -15, -5, -1).forEach { d -> RChip(if (d == -60) "\u22121h" else "\u2212${-d}", false) { bump(d) } }
                     Text(
-                        rTime(base, minutes, eve), color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                        rTime(base, minutes, eve), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(horizontal = 10.dp)
                     )
                     listOf(1, 5, 15, 60).forEach { d -> RChip(if (d == 60) "+1h" else "+$d", false) { bump(d) } }
                 }
-                if (base == TimeBase.CLOCK) RChip("\uD83D\uDD52 Pick a time\u2026", false) { pickTime = true }
+                if (base == TimeBase.CLOCK) RChip("Pick a time\u2026", false) { pickTime = true }
                 LightWhenPreview(nextTimes, if (base == TimeBase.CLOCK) minutes else null)
 
-                Text("Switches", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                Text("Switches", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
                 if (devices.isEmpty()) RHint("No switches yet: add them under Switches first.")
                 devices.forEach { d ->
-                    val a = actions.firstOrNull { it.deviceId == d.id }
+                    // A "Skip" left from a rule type that has Skip is not shown (and is dropped on save) when this type has none.
+                    val a = actions.firstOrNull { it.deviceId == d.id }?.takeIf { !it.skip || canSkip }
                     fun set(n: RuleAction?) {
                         actions = actions.filter { it.deviceId != d.id } + listOfNotNull(n)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            d.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, maxLines = 1,
+                            d.name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.width(170.dp)
                         )
                         RChip("\u2014", a == null) { set(null) }
@@ -603,25 +638,21 @@ private fun RuleEditorDialog(start: SmartRule, devices: List<LightDevice>, onSav
                         if (a != null && a.on && !a.skip) {
                             val b = a.brightness ?: 100
                             RChip("\u221210", false) { set(a.copy(brightness = (b - 10).coerceAtLeast(1))) }
-                            Text("$b%", color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 6.dp))
+                            Text("$b%", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 6.dp))
                             RChip("+10", false) { set(a.copy(brightness = (b + 10).coerceAtMost(100))) }
                         }
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = backup, onCheckedChange = { backup = it })
-                    Column(Modifier.padding(start = 8.dp)) {
-                        Text("Backup on the switch", color = MaterialTheme.colorScheme.onSurface)
-                        RHint(
-                            "Also keeps a weekly rule in the switch itself, so it runs even when this tablet is off. Works for weekly and " +
-                                "every-Shabbos rules at a set time, shkiah or candle lighting before Shabbos; on/off only (the level stays as last set)."
-                        )
-                    }
-                }
+                SwitchRow(
+                    "Backup on the switch",
+                    "Also keeps a weekly rule in the switch itself, so it runs even when this tablet is off. Works for weekly and " +
+                        "every-Shabbos rules at a set time, shkiah or candle lighting before Shabbos; on/off only (the level stays as last set).",
+                    backup
+                ) { backup = it }
 
                 val built = build()
-                if (built == null) Text("Choose at least one switch (and a day for weekly rules).", color = Palette.Warn, fontSize = 13.sp)
+                if (built == null) RNote("Choose at least one switch (and a day for weekly rules).", warn = true)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Cancel") }
                     Button(enabled = built != null, onClick = { built?.let(onSave) }) { Text("Save") }
@@ -644,34 +675,32 @@ internal fun LightRulesPreviewSection(cfg: LightConfig) {
     val bk = remember(rules) { RuleCompiler.backups(rules, Prefs.current.candleMinutes) }
     RCard("Coming up (next 3 weeks)") {
         if (!planner.hasLocation && rules.any { it.time.base != TimeBase.CLOCK }) {
-            Text("Set your town in Settings \u2192 Weather so the zmanim can be worked out.", color = Palette.Warn)
+            RNote("Set your town in Settings \u2192 Weather so the zmanim can be worked out.", warn = true)
         }
         val names = rules.associate { it.id to it.name }
         comp.clashes.forEach { c ->
             val dn = cfg.devices.firstOrNull { it.id == c.deviceId }?.name ?: c.deviceId
-            Text(
-                "\u26A0 $dn: " + c.ruleIds.joinToString(" and ") { "\"" + (names[it]?.ifBlank { null } ?: "unnamed") + "\"" } +
+            RNote(
+                "$dn: " + c.ruleIds.joinToString(" and ") { "\"" + (names[it]?.ifBlank { null } ?: "unnamed") + "\"" } +
                     " give different orders at ${c.at.format(DateTimeFormatter.ofPattern("EEE MMM d h:mm a", Locale.US))}. The more specific one is used.",
-                color = Palette.Warn, fontSize = 14.sp
+                warn = true
             )
         }
-        comp.unresolved.forEach { Text("\u26A0 $it", color = Palette.Warn, fontSize = 14.sp) }
-        bk.cannot.forEach { Text("\u2139 $it", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) }
+        comp.unresolved.forEach { RNote(it, warn = true) }
+        bk.cannot.forEach { RNote(it, warn = false) }
         RHint("The switches hold the coming 7 days; the rest is written as the days come closer.")
         if (comp.events.isEmpty()) RHint("Nothing planned yet.")
         val dayF = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
         val timeF = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
         comp.events.groupBy { it.at.toLocalDate() }.forEach { (day, list) ->
-            Text(day.format(dayF), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+            Text(day.format(dayF), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
             list.forEach { e ->
                 val dn = cfg.devices.firstOrNull { it.id == e.deviceId }?.name ?: e.deviceId
                 val what = if (!e.on) "off" else if (e.brightness != null) "on ${e.brightness}%" else "on"
                 val rn = names[e.ruleId].orEmpty()
-                val warn = if (LightWhen.nearMidnight(e.at)) "   \u26A0 near midnight" else ""
-                Text(
-                    "${e.at.format(timeF)}   $dn \u2192 $what" + (if (rn.isNotBlank()) "   \u00B7 $rn" else "") + warn,
-                    color = if (warn.isEmpty()) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp
-                )
+                val line = "${e.at.format(timeF)}   $dn \u2192 $what" + if (rn.isNotBlank()) "   \u00B7 $rn" else ""
+                if (LightWhen.nearMidnight(e.at)) RNote("$line   (near midnight)", warn = true)
+                else Text(line, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
@@ -698,7 +727,24 @@ private fun RulesLightingDialog(onDismiss: () -> Unit) {
     val log by LightStore.log.collectAsState()
     val scope = rememberCoroutineScope()
     var note by remember { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
     ReturnWhenIdle(900) { onDismiss() }
+
+    fun clearAll() {
+        note = "Removing\u2026"
+        val targets = cfg.devices
+        scope.launch {
+            LightStore.update { it.copy(enabled = false) }
+            RuleSync.cancelPresets()
+            val lines = ArrayList<String>()
+            for (d in targets) {
+                lines += try { LegacyTools.clearDevice(d) } catch (e: Exception) { "${d.name}: ${e.message ?: "failed"}" }
+            }
+            lines += "\"Keep the switches up to date\" is now off, so CamDeck won't write rules again. Turn it back on to write them."
+            note = lines.joinToString("\n")
+        }
+    }
+
     // Rounded like the other dialogs and cards (it used to fill the screen with square corners).
     LightSheet(onDismiss) {
         Column(
@@ -715,47 +761,30 @@ private fun RulesLightingDialog(onDismiss: () -> Unit) {
                     "after Shabbos or Yom Tov. Testing phase: keep your Tapo Smart Actions until this has worked for a few weeks, then turn the matching ones off."
             )
             RCard("Status") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Keep the switches up to date", color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp)
-                        RHint("After every change here and every 3 hours.")
-                    }
-                    Switch(checked = cfg.enabled, onCheckedChange = { v ->
-                        LightStore.update { it.copy(enabled = v) }
-                        LightSync.requestSync()
-                    })
+                SwitchRow("Keep the switches up to date", "After every change here and every 3 hours.", cfg.enabled) { v ->
+                    LightStore.update { it.copy(enabled = v) }
+                    LightSync.requestSync()
                 }
                 val r = report
                 if (r != null) {
-                    Text(r.summary, color = if (r.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp)
+                    Text(r.summary, color = if (r.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, style = MaterialTheme.typography.bodyMedium)
                     r.devices.values.forEach { d ->
                         val n = cfg.devices.firstOrNull { it.id == d.deviceId }?.name ?: d.deviceId
-                        Text("\u2022 $n: ${d.message}", color = if (d.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, fontSize = 14.sp)
-                        d.planned.forEach { RHint("      $it") }
-                        d.notes.forEach { w -> RHint("      \u2139 $w") }
+                        Text("\u2022 $n: ${d.message}", color = if (d.ok) MaterialTheme.colorScheme.onSurface else Palette.Warn, style = MaterialTheme.typography.bodyMedium)
+                        d.planned.forEach { RHint(it, Modifier.padding(start = 16.dp)) }
+                        d.notes.forEach { w -> RNote(w, warn = false, modifier = Modifier.padding(start = 16.dp)) }
                     }
-                    r.notes.forEach { w -> Text("\u26A0 $w", color = Palette.Warn, fontSize = 13.sp) }
+                    r.notes.forEach { w -> RNote(w, warn = true) }
                 } else if (LightStore.lastText().isNotBlank()) {
-                    Text(LightStore.lastText(), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
+                    Text(LightStore.lastText(), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(enabled = !busy, onClick = { LightSync.launch { LightSync.runOnce() } }) {
                         Text(if (busy) "Writing\u2026" else "Write and check now")
                     }
-                    OutlinedButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = {
-                        note = "Removing\u2026"
-                        val targets = cfg.devices
-                        scope.launch {
-                            LightStore.update { it.copy(enabled = false) }
-                            RuleSync.cancelPresets()
-                            val lines = ArrayList<String>()
-                            for (d in targets) {
-                                lines += try { LegacyTools.clearDevice(d) } catch (e: Exception) { "${d.name}: ${e.message ?: "failed"}" }
-                            }
-                            lines += "\"Keep the switches up to date\" is now off, so CamDeck won't write rules again. Turn it back on to write them."
-                            note = lines.joinToString("\n")
-                        }
-                    }) { Text("Remove CamDeck's rules from all switches") }
+                    OutlinedButton(enabled = !busy && cfg.devices.isNotEmpty(), onClick = { confirmClear = true }) {
+                        Text("Remove CamDeck's rules from all switches")
+                    }
                 }
                 if (note.isNotBlank()) RHint(note)
             }
@@ -766,11 +795,34 @@ private fun RulesLightingDialog(onDismiss: () -> Unit) {
             RCard("History") {
                 if (log.isEmpty()) RHint("Nothing yet.")
                 SelectionContainer {
-                    Column { log.asReversed().take(30).forEach { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontFamily = FontFamily.Monospace) } }
+                    Column {
+                        log.asReversed().take(30).forEach {
+                            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        }
+                    }
                 }
             }
             Spacer(Modifier.padding(bottom = 24.dp))
         }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Remove CamDeck's rules from all switches?") },
+            text = {
+                Text(
+                    "The lights will stop following CamDeck's rules, including Shabbos. \"Keep the switches up to date\" is turned off too, " +
+                        "so nothing is written again until you turn it back on."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    clearAll()
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -788,24 +840,26 @@ private fun RCard(title: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun RHint(text: String) {
-    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+private fun RHint(text: String, modifier: Modifier = Modifier) {
+    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = modifier)
 }
 
+/** A warning (a warning icon, in the warning color) or a note (an info icon) with its text. The icon says which it is. */
+@Composable
+private fun RNote(text: String, warn: Boolean, modifier: Modifier = Modifier) {
+    val color = if (warn) Palette.Warn else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(modifier, verticalAlignment = Alignment.Top) {
+        Icon(
+            if (warn) Icons.Filled.Warning else Icons.Filled.Info, contentDescription = if (warn) "Warning" else "Note",
+            tint = color, modifier = Modifier.padding(top = 2.dp).size(16.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = color, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+    }
+}
+
+/** A Material 3 filter chip: a 48 dp touch area, a button role, and "selected" for TalkBack (it was bare clickable text, about 31 dp tall). */
 @Composable
 private fun RChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Text(
-        label,
-        color = if (selected) cs.onPrimary else cs.onSurface,
-        fontSize = 14.sp,
-        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        maxLines = 1,
-        modifier = Modifier
-            .padding(end = 6.dp, bottom = 4.dp)
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) cs.primary else cs.surfaceContainerHighest)
-            .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 7.dp)
-    )
+    FilterChip(selected = selected, onClick = onClick, label = { Text(label, maxLines = 1) }, modifier = Modifier.padding(end = 6.dp))
 }
