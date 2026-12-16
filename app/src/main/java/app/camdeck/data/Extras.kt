@@ -18,6 +18,8 @@ data class Extras(
     /** "Shabbos ends": 0 = the zmanim source's own time; otherwise this many minutes after that day's shkiah. */
     val zMotzeiMin: Int = 0,
     val vortTestMode: Boolean = false,
+    /** The fact, vort and kids' buttons drawn as Material 3 tonal buttons with one-color icons (Settings \u2192 Zmanim). Off = the colorful icons. */
+    val torahM3Buttons: Boolean = false,
     val inviteDailyLimit: Int = 0,
     val inviteMonthlyLimit: Int = 0,
     /** Test: the Aa button in the invitation camera reads English cards on the tablet (ML Kit) instead of the AI. */
@@ -57,6 +59,7 @@ data class Extras(
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
         .put("musicBlockBeforeMin", musicBlockBeforeMin).put("musicBlockAfterMin", musicBlockAfterMin)
         .put("zShabbosDays", zShabbosDays).put("zMotzeiMin", zMotzeiMin).put("vortTestMode", vortTestMode)
+        .put("torahM3Buttons", torahM3Buttons)
         .put("inviteDailyLimit", inviteDailyLimit).put("inviteMonthlyLimit", inviteMonthlyLimit)
         .put("inviteMlKitTest", inviteMlKitTest)
         .put("musicCacheMb", musicCacheMb)
@@ -101,6 +104,7 @@ data class Extras(
                 zShabbosDays = o.optInt("zShabbosDays", d.zShabbosDays),
                 zMotzeiMin = o.optInt("zMotzeiMin", d.zMotzeiMin).coerceIn(0, 90),
                 vortTestMode = o.optBoolean("vortTestMode", d.vortTestMode),
+                torahM3Buttons = o.optBoolean("torahM3Buttons", d.torahM3Buttons),
                 inviteDailyLimit = o.optInt("inviteDailyLimit", d.inviteDailyLimit).coerceAtLeast(0),
                 inviteMonthlyLimit = o.optInt("inviteMonthlyLimit", d.inviteMonthlyLimit).coerceAtLeast(0),
                 inviteMlKitTest = o.optBoolean("inviteMlKitTest", d.inviteMlKitTest),

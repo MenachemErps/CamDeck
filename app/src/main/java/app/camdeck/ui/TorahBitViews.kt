@@ -27,11 +27,21 @@ import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
 
-/** Compact direct action used by the classic clock and calendar. */
+/** Compact direct action used by the classic clock and calendar. With "Material 3 style buttons" on it is a [TorahM3Button] of the same size. */
 @Composable
 fun TorahChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val vort = label.contains("vort", ignoreCase = true) || label.contains("\uD83D\uDCDC")
     val kids = label.contains("kid", ignoreCase = true)
+    if (torahM3Style()) {
+        val kind = when { kids -> TorahBits.Kind.KIDS; vort -> TorahBits.Kind.VORT; else -> TorahBits.Kind.FACT }
+        val description = when (kind) {
+            TorahBits.Kind.KIDS -> "Fact for the children"
+            TorahBits.Kind.VORT -> "Friday vort"
+            TorahBits.Kind.FACT -> "Fact about this Hebrew date"
+        }
+        TorahM3Button(36.dp, kind, description, onClick, modifier)
+        return
+    }
     IconButton(onClick = onClick, modifier = modifier.size(36.dp)) {
         when {
             kids -> KidsIcon(28.dp, description = "Fact for the children")
@@ -105,7 +115,9 @@ private fun TorahBitDialogContent(kind: TorahBits.Kind, date: LocalDate, rolledE
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
                         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                            when (kind) {
+                            // The Material 3 style uses the same one-color icon as its buttons, in the container's on-color.
+                            if (torahM3Style()) Icon(torahGlyph(kind), contentDescription = null, modifier = Modifier.size(24.dp))
+                            else when (kind) {
                                 TorahBits.Kind.VORT -> VortIcon(28.dp)
                                 TorahBits.Kind.KIDS -> KidsIcon(28.dp)
                                 TorahBits.Kind.FACT -> FactIcon(28.dp)
@@ -187,6 +199,8 @@ fun TorahBitsSettings() {
         Hint("Facts and vorts are limited to ${TorahBits.DAILY_LIMIT} new requests a day, kids' facts to ${TorahBits.KIDS_LIMIT}. Reopening a saved answer doesn't count. Manage provider and backup keys in Settings \u2192 AI & API keys.")
         if (!hasKey) Hint("No AI key set yet. Set one up in AI & API keys.")
         OutlinedButton(onClick = { TorahBits.resetLimits() }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Reset today's limits") }
+        ThinDivider()
+        SwitchRow("Material 3 style buttons", "Shows the fact, vort and kids' buttons as Material 3 tonal buttons with one-color icons, in the theme's colors. Off keeps the colorful icons.", x.torahM3Buttons) { v -> ExtraPrefs.update { it.copy(torahM3Buttons = v) } }
         ThinDivider()
         SwitchRow("Vort test mode", "Makes Vort available every day and uses the coming Shabbos's parsha.", x.vortTestMode) { v -> ExtraPrefs.update { it.copy(vortTestMode = v) } }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
