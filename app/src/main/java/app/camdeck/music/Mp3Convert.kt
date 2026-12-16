@@ -41,6 +41,10 @@ import java.nio.ByteOrder
  *
  * The "decoder stopped answering" timer ([STALL_MS]) counts only time the tablet was awake ([SystemClock.uptimeMillis]). It used to count
  * time asleep too, so a tablet that slept for 20 s in the middle of a song (screen off) failed that song as if the decoder had hung.
+ *
+ * Dec 16: "there is no audio in the file" now says what the decoder did find (no tracks at all, or which types of track) and the file's
+ * size ([noAudioText]). Many songs failed that way in one second each in a Recopy as MP3 run, and the bare message could not say whether
+ * the files are empty, cut short, or in a form this tablet's extractor doesn't read.
  */
 object Mp3Convert {
     /** The song couldn't be turned into an MP3. The copy then copies the original file instead. [encoder] is true when the cause is the encoder library. */
@@ -86,6 +90,20 @@ object Mp3Convert {
     }
 
     /**
+     * The words for a file with no audio track: how many tracks the extractor found, their types when there are some, and the file's size
+     * as the tablet reports it (an empty or cut-off file shows as 0 or a few KB). Never throws.
+     */
+    internal fun noAudioText(context: Context, source: Uri, trackCount: Int, types: List<String>): String {
+        val size = try {
+            context.contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
+        } catch (_: Exception) {
+            -1L
+        }
+        val found = if (trackCount <= 0) "the decoder found no tracks in it" else "it has $trackCount track(s), none of them audio (" + types.joinToString() + ")"
+        return "there is no audio in the file: $found" + if (size >= 0L) ", ${size / 1024} KB" else ""
+    }
+
+    /**
      * Decodes [source] and writes the MP3 (tag, then audio) to [out]. [cancelled] is asked often; true stops with [Cancelled].
      * Throws [Failed] when anything goes wrong, including a song that decodes much shorter than it should.
      */
@@ -123,15 +141,18 @@ object Mp3Convert {
         try {
             extractor.setDataSource(context, source, null)
             var found: MediaFormat? = null
+            val seen = ArrayList<String>()
             for (i in 0 until extractor.trackCount) {
                 val f = extractor.getTrackFormat(i)
-                if ((f.getString(MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) {
+                val type = f.getString(MediaFormat.KEY_MIME) ?: ""
+                seen += type.ifBlank { "unknown" }
+                if (type.startsWith("audio/")) {
                     extractor.selectTrack(i)
                     found = f
                     break
                 }
             }
-            val format = found ?: throw Failed("there is no audio in the file")
+            val format = found ?: throw Failed(noAudioText(context, source, extractor.trackCount, seen))
             val mime = format.getString(MediaFormat.KEY_MIME) ?: throw Failed("unknown audio type")
             var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
