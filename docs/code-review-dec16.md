@@ -1,6 +1,6 @@
 # Code review, seventh pass (Dec 16)
 
-Follows the six passes in [code-review.md](code-review.md). A reading review only: nothing was run on a tablet, and CI is the only machine check. **No bug was found that needed a code change**, so this pass changes no code.
+Follows the six passes in [code-review.md](code-review.md). A reading review: nothing was run on a tablet, and CI is the only machine check.
 
 ## Read in full
 
@@ -9,28 +9,22 @@ Follows the six passes in [code-review.md](code-review.md). A reading review onl
 - **The lock:** `music/LockChain`, `music/YomTovChain`, `music/YomTovDays`.
 - **Keys:** `data/KeyVaultCrypto`.
 - **Zemer:** `zemer/ZemerAlbums` (with `ZemerNames`, `AlbumMemory`), `zemer/ZemerPlan`, `zemer/ZemerPrefs`, `zemer/ZemerSyncPlan` (with `ZemerQuiet`), `zemer/ZemerQueueRuns`, `zemer/ZemerArt`, `zemer/ZemerAlbumIds` (with `ZemerProbePlan`), `zemer/ZemerApp`.
-- **Invitations:** `info/InviteOcr` (its `weekday` numbering, 1 = Sunday, was checked against the prompt in `InviteScanner`: they agree).
+- **Invitations:** `info/InviteOcr` (its `weekday` numbering, 1 = Sunday, agrees with `InviteScanner`).
 - **Video:** `player/CameraSession` (again), `player/ExoStreamPlayer`, `player/VlcStreamPlayer`.
+
+## Fixed
+
+- **`YomTovChain`:** with no havdalah time known, a candle lighting up to 30 h after the estimated end joined the same lock, so a Yom Tov starting on Sunday night kept Sunday daytime locked. Now only candle lightings before the estimated end or up to 3 h after it (a second night lit after nightfall) join. Tests: `YomTovChainTest`.
+- **`BluetoothAudio`:** when Bluetooth was turned off, the A2DP helper was dropped without `closeProfileProxy`, and a pair / connect spinner could stay on. It is now given back and the spinner cleared.
+- **`ZemerNasPlan.plan`:** a song really titled "X (2)" next to two songs titled "X" got the same file name as the second one. Every path in a plan is now different. Test: `ZemerNasNameClashTest`.
+- **`ZemerAlbums` / `AlbumMemory`:** a song only seen again moved to the newest place in memory, but that order was saved only with the next real change. A change of order is now saved too (it doesn't refile the Library). Test: `ZemerReviewPass7Test`.
+- **`ZemerArt.load`:** an `OutOfMemoryError` while reading a picture's bytes wasn't caught, and pictures from the Zemer app's own resources had no size limit. Both handled (3 MB, like downloads).
+- **`ZemerConfig.withApproved`:** with two old entries for one artist (one by id, one by name) only the first was replaced. All are now replaced by one, keeping the real id. Test: `ZemerReviewPass7Test`.
+- **`AlbumCopies.named`:** any artist name containing the other matched ("Ari" matched "Mari"), so an album with a common title could take another artist's cover. Exact matches come first, then whole credited names ("A" and "A & B"). Test: `AlbumCopiesCreditsTest`.
 
 ## Checked and fine
 
-- `Mp3Head`: MPEG version, layer, bit-rate and sample-rate tables, frame length (144000 or 72000 x kbps / rate + padding), side-info sizes and the CRC offset all match the format; only an Info / Xing frame is dropped, and the ID3 tag is written before the filter so it can't hide the frame.
-- `Id3Tag`: v2.3 header, sync-safe tag size, plain 32-bit frame sizes, UTF-16 text with a byte-order mark, the APIC layout (encoding, MIME, 0, type 3, empty description).
-- `Mp3Convert`: one encoder at a time and closed exactly once; output format changes before the first sample are followed, a sample-rate change after it fails cleanly; a song that decodes under 97% of its length is refused; priority is restored.
-- `ZemerNasSchedule`: 1 h, then 2, 4 and at most 6 h after runs that copy nothing; 1 h while waiting for Shabbos / Yom Tov.
-- `YomTovDays`: Yom Tov days in and out of Israel; a Shabbos next to a run joins it. `LockChain` and `YomTovChain` join touching windows.
-- `KeyVaultCrypto`: a wrong passphrase or a changed file is `WrongPassphrase`, a file that isn't a vault is `NotAVault`, nothing throws.
-- `CameraSession` compares the progress marker with `!=`, so the ExoPlayer counter starting again from 0 after a reconnect can't make a working picture look frozen.
-
-## Noticed and left alone
-
-- `YomTovChain`: when no havdalah time is known, a candle lighting up to 30 h after the estimated end joins the same lock, so a Yom Tov starting on Sunday night could keep Sunday daytime locked. It locks too much, never too little, and only without Hebcal data.
-- `BluetoothAudio`: when Bluetooth is turned off the A2DP helper is dropped without `closeProfileProxy`. Small, and it is asked for again when Bluetooth comes back.
-- `ZemerNasPlan.plan`: a song really titled "X (2)" in the same folder as two songs titled "X" would get the same file name as the second one. Very unlikely.
-- `AlbumMemory.learnAll` returns false when a song was only seen again, so its newer place in the "least recently seen" order is saved only with the next real change. Nothing is lost.
-- `ZemerArt.load`: an `OutOfMemoryError` while reading the bytes (not while decoding) isn't caught. Pictures are capped at 3 MB, so this is theoretical.
-- `ZemerConfig.withApproved`: with two old entries for one artist (one by id, one by name) only the first is replaced. Only possible with a hand-edited or very old list.
-- `AlbumCopies.named`: the loose artist matching from the Dec 15 review is still there.
+- `Mp3Head`, `Id3Tag`, `Mp3Convert`, `ZemerNasSchedule`, `YomTovDays`, `LockChain`, `KeyVaultCrypto`, `CameraSession`'s progress marker.
 
 ## Still not read
 
