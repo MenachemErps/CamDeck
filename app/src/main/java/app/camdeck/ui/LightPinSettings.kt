@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -32,6 +33,8 @@ import app.camdeck.lights.LightPin
  * and from the Zemer music PIN. Settings itself is behind the Settings PIN, so a forgotten lighting PIN is simply set again here.
  * The PIN is typed twice and only saved when both match, so a mistyped digit can't lock the lights away. Placed inside the
  * Pin & lock card.
+ *
+ * Dec 16: Remove asks first. It was one tap, and what it does is change who can open the lights: the Settings PIN opens them again.
  */
 @Composable
 fun LightPinSettings() {
@@ -40,6 +43,7 @@ fun LightPinSettings() {
     val saved by LightPin.state.collectAsState()
     var draft by remember { mutableStateOf("") }
     var again by remember { mutableStateOf("") }
+    var confirmRemove by remember { mutableStateOf(false) }
     val mismatch = again.isNotEmpty() && again != draft
     Text(
         if (saved.hasPin) "Lighting PIN: set (${saved.length} digits)" else "Lighting PIN: not set",
@@ -70,14 +74,26 @@ fun LightPinSettings() {
         }, enabled = draft.length >= 4 && draft == again) { Text(if (saved.hasPin) "Change" else "Set") }
         if (saved.hasPin) {
             Spacer(Modifier.width(6.dp))
-            TextButton(onClick = {
-                LightPin.clear()
-                Toast.makeText(context, "Lighting PIN removed", Toast.LENGTH_SHORT).show()
-            }) { Text("Remove") }
+            TextButton(onClick = { confirmRemove = true }) { Text("Remove") }
         }
     }
     Hint(
         if (saved.hasPin) "Opens Set Shabbos lighting. The Settings PIN no longer opens the lights. It stays on this tablet, is kept only as a scrambled copy and isn't included in settings exports."
         else "Opens Set Shabbos lighting. Until you set one, the lights still ask for the Settings PIN, so nothing stops working."
     )
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove the lighting PIN?") },
+            text = { Text("Set Shabbos lighting will ask for the Settings PIN again, and anyone who knows that PIN can change the lights. You can set a new lighting PIN at any time.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = false
+                    LightPin.clear()
+                    Toast.makeText(context, "Lighting PIN removed", Toast.LENGTH_SHORT).show()
+                }) { Text("Remove PIN") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+        )
+    }
 }
