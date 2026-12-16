@@ -5,7 +5,7 @@ import java.util.Locale
 
 /**
  * Fills in the album artist of Zemer's downloads before they are copied to the NAS ([ZemerNasCopy]). No Android, so it is unit tested
- * (ZemerNasTagsTest).
+ * (ZemerNasTagsTest, ZemerNasFolderTest).
  *
  * Zemer's files mostly have no album artist (Dec 16 log: 586 of 623). The NAS folder is `<album artist>\<album>` and falls back to the
  * song's artists, so an album with one guest song ("A, B") was split in two folders, "A" and "A, B", and the MP3s had no album artist
@@ -19,8 +19,15 @@ import java.util.Locale
  * An album artist that is already there is never changed, and a song with no credited artist is left as it is. Only the copy uses
  * this; nothing is written back to the tablet's files.
  *
- * Track numbers can't be filled in the same way: almost none of the files have one (37 of 623) and nothing else on the tablet says
- * which order an album's songs are in, so they stay as they are.
+ * Zemer's folders (Dec 16): Zemer saves each song as `Music/Zemer/<artist>/<album>/<title>.ogg`, and that is on every song
+ * ([LocalSong.folderArtist], [LocalSong.folderAlbum]). It is used only where the tags leave something out, before the votes above:
+ *  - a song with no artist and no album artist takes the artist folder for both (as one name: a folder called "A, B" is not split into
+ *    two credits). Before, such a song went to "Unknown artist" (the Dec 16 cover errors were in `Unknown artist\...` folders);
+ *  - a song with no album takes the album folder, so it joins its album's votes and its folder instead of "Singles".
+ * A tag that is there always wins over a folder. Songs without folder information (an older list, tests) behave as before.
+ *
+ * Track numbers can't be filled in the same way: almost none of the files have one (37 of 623), the file names have none, and nothing
+ * else on the tablet says which order an album's songs are in, so they stay as they are.
  */
 object ZemerNasTags {
     private val SPACES = Regex("\\s+")
@@ -31,10 +38,27 @@ object ZemerNasTags {
     /** How names and album titles are compared: case and spacing don't matter. */
     private fun key(s: String): String = s.replace(SPACES, " ").trim().lowercase(Locale.ROOT)
 
+    /** [s] with what its tags leave out taken from the folders Zemer saved it in (see the class comment). [s] itself when nothing is. */
+    private fun fromFolders(s: LocalSong): LocalSong {
+        val fa = s.folderArtist.trim()
+        val fal = s.folderAlbum.trim()
+        if (fa.isEmpty() && fal.isEmpty()) return s
+        val noArtist = s.artist.isBlank() && s.albumArtist.isBlank() && fa.isNotEmpty()
+        val noAlbum = s.album.isBlank() && fal.isNotEmpty()
+        if (!noArtist && !noAlbum) return s
+        return s.copy(
+            artist = if (noArtist) fa else s.artist,
+            albumArtist = if (noArtist) fa else s.albumArtist,
+            album = if (noAlbum) fal else s.album,
+        )
+    }
+
     /** [songs] with an album artist filled in where it was missing (see the class comment). Same order, same length. */
     fun fillAlbumArtists(songs: List<LocalSong>): List<LocalSong> {
+        val withFolders = songs.map { fromFolders(it) }
+        val src = if (withFolders.indices.all { withFolders[it] === songs[it] }) songs else withFolders
         val chosen = HashMap<Long, String>()
-        val byTitle = songs.filter { it.album.isNotBlank() }.groupBy { key(it.album) }
+        val byTitle = src.filter { it.album.isNotBlank() }.groupBy { key(it.album) }
         for ((_, group) in byTitle) {
             val blanks = group.filter { it.albumArtist.isBlank() && credits(it.artist).isNotEmpty() }
             if (blanks.isEmpty()) continue
@@ -67,13 +91,13 @@ object ZemerNasTags {
             }
         }
         // No album title (the "Singles" folder): a song by "A, B" goes under A.
-        for (s in songs) {
+        for (s in src) {
             if (s.album.isBlank() && s.albumArtist.isBlank()) {
                 val c = credits(s.artist)
                 if (c.size > 1) chosen[s.id] = c.first()
             }
         }
-        if (chosen.isEmpty()) return songs
-        return songs.map { s -> chosen[s.id]?.let { s.copy(albumArtist = it) } ?: s }
+        if (chosen.isEmpty()) return src
+        return src.map { s -> chosen[s.id]?.let { s.copy(albumArtist = it) } ?: s }
     }
 }
