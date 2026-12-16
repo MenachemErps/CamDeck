@@ -71,7 +71,9 @@ data class ZemerSync(val syncing: Boolean = false, val at: Long = 0L, val songs:
  *    was read for), when a Sync button is pressed, or when nothing was ever read. How old the list is is saved with it, so an app update or
  *    a reboot doesn't make it start over (and a list saved by an older version, which has no such record, is taken as read for the current
  *    artists at its own saved time, so the first update with this rule doesn't start a read by itself either: [ZemerSyncPlan.restored]);
- *  - the 15-minute check only decides; with a list that doesn't need reading it asks Zemer nothing;
+ *  - the 15-minute check only decides; with a list that doesn't need reading it asks Zemer nothing. It is skipped while a read is still
+ *    running: the collector below restarts on every check, so a check that landed during a long read (one that waits for music) used to
+ *    cancel it and start it again from the beginning, every 15 minutes, and a read longer than that never finished;
  *  - the first automatic read after the app started waits until the app has run for a minute and a half;
  *  - before each request to Zemer the read waits while a song is being started, and an automatic read also while music plays, for at most
  *    three minutes ([ZemerRemote.waitQuiet]); then it is put off and nothing is changed (what it had read is thrown away rather than
@@ -143,6 +145,9 @@ object ZemerLibrary {
 
     /** Set by the Sync buttons: the next read is made whatever the age of the saved list. Cleared when a read has finished. */
     private val forceNext = AtomicBoolean(false)
+
+    /** True while [readFromZemer] runs, so the 15-minute check doesn't restart it. */
+    private val reading = AtomicBoolean(false)
 
     /** Thrown inside a read when it has waited too long for music (see [calm]); caught in [refresh]. */
     private class SyncPaused : Exception("The read of Zemer was put off")
@@ -238,6 +243,8 @@ object ZemerLibrary {
                                 refresh(approved, force)
                             }
                         } catch (e: CancellationException) {
+                            // Cancelled by a newer change (Sync pressed again, an artist approved, Zemer off): that block takes over.
+                            _sync.update { it.copy(syncing = false) }
                             throw e
                         } catch (e: Exception) {
                             val why = e.javaClass.simpleName + (e.message?.takeIf { it.isNotBlank() }?.let { ": " + it.take(120) } ?: "")
@@ -271,11 +278,14 @@ object ZemerLibrary {
             }
         }
         // The 15-minute check. It only asks the collector above to look; it reads Zemer only when the saved list is due (see ZemerSyncPlan).
+        // While a read is running it does nothing: asking the collector would cancel that read and start it over.
         scope.launch {
             while (true) {
                 delay(EVERY_MS)
                 try {
-                    if (ZemerRemote.state.value.link == ZemerRemote.Link.CONNECTED && ZemerPrefs.current().enabled) kick.update { it + 1 }
+                    if (!reading.get() && ZemerRemote.state.value.link == ZemerRemote.Link.CONNECTED && ZemerPrefs.current().enabled) {
+                        kick.update { it + 1 }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -351,6 +361,7 @@ object ZemerLibrary {
 
     /** Reads the library from Zemer. A read that has to wait too long for music is put off: nothing is changed and it is tried again later. */
     private suspend fun refresh(approved: List<ZemerArtist>, force: Boolean) {
+        reading.set(true)
         try {
             readFromZemer(approved, force)
         } catch (_: SyncPaused) {
@@ -361,6 +372,8 @@ object ZemerLibrary {
                 )
             }
             DebugLog.d(DebugArea.ZEMER) { "The read of Zemer was put off: music is starting or playing. Nothing was changed; it is tried again later" }
+        } finally {
+            reading.set(false)
         }
     }
 
@@ -667,12 +680,20 @@ object ZemerLibrary {
         return _tracks.value.firstOrNull { it.id == id }
     }
 
-    /** The library track that is the same song as what Zemer reports as playing: by id, else by title and artist. */
+    /**
+     * The library track that is the same song as what Zemer reports as playing: by id, else by title and artist. The artist Zemer
+     * reports is the whole credit ("A, B") while a library song is filed under one of them, so a song matches when its artist is
+     * the whole credit or one of the credited names. Before, only the whole credit matched, so a collaboration playing in Zemer
+     * was never found by title.
+     */
     fun match(songId: String, title: String, artist: String): MusicPlayer.Track? {
         byId(songId)?.let { return it }
         val t = ZemerRules.normalize(title)
         val a = ZemerRules.normalize(artist)
         if (t.isEmpty()) return null
-        return _tracks.value.firstOrNull { ZemerRules.normalize(it.title) == t && ZemerRules.normalize(it.artist) == a }
+        val credited = ZemerRules.credits(artist).toSet()
+        val sameTitle = _tracks.value.filter { ZemerRules.normalize(it.title) == t }
+        return sameTitle.firstOrNull { ZemerRules.normalize(it.artist) == a }
+            ?: sameTitle.firstOrNull { ZemerRules.normalize(it.artist) in credited }
     }
 }
