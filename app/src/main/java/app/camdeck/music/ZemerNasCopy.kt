@@ -143,6 +143,12 @@ data class ZemerNasConfig(
  * on the NAS (moved or removed by hand after its songs were copied) is skipped quietly and counted: one line says how many, not an error
  * for each every run ([sweepCovers]); Check the NAS for missing songs and then Copy now put them back.
  *
+ * Covers inside MP3s (Dec 16): an MP3 made while no picture could be found for its album has none inside it, and nothing went back to
+ * it when one turned up later (only the folder's `cover.jpg` was written). [addMissingCovers] does that, only when asked: for each MP3
+ * CamDeck made whose tag has no picture and whose album now has one, it writes a copy with the picture added ([Id3Scan]), reads that copy
+ * back from the NAS, compares its audio with the original's byte for byte, and only then swaps it in for the original in one step (a
+ * rename that replaces). Anything that doesn't match, or a tag that isn't exactly the one CamDeck writes, is left alone.
+ *
  * MP3 (optional, off by default): with "Convert to MP3" on, each Ogg song is decoded, made into a 256 kbps MP3 with its title, artists,
  * album artist, album, track number and cover inside ([Mp3Convert], [Id3Tag]) and that file is what goes to the NAS, as `NN Title.mp3`.
  * A song that can't be converted is NOT copied as Ogg (Dec 16, [ZemerNasConfig.oggFallback] off by default): it waits on the tablet, the
@@ -235,7 +241,7 @@ object ZemerNasCopy {
     @Volatile private var job: Job? = null
     @Volatile private var loop: Job? = null
     private val lock = Any()
-    /** One copy at a time, whether it was started by the loop or by Copy now. [recheckNas] holds it too. */
+    /** One copy at a time, whether it was started by the loop or by Copy now. [recheckNas] and [addMissingCovers] hold it too. */
     private val runLock = Mutex()
     /** When the cover check last ran with nothing to copy. */
     @Volatile private var lastSweepAt = 0L
@@ -393,6 +399,212 @@ object ZemerNasCopy {
             }
         } finally {
             runLock.unlock()
+        }
+    }
+
+    private enum class RetagKind { ADDED, HAS, UNKNOWN, GONE, FAILED }
+
+    private class RetagResult(val kind: RetagKind, val size: Long = 0L)
+
+    /**
+     * Add covers to MP3s that have none (asked for by a button, never automatic). For every MP3 CamDeck made from an Ogg song (a song that was
+     * an MP3 already is never touched): if its tag is exactly the plain one [Id3Tag] writes, has no picture, and a cover for its album has
+     * been found since ([coverBytes]), a copy with the picture added is written next to it ([retagOne]), read back from the NAS, and swapped in
+     * for the original only when its audio is the original's audio byte for byte. The ledger then has the new size.
+     *
+     * Everything else is left alone and counted: an MP3 that has a picture, a tag of another kind, an album with no picture yet, a file
+     * that isn't on the NAS. Like the copy it stops for Shabbos / Yom Tov, and it waits for nothing: with a copy running it says so and does
+     * nothing, since both save the same ledger. Reads each MP3's first few hundred bytes to look; only an MP3 that needs a cover is read
+     * and written whole. Never throws (except for a cancelled coroutine). Never call on the main thread.
+     */
+    suspend fun addMissingCovers(context: Context): String = withContext(Dispatchers.IO) {
+        load()
+        if (!runLock.tryLock()) return@withContext "A copy is running right now. Try again when it has finished."
+        try {
+            if (shabbos()) return@withContext "Not during Shabbos / Yom Tov. Try again after it."
+            val dest = RipPrefs.current()
+            if (!dest.ready) return@withContext "Set the NAS login first."
+            val pw = RipPrefs.password() ?: return@withContext "The saved NAS password can't be read. Type it again on this card."
+            try {
+                val songs = ZemerNasTags.fillAlbumArtists(localSongs(context))
+                val l = ledger()
+                // Only the MP3s CamDeck made (their song on the tablet isn't an MP3, its copy on the NAS is).
+                val candidates = songs.filter { s ->
+                    l.onNas(s) && ZemerNasPlan.needsMp3(s) && l.entries[s.id]?.path?.endsWith(".mp3", ignoreCase = true) == true
+                }
+                if (candidates.isEmpty()) return@withContext Id3Scan.message(Id3Scan.Tally(total = 0))
+                val index = CoverIndex.ofZemerLibrary()
+                val byFolder = candidates.groupBy { l.entries[it.id]?.path?.substringBeforeLast('\\', "").orEmpty() }
+                val tally = Id3Scan.Tally(total = candidates.size)
+                val stop = { shabbos() }
+                EventLog.log(TAG, "Adding covers to MP3s: looking at ${candidates.size} MP3(s) in ${byFolder.size} album folder(s)")
+                try {
+                    RipNas.connect(dest, pw).use { link ->
+                        for ((_, list) in byFolder) {
+                            if (stop()) { tally.stopped = true; break }
+                            // The album's picture, asked for once. None yet: nothing is opened on the NAS for these songs.
+                            val cover = coverBytes(context, list, index)
+                            if (cover == null) {
+                                tally.noPicture += list.size
+                                continue
+                            }
+                            for (s in list) {
+                                if (stop()) { tally.stopped = true; break }
+                                val e = l.entries[s.id] ?: continue
+                                val r = try {
+                                    retagOne(link.disk, e.path, cover, stop)
+                                } catch (x: CancellationException) {
+                                    throw x
+                                } catch (x: Exception) {
+                                    if (stop()) { tally.stopped = true; break }
+                                    EventLog.log(TAG, "Couldn't add a cover to \"${s.title}\": " + RipNas.friendly(x))
+                                    RetagResult(RetagKind.FAILED)
+                                }
+                                when (r.kind) {
+                                    RetagKind.ADDED -> {
+                                        tally.added++
+                                        l.put(s, e.path, verified = true, nasSize = r.size, readBack = true)
+                                        saveLedger(l)
+                                        if (tally.added <= TIMED_SONGS) EventLog.log(TAG, "Added a cover to \"${s.title}\" (now ${r.size / 1024} KB)")
+                                    }
+                                    RetagKind.HAS -> tally.had++
+                                    RetagKind.UNKNOWN -> tally.unknown++
+                                    RetagKind.GONE -> tally.gone++
+                                    RetagKind.FAILED -> tally.failed++
+                                }
+                            }
+                            if (tally.stopped) break
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    tally.error = RipNas.friendly(e)
+                }
+                val text = Id3Scan.message(tally)
+                EventLog.log(TAG, "Adding covers to MP3s: $text")
+                refreshNow(context)
+                set(text)
+                text
+            } finally {
+                pw.fill('\u0000')
+            }
+        } finally {
+            runLock.unlock()
+        }
+    }
+
+    private fun readFully(inp: InputStream, n: Int): ByteArray? {
+        val b = ByteArray(n)
+        var got = 0
+        while (got < n) {
+            val r = inp.read(b, got, n - got)
+            if (r < 0) return null
+            got += r
+        }
+        return b
+    }
+
+    /**
+     * One MP3 for [addMissingCovers]. Reads the start of the file; unless its tag is the plain one with no picture, nothing more is read and
+     * nothing is written. Otherwise the new file (the tag with the picture added, then the old audio) is written next to it under a name
+     * ending ".cover.mp3" ([RipNas.write]: a `.part` file, the server's size checked, renamed), read back, and its audio compared with the
+     * old file's audio as it was read (SHA-256). Only a match replaces the original, with one rename that replaces ([replaceFile]): there is
+     * never a moment with neither file. Any other outcome removes the new file and leaves the original as it was.
+     */
+    private fun retagOne(disk: DiskShare, path: String, cover: ByteArray, cancelled: () -> Boolean): RetagResult {
+        if (!RipNas.exists(disk, path)) return RetagResult(RetagKind.GONE)
+        val oldSize = RipNas.sizeOf(disk, path)
+        val temp = path.substringBeforeLast('.') + ".cover.mp3"
+        // A new file left by a run that was cut off is never the original, so it can go.
+        try { if (RipNas.exists(disk, temp)) disk.rm(temp) } catch (_: Exception) {}
+        var audioHash: ByteArray? = null
+        var newSize = 0L
+        var newTagSize = 0
+        val f = disk.openFile(
+            path,
+            EnumSet.of(AccessMask.GENERIC_READ),
+            EnumSet.noneOf(FileAttributes::class.java),
+            EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
+            SMB2CreateDisposition.FILE_OPEN,
+            EnumSet.noneOf(SMB2CreateOptions::class.java),
+        )
+        try {
+            f.inputStream.use { inp ->
+                val head = readFully(inp, 10) ?: return RetagResult(RetagKind.UNKNOWN)
+                val tagLen = Id3Scan.tagLength(head)
+                // A big tag is a tag with a picture in it (the ones CamDeck writes without one are a few hundred bytes).
+                if (tagLen > Id3Scan.MAX_TAG) return RetagResult(RetagKind.HAS)
+                if (tagLen <= 10 || tagLen >= oldSize) return RetagResult(RetagKind.UNKNOWN)
+                val rest = readFully(inp, tagLen - 10) ?: return RetagResult(RetagKind.UNKNOWN)
+                val tag = head + rest
+                val has = Id3Scan.hasPicture(tag) ?: return RetagResult(RetagKind.UNKNOWN)
+                if (has) return RetagResult(RetagKind.HAS)
+                val newTag = Id3Scan.withPicture(tag, Id3Tag.pictureFrame(cover)) ?: return RetagResult(RetagKind.UNKNOWN)
+                val audio = oldSize - tagLen
+                val md = MessageDigest.getInstance("SHA-256")
+                var copied = 0L
+                val sent = RipNas.write(disk, temp, cancelled) { out ->
+                    out.write(newTag)
+                    val buf = ByteArray(NetBudget.CHUNK)
+                    while (true) {
+                        if (cancelled()) throw IOException("Cancelled")
+                        NetBudget.bulk.acquireBlocking(buf.size)
+                        val r = inp.read(buf)
+                        if (r < 0) break
+                        md.update(buf, 0, r)
+                        out.write(buf, 0, r)
+                        copied += r
+                    }
+                }
+                if (copied != audio || sent != newTag.size + audio) {
+                    try { disk.rm(temp) } catch (_: Exception) {}
+                    return RetagResult(RetagKind.FAILED)
+                }
+                audioHash = md.digest()
+                newSize = sent
+                newTagSize = newTag.size
+            }
+        } finally {
+            try { f.close() } catch (_: Exception) {}
+        }
+        val expected = audioHash ?: return RetagResult(RetagKind.FAILED)
+        // The new file's audio, as the NAS holds it now, must be the old file's audio byte for byte.
+        val got = try {
+            hashRemoteFrom(disk, temp, newTagSize.toLong(), cancelled)
+        } catch (e: Throwable) {
+            try { disk.rm(temp) } catch (_: Exception) {}
+            return RetagResult(RetagKind.FAILED)
+        }
+        if (!got.contentEquals(expected)) {
+            try { disk.rm(temp) } catch (_: Exception) {}
+            return RetagResult(RetagKind.FAILED)
+        }
+        try {
+            replaceFile(disk, temp, path)
+        } catch (e: Throwable) {
+            // The original is untouched when the rename fails.
+            try { disk.rm(temp) } catch (_: Exception) {}
+            EventLog.log(TAG, "Couldn't swap in the new copy of \"${path.substringAfterLast('\\')}\" (" + RipNas.friendly(e) + "); the original stays")
+            return RetagResult(RetagKind.FAILED)
+        }
+        return RetagResult(RetagKind.ADDED, newSize)
+    }
+
+    /** Renames [from] to [to], replacing [to] in the same step. */
+    private fun replaceFile(disk: DiskShare, from: String, to: String) {
+        val f = disk.openFile(
+            from,
+            EnumSet.of(AccessMask.DELETE, AccessMask.FILE_READ_ATTRIBUTES),
+            EnumSet.noneOf(FileAttributes::class.java),
+            EnumSet.noneOf(SMB2ShareAccess::class.java),
+            SMB2CreateDisposition.FILE_OPEN,
+            EnumSet.noneOf(SMB2CreateOptions::class.java),
+        )
+        try {
+            f.rename(to, true)
+        } finally {
+            try { f.close() } catch (_: Exception) {}
         }
     }
 
@@ -1129,7 +1341,10 @@ object ZemerNasCopy {
         return md.digest()
     }
 
-    private fun hashRemote(disk: DiskShare, path: String, cancelled: () -> Boolean): ByteArray {
+    private fun hashRemote(disk: DiskShare, path: String, cancelled: () -> Boolean): ByteArray = hashRemoteFrom(disk, path, 0L, cancelled)
+
+    /** SHA-256 of the NAS file at [path] without its first [skip] bytes (0 = the whole file). Paced like every other read from the NAS. */
+    private fun hashRemoteFrom(disk: DiskShare, path: String, skip: Long, cancelled: () -> Boolean): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
         val f = disk.openFile(
             path,
@@ -1142,12 +1357,18 @@ object ZemerNasCopy {
         try {
             f.inputStream.use { inp ->
                 val buf = ByteArray(NetBudget.CHUNK)
+                var toSkip = skip
                 while (true) {
                     if (cancelled()) throw IOException("Cancelled")
                     NetBudget.bulk.acquireBlocking(buf.size)
                     val r = inp.read(buf)
                     if (r < 0) break
-                    md.update(buf, 0, r)
+                    var from = 0
+                    if (toSkip > 0) {
+                        from = minOf(toSkip, r.toLong()).toInt()
+                        toSkip -= from
+                    }
+                    if (r > from) md.update(buf, from, r - from)
                 }
             }
         } finally {

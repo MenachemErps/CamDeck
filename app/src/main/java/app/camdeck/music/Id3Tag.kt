@@ -40,6 +40,16 @@ object Id3Tag {
         return out.toByteArray()
     }
 
+    /**
+     * The cover as one finished picture frame (its 10-byte header and its data), the same bytes [build] puts after the text frames.
+     * [Id3Scan.withPicture] adds it to a tag that was made without a cover.
+     */
+    fun pictureFrame(cover: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(cover.size + 64)
+        picture(out, cover)
+        return out.toByteArray()
+    }
+
     /** [n] as four bytes of 7 bits each, most significant first. */
     fun syncsafe(n: Int): ByteArray = byteArrayOf(
         ((n ushr 21) and 0x7F).toByte(),
