@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.MediaStore
 import app.camdeck.data.Prefs
 import app.camdeck.music.ZemerNasPlan.LocalSong
@@ -92,7 +93,8 @@ data class ZemerNasConfig(
  *    (Dec 15 log: 456 "DiskShare has already been closed");
  *  - a run that keeps failing stops early: after [GIVE_UP_AFTER] failures in a row with nothing copied yet, or [GIVE_UP_AFTER_PROGRESS]
  *    after some songs went through; the rest is left for the next run. Before, a NAS that refused every file (Dec 14) had all 603
- *    songs uploaded and thrown away, one after another, for an hour;
+ *    songs uploaded and thrown away, one after another, for an hour. Only failures to copy count: a song of Recopy as MP3 that can't
+ *    be made into an MP3 is a problem with that song (its Ogg copy on the NAS is fine), so it is passed over and the run goes on;
  *  - every error is caught and shown on the card; a failed file is retried on a later run; the app is never brought down;
  *  - nothing is deleted by this job, with one exception the user has to ask for: Recopy as MP3 with "Remove Ogg" takes a song's old
  *    Ogg copy off the NAS once its MP3 there was checked, and only when that Ogg is still exactly the file that was copied
@@ -119,9 +121,12 @@ data class ZemerNasConfig(
  * changed. It goes on over later runs until none is left, then switches itself off.
  *
  * In the background: it runs inside CamDeck's own process, which the keep-alive service keeps running, so it goes on with the screen
- * off. After an update or a reboot Android starts CamDeck again (BootReceiver, MY_PACKAGE_REPLACED), the app starts this loop, and the
- * first look is a few minutes later. Each song is recorded as soon as it is checked, so a copy cut off by an update carries on with the
- * next song; a half-written `.part` file is simply written again.
+ * off. A run holds a partial wake lock ([WAKE_MS] at most) so the processor doesn't go to sleep in the middle of it: the keep-alive
+ * service keeps the app alive but not the processor awake, and a copy that went to sleep with the screen lost its NAS connection and
+ * failed its MP3s ("the decoder stopped answering"), which stopped the run after three songs. After an update or a reboot Android starts
+ * CamDeck again (BootReceiver, MY_PACKAGE_REPLACED), the app starts this loop, and the first look is a few minutes later. Each song is
+ * recorded as soon as it is checked, so a copy cut off by an update carries on with the next song; a half-written `.part` file is
+ * simply written again.
  *
  * How often ([ZemerNasSchedule]): every 6 hours once everything is copied (one look at the tablet's music list, no NAS connection).
  * While songs are waiting it looks sooner: hourly during Shabbos (clock only) and after a run that made progress, and 2, 4, then 6
@@ -149,6 +154,11 @@ object ZemerNasCopy {
     private const val TMP_DIR = "zemer_mp3"
     /** Size of the cover picture saved inside an MP3. */
     private const val EMBED_PX = 800
+    /** Longest a run keeps the processor awake; Android lets go of the lock by itself after this even if the run is still going. */
+    private const val WAKE_MS = 6 * 3600_000L
+
+    /** A song of Recopy as MP3 that couldn't be made into an MP3: its Ogg copy on the NAS stays. Not a failure of the copy. */
+    private class SongSkipped(message: String) : IOException(message)
 
     data class Status(
         val running: Boolean = false,
@@ -330,8 +340,27 @@ object ZemerNasCopy {
 
     // ------------------------------------------------------------ copying
 
-    /** One run. Returns how many songs are still not on the NAS, for [ZemerNasSchedule]. Call only while holding [runLock]. */
+    /**
+     * One run, with the processor kept awake for it (see the class comment). Returns how many songs are still not on the NAS, for
+     * [ZemerNasSchedule]. Call only while holding [runLock].
+     */
     private suspend fun runOnce(context: Context, why: String): Outcome {
+        val wake: PowerManager.WakeLock? = try {
+            context.getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CamDeck:ZemerNasCopy")
+                ?.apply { setReferenceCounted(false); acquire(WAKE_MS) }
+        } catch (e: Exception) {
+            EventLog.log(TAG, "Couldn't keep the tablet awake for the copy: " + e.javaClass.simpleName)
+            null
+        }
+        try {
+            return copyRun(context, why)
+        } finally {
+            try { if (wake?.isHeld == true) wake.release() } catch (_: Exception) {}
+        }
+    }
+
+    private suspend fun copyRun(context: Context, why: String): Outcome {
         load()
         val cfg = _config.value
         if (!cfg.on) return Outcome(left = 0)
@@ -405,6 +434,9 @@ object ZemerNasCopy {
         var dropped = 0
         var failed = 0
         var failRun = 0
+        /** Songs of Recopy as MP3 passed over this run because no MP3 could be made of them; their Ogg copies stay. */
+        var skipped = 0
+        var encoderToldOnce = false
         var gaveUp: String? = null
         val root = RipNas.join(dest.folder, cfg.folder)
         val cancelled = { !_config.value.on || MusicPlayer.state.value.lockUntil != null }
@@ -429,6 +461,16 @@ object ZemerNasCopy {
                     // Already on the NAS as its Ogg file (Recopy as MP3): only its MP3 is copied.
                     val again = c.song.id in redoIds
                     if (again && !_config.value.recopy) continue
+                    // The encoder stopped working during this run: the songs of Recopy as MP3 wait for the next run (their Ogg copies are
+                    // fine) instead of each being tried and counted as a failure, which stopped the run for the new songs too.
+                    if (again && encoderDown) {
+                        skipped++
+                        if (!encoderToldOnce) {
+                            encoderToldOnce = true
+                            EventLog.log(TAG, "The MP3 encoder stopped working; the rest of Recopy as MP3 waits for the next run")
+                        }
+                        continue
+                    }
                     set((if (again) "Making MP3 " else "Copying ") + "${i + 1} of ${plan.size}: ${c.song.title}")
                     // The picture inside the MP3: looked for once for each album folder (null = none found, and not looked for again).
                     val cover: ByteArray? = if (c.convert && !encoderDown) {
@@ -451,12 +493,18 @@ object ZemerNasCopy {
                     }
                     var err = attempt(link)
                     // The connection itself dropped (not just this one file): connect again and try this song once more.
-                    if (err != null && reconnects < MAX_RECONNECTS && RipNas.connectionLost(err, link)) {
+                    if (err != null && err !is SongSkipped && !stopNow() && reconnects < MAX_RECONNECTS && RipNas.connectionLost(err, link)) {
                         reconnects++
                         EventLog.log(TAG, "The NAS connection dropped (" + RipNas.friendly(err) + "); connecting again ($reconnects of $MAX_RECONNECTS)")
                         try { link.close() } catch (_: Exception) {}
                         link = RipNas.connect(dest, pw)
                         err = attempt(link)
+                    }
+                    // Stopped in the middle of this song (switched off, Shabbos): that is not a failure of the song.
+                    if (err != null && stopNow()) {
+                        stoppedForShabbos = _config.value.on
+                        set("Stopped.")
+                        break
                     }
                     val p = placed
                     if (err == null && p != null) {
@@ -472,6 +520,10 @@ object ZemerNasCopy {
                             }
                         }
                         failRun = 0
+                    } else if (err is SongSkipped) {
+                        // No MP3 could be made of this song (the reason is logged): its Ogg copy stays, and it says nothing about the NAS,
+                        // so it doesn't count towards stopping the run. Before, three of these in a row stopped the whole copy.
+                        skipped++
                     } else {
                         val e = err ?: IOException("Unknown error")
                         failed++
@@ -510,9 +562,10 @@ object ZemerNasCopy {
             EventLog.log(TAG, "Recopy as MP3 finished: every song still on the tablet is on the NAS as an MP3")
         }
         val redoneText = if (redone > 0) " ($redone redone as MP3" + (if (dropped > 0) ", $dropped old Ogg file(s) removed" else "") + ")" else ""
+        val skippedText = if (skipped > 0) ", $skipped left as Ogg (no MP3 could be made)" else ""
         _status.value = Status(
             running = false,
-            text = gaveUp ?: ("Copied $done$redoneText" + (if (failed > 0) ", $failed failed (tried again later)" else "") + "."),
+            text = gaveUp ?: ("Copied $done$redoneText$skippedText" + (if (failed > 0) ", $failed failed (tried again later)" else "") + "."),
             copied = copied, onTablet = songs.size, lastRun = System.currentTimeMillis(),
             mp3Note = if (toMp3 && encoderDown) "The MP3 encoder stopped working during this copy, so the rest were copied as they are. See Diagnostics." else mp3Note,
             ogg = oggLeft,
@@ -520,10 +573,11 @@ object ZemerNasCopy {
         EventLog.log(
             TAG,
             "Copy done: $done copied" + (if (toMp3) " ($asMp3 as MP3)" else "") + ", $failed failed" +
-                (if (redo.isNotEmpty()) "; $redone redone as MP3, $dropped old Ogg file(s) removed, $oggLeft still Ogg" else "")
+                (if (redo.isNotEmpty()) "; $redone redone as MP3, $skipped left as Ogg, $dropped old Ogg file(s) removed, $oggLeft still Ogg" else "")
         )
         if (done > 0) try { MusicPlayer.loadLibrary(context, force = true) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
-        return Outcome(left = (todo.size - done).coerceAtLeast(0), copied = done, waiting = stoppedForShabbos)
+        // Songs passed over (no MP3 could be made) are not counted as waiting: they are on the NAS already, as Ogg.
+        return Outcome(left = (todo.size - done - skipped).coerceAtLeast(0), copied = done, waiting = stoppedForShabbos)
     }
 
     /** Where a song ended up on the NAS, how big the file there is, and whether it is the MP3 made on the tablet. */
@@ -532,16 +586,16 @@ object ZemerNasCopy {
     /**
      * Copies one song and checks it. With [c] marked for MP3 the song is turned into an MP3 first and that file is copied; when that
      * isn't possible the original is copied under its own name instead. [again] (Recopy as MP3: its Ogg is on the NAS already): only
-     * the MP3 is copied, and when it can't be made this fails, so the Ogg copy and the ledger stay as they are.
+     * the MP3 is copied, and when it can't be made this throws [SongSkipped], so the Ogg copy and the ledger stay as they are.
      * Throws when the file couldn't be copied or didn't match.
      */
     private fun copyOne(
         context: Context, disk: DiskShare, c: ZemerNasPlan.Copy, cover: ByteArray?, again: Boolean, cancelled: () -> Boolean, stopNow: () -> Boolean,
     ): Placed {
         if (again) {
-            if (!c.convert || encoderDown) throw IOException("The MP3 encoder isn't working; its Ogg copy on the NAS stays.")
+            if (!c.convert || encoderDown) throw SongSkipped("The MP3 encoder isn't working; its Ogg copy on the NAS stays.")
             return copyConverted(context, disk, c, cover, again, cancelled, stopNow)
-                ?: throw IOException("Couldn't make an MP3 of it; its Ogg copy on the NAS stays.")
+                ?: throw SongSkipped("Couldn't make an MP3 of it; its Ogg copy on the NAS stays.")
         }
         if (c.convert && !encoderDown) copyConverted(context, disk, c, cover, again, cancelled, stopNow)?.let { return it }
         val song = c.song
