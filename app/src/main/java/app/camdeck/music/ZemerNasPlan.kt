@@ -5,18 +5,22 @@ import org.json.JSONObject
 
 /**
  * What the Zemer-to-NAS copy ([ZemerNasCopy]) does with each song Zemer has saved on the tablet, worked out without Android or the
- * network, so it is unit tested (ZemerNasPlanTest, ZemerNasRecopyTest).
+ * network, so it is unit tested (ZemerNasPlanTest, ZemerNasRecopyTest, ZemerNasReadBackTest).
  *
  *  - Where a song goes: `<folder>\<album artist>\<album>\NN Title.ext`, like the CD ripper and most music libraries lay out music, so
  *    the network share lists it as one album and its `cover.jpg` is found ([MusicCache] looks for one in the song's folder).
  *    Names are made safe for any NAS: no \ / : * ? " < > |, no control characters, no trailing dots or spaces, at most 120 characters.
+ *    The copy fills in missing album artists first ([ZemerNasTags]), so an album with a guest song stays in one folder.
  *  - Two songs that would get the same name in one folder get " (2)", " (3)". A numbered name is never one another song already has
  *    (a song really titled "X (2)" next to two songs titled "X" used to share a file with the second one).
  *  - With MP3 on ([plan]'s `mp3`), a song that is not already an MP3 is named `NN Title.mp3` and marked to be converted
  *    ([Copy.convert]); the copy falls back to the original file when it can't be.
  *  - What has been copied is remembered ([Ledger]) by the song's tablet id, size and change time, with the place on the share and
- *    whether the copy was checked byte for byte. A song that changed on the tablet is copied again. Only a checked copy may let the
- *    tablet's file be deleted. A converted song's file on the share has its own size ([Entry.nasSize]), not the tablet file's.
+ *    whether the copy was checked. A song that changed on the tablet is copied again. A converted song's file on the share has its
+ *    own size ([Entry.nasSize]), not the tablet file's.
+ *  - Checked means the server confirmed the size and the bytes sent match the file. [Entry.readBack] says the copy was also read back
+ *    from the NAS and compared byte for byte; only such a copy may let the tablet's file be deleted ([Ledger.mayDelete]). Quick check
+ *    (MP3s only, off by default) skips the read-back; those songs are on the NAS ([Ledger.onNas]) but are never offered for removal.
  *  - Recopy as MP3: a song whose checked copy on the share is its original Ogg file ([Ledger.copiedAsOriginal]) can be done again
  *    as an MP3.
  */
@@ -108,10 +112,13 @@ object ZemerNasPlan {
     // ------------------------------------------------------------ what has been copied
 
     /**
-     * One copied song: where it went, how big the tablet's file was, and whether the copy was read back and matched.
+     * One copied song: where it went, how big the tablet's file was, and whether the copy was checked.
      * [nasSize] is the size of the file on the share: the same as [size] for a plain copy, the MP3's own size for a converted song.
+     * [readBack] is false only for a copy made with Quick check: it wasn't read back from the NAS, so the tablet's file may not go.
      */
-    data class Entry(val fingerprint: String, val path: String, val size: Long, val verified: Boolean, val nasSize: Long = size)
+    data class Entry(
+        val fingerprint: String, val path: String, val size: Long, val verified: Boolean, val nasSize: Long = size, val readBack: Boolean = true,
+    )
 
     /** Copied songs by tablet id. Read and written as JSON; anything unreadable is an empty ledger. */
     class Ledger(entries: Map<Long, Entry> = emptyMap()) {
@@ -121,8 +128,12 @@ object ZemerNasPlan {
         /** True when [s] was copied as it is now (same id, size and change time). */
         fun isCopied(s: LocalSong): Boolean = map[s.id]?.fingerprint == s.fingerprint
 
-        /** True when [s] was copied as it is now and the copy was checked byte for byte: only then may the tablet's file go. */
-        fun mayDelete(s: LocalSong): Boolean = map[s.id]?.let { it.fingerprint == s.fingerprint && it.verified && it.size == s.size } == true
+        /** True when [s] is on the share as it is now and the copy was checked (read back or not). What the card counts as on the NAS. */
+        fun onNas(s: LocalSong): Boolean = map[s.id]?.let { it.fingerprint == s.fingerprint && it.verified } == true
+
+        /** True when [s] was copied as it is now and the copy was read back and matched byte for byte: only then may the tablet's file go. */
+        fun mayDelete(s: LocalSong): Boolean =
+            map[s.id]?.let { it.fingerprint == s.fingerprint && it.verified && it.readBack && it.size == s.size } == true
 
         /**
          * True when [s] is on the share as its original file (an Ogg, not an MP3), copied as it is now and checked, and it isn't an MP3
@@ -133,8 +144,8 @@ object ZemerNasPlan {
             return e.fingerprint == s.fingerprint && e.verified && needsMp3(s) && !e.path.endsWith(".mp3", ignoreCase = true)
         }
 
-        fun put(s: LocalSong, path: String, verified: Boolean, nasSize: Long = s.size) {
-            map[s.id] = Entry(s.fingerprint, path, s.size, verified, nasSize)
+        fun put(s: LocalSong, path: String, verified: Boolean, nasSize: Long = s.size, readBack: Boolean = true) {
+            map[s.id] = Entry(s.fingerprint, path, s.size, verified, nasSize, readBack)
         }
 
         fun remove(id: Long) {
@@ -149,7 +160,10 @@ object ZemerNasPlan {
         fun toJson(): String {
             val a = JSONArray()
             for ((id, e) in map) {
-                a.put(JSONObject().put("id", id).put("fp", e.fingerprint).put("p", e.path).put("s", e.size).put("v", e.verified).put("n", e.nasSize))
+                a.put(
+                    JSONObject().put("id", id).put("fp", e.fingerprint).put("p", e.path).put("s", e.size).put("v", e.verified).put("n", e.nasSize)
+                        .put("r", e.readBack)
+                )
             }
             return a.toString()
         }
@@ -168,7 +182,8 @@ object ZemerNasPlan {
                         if (id < 0 || fp.isEmpty() || p.isEmpty()) continue
                         val size = o.optLong("s", -1)
                         // An entry saved before MP3 existed has no "n": its file on the share is the same size as the tablet's.
-                        out[id] = Entry(fp, p, size, o.optBoolean("v", false), o.optLong("n", size))
+                        // An entry saved before Quick check existed has no "r": every copy was read back then.
+                        out[id] = Entry(fp, p, size, o.optBoolean("v", false), o.optLong("n", size), o.optBoolean("r", true))
                     }
                     Ledger(out)
                 } catch (_: Exception) {
