@@ -680,20 +680,12 @@ object ZemerLibrary {
         return _tracks.value.firstOrNull { it.id == id }
     }
 
-    /**
-     * The library track that is the same song as what Zemer reports as playing: by id, else by title and artist. The artist Zemer
-     * reports is the whole credit ("A, B") while a library song is filed under one of them, so a song matches when its artist is
-     * the whole credit or one of the credited names. Before, only the whole credit matched, so a collaboration playing in Zemer
-     * was never found by title.
-     */
+    /** The library track that is the same song as what Zemer reports as playing: by id, else by title and artist. */
     fun match(songId: String, title: String, artist: String): MusicPlayer.Track? {
         byId(songId)?.let { return it }
         val t = ZemerRules.normalize(title)
         val a = ZemerRules.normalize(artist)
         if (t.isEmpty()) return null
-        val credited = ZemerRules.credits(artist).toSet()
-        val sameTitle = _tracks.value.filter { ZemerRules.normalize(it.title) == t }
-        return sameTitle.firstOrNull { ZemerRules.normalize(it.artist) == a }
-            ?: sameTitle.firstOrNull { ZemerRules.normalize(it.artist) in credited }
+        return _tracks.value.firstOrNull { ZemerRules.normalize(it.title) == t && ZemerRules.normalize(it.artist) == a }
     }
 }
