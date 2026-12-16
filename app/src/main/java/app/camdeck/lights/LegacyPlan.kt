@@ -119,8 +119,12 @@ object LegacyPlan {
     /**
      * What to change on one switch. [have] is its whole rule list; only CamDeck's own rules are deleted (one that is no longer wanted,
      * a duplicate, or a spent one-time rule). A wanted rule already there is kept, not re-added.
+     *
+     * [keep]: rules that may stay when the switch already holds them but are not added when it doesn't (review pass 9: an order due
+     * in the next 90 seconds is carried out by CamDeck itself, and its rule already on the switch used to be deleted, so a failed
+     * direct order left the light without it). One that shares a time slot with a wanted rule is not kept.
      */
-    fun diff(want: List<JSONObject>, have: List<JSONObject>): Diff {
+    fun diff(want: List<JSONObject>, have: List<JSONObject>, keep: List<JSONObject> = emptyList()): Diff {
         val add = ArrayList<JSONObject>()
         val del = ArrayList<String>()
         val blocked = ArrayList<Blocked>()
@@ -133,6 +137,11 @@ object LegacyPlan {
             }
             val other = have.firstOrNull { !LegacyRules.isOwned(it) && clash(it, w) }
             if (other != null) blocked += Blocked(w, other) else add += w
+        }
+        for (k in keep) {
+            if (want.any { clash(it, k) }) continue
+            val i = have.indices.firstOrNull { it !in used && LegacyRules.isOwned(have[it]) && LegacyRules.matches(k, have[it]) } ?: continue
+            used += i
         }
         val first = ArrayList<String>()
         for (i in have.indices) {

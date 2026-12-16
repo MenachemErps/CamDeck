@@ -42,6 +42,10 @@ import java.util.concurrent.TimeUnit
  * carried nothing for that long made that thread give up and close the connection. The Zemer copy makes each MP3 before sending it
  * (a minute or two per song), so every long song found its connection closed ("DiskShare has already been closed") and the copy
  * stopped after a few songs. A request that gets no answer still fails after the 20 s request timeout.
+ *
+ * Because of that, a connection whose other end went away without saying so (the NAS restarted, the Wi-Fi moved to another access
+ * point) still looks open; only its requests time out. [connectionLost] therefore counts a timeout as a lost connection too (review
+ * pass 9), so the copy connects again instead of failing song after song until it gives up.
  */
 object RipNas {
     class Link(private val client: SMBClient, val conn: Connection, val session: Session, val disk: DiskShare) : Closeable {
@@ -91,11 +95,21 @@ object RipNas {
         }
     }
 
+    /**
+     * True when the messages (and class names) of [e] and its causes say the connection itself is gone or stopped answering,
+     * rather than one file failing (pure, unit-tested).
+     */
+    internal fun lostText(e: Throwable): Boolean {
+        val chain = generateSequence(e) { it.cause }.take(20).toList()
+        val m = (chain.mapNotNull { it.message } + chain.map { it.javaClass.simpleName }).joinToString(" ").lowercase()
+        return "already been closed" in m || "transport" in m || "disconnect" in m || "broken pipe" in m ||
+            "connection reset" in m || "timed out" in m || "timeout" in m
+    }
+
     /** True when [e] (or the state of [link]) says the connection itself is gone, rather than one file failing. */
     fun connectionLost(e: Throwable, link: Link): Boolean {
         if (!link.alive) return true
-        val m = generateSequence(e) { it.cause }.mapNotNull { it.message }.joinToString(" ").lowercase()
-        return "already been closed" in m || "transport" in m || "disconnect" in m || "broken pipe" in m || "connection reset" in m
+        return lostText(e)
     }
 
     fun friendly(e: Throwable): String {

@@ -15,6 +15,8 @@ import org.json.JSONObject
  *    (a song really titled "X (2)" next to two songs titled "X" used to share a file with the second one).
  *  - With MP3 on ([plan]'s `mp3`), a song that is not already an MP3 is named `NN Title.mp3` and marked to be converted
  *    ([Copy.convert]); the copy falls back to the original file when it can't be.
+ *  - Recopy as MP3 puts each MP3 next to the Ogg it replaces, under the Ogg's own name ([inOldFolders]), so an album that is
+ *    already on the share stays in the folder it is in.
  *  - What has been copied is remembered ([Ledger]) by the song's tablet id, size and change time, with the place on the share and
  *    whether the copy was checked. A song that changed on the tablet is copied again. A converted song's file on the share has its
  *    own size ([Entry.nasSize]), not the tablet file's.
@@ -107,6 +109,38 @@ object ZemerNasPlan {
                 }
                 Copy(s, folder, folder + "\\" + finalName, convert = mp3 && needsMp3(s))
             }
+    }
+
+    /**
+     * Recopy as MP3 (review pass 9): the songs of [redo] that are to be converted go into the folder their copy in [ledger] is in,
+     * named like it with `.mp3`, instead of where [plan] would put a new copy. Album artists are now filled in before planning, so the
+     * new place could be another folder: the MP3s then ended up apart from the album's cover and its other songs, and with "Remove
+     * Ogg" the old folder was left holding only its `cover.jpg`. Every path stays different (ignoring case); the other songs are left
+     * as they are (pure, unit-tested).
+     */
+    fun inOldFolders(plan: List<Copy>, redo: Set<Long>, ledger: Ledger): List<Copy> {
+        if (redo.isEmpty()) return plan
+        fun oldPath(c: Copy): String? {
+            if (!c.convert || c.song.id !in redo) return null
+            val p = ledger.entries[c.song.id]?.path ?: return null
+            val folder = p.substringBeforeLast('\\', "")
+            val name = p.substringAfterLast('\\')
+            return if (folder.isEmpty() || name.substringBeforeLast('.', "").isEmpty()) null else p
+        }
+        val used = HashSet<String>()
+        for (c in plan) if (oldPath(c) == null) used += c.path.lowercase()
+        return plan.map { c ->
+            val p = oldPath(c) ?: return@map c
+            val folder = p.substringBeforeLast('\\')
+            val stem = p.substringAfterLast('\\').substringBeforeLast('.')
+            var name = "$stem.mp3"
+            var n = 2
+            while (!used.add((folder + "\\" + name).lowercase())) {
+                name = "$stem ($n).mp3"
+                n++
+            }
+            c.copy(folder = folder, path = folder + "\\" + name)
+        }
     }
 
     // ------------------------------------------------------------ what has been copied

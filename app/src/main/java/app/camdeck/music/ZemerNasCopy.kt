@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import app.camdeck.data.Prefs
 import app.camdeck.music.ZemerNasPlan.LocalSong
 import app.camdeck.music.ZemerNasSchedule.Outcome
+import app.camdeck.rip.RipDest
 import app.camdeck.rip.RipNas
 import app.camdeck.rip.RipPrefs
 import app.camdeck.util.EventLog
@@ -104,6 +105,9 @@ data class ZemerNasConfig(
  *  - the copy has an NAS connection of its own ([RipNas.connect]); if it drops anyway (the NAS restarted, Wi-Fi blinked), it connects
  *    again and retries that song, up to [MAX_RECONNECTS] times a run. Before, one dropped connection failed every song left in a second
  *    (Dec 15 log: 456 "DiskShare has already been closed");
+ *  - connecting again is itself tried a few times, a little apart ([connectAgain], review pass 9). Before, one failed attempt ended the
+ *    whole run ("Couldn't reach the NAS") and the rest waited about an hour, even though the NAS was back seconds later. A failure of
+ *    the cover check at the end no longer turns a run that copied songs into a failed one either;
  *  - a run that keeps failing stops early ([ZemerNasRun.Streak]): after 3 failures in a row with nothing copied yet, or 5 after some
  *    songs went through; the rest is left for the next run. Only failures to copy count: a song of Recopy as MP3 that can't be made
  *    into an MP3 is passed over (its Ogg copy on the NAS is fine) and the run goes on;
@@ -115,6 +119,7 @@ data class ZemerNasConfig(
  *
  * Album artists (Dec 16): most of Zemer's files have none, so an album with a guest song was split into two folders. They are filled in
  * from the album's other songs before anything is planned ([ZemerNasTags]); this changes where new copies go, never files already copied.
+ * Recopy as MP3 puts each MP3 next to the Ogg it replaces ([ZemerNasPlan.inOldFolders]), so an album already on the NAS stays where it is.
  *
  * Covers (Dec 15): Zemer's Ogg downloads carry no picture, so the cover comes from [ZemerCovers] (inside a song, else the one Zemer shows
  * for the album, else a saved copy of it). Every run looks at every album folder it has copied to, not only those that got songs in that
@@ -137,10 +142,9 @@ data class ZemerNasConfig(
  *
  * Recopy as MP3 (Dec 16): songs copied before Convert to MP3 was on are on the NAS as Ogg, and the ledger says they are done, so turning
  * MP3 on alone never touched them. [recopyAsMp3] marks them to be done again: every song still on the tablet whose checked NAS copy is
- * its Ogg file ([ZemerNasPlan.Ledger.copiedAsOriginal]) is made into an MP3 and copied into its album folder, and the ledger then
- * points at the MP3. Only an MP3 counts for these songs: if one can't be converted, its Ogg copy stays as it is and the ledger is not
- * changed. It goes on over later runs until none is left, then switches itself off. Songs go album by album ([ZemerNasPlan.plan] sorts
- * by folder), so each album is finished before the next is started.
+ * its Ogg file ([ZemerNasPlan.Ledger.copiedAsOriginal]) is made into an MP3 and copied next to it, and the ledger then points at the
+ * MP3. Only an MP3 counts for these songs: if one can't be converted, its Ogg copy stays as it is and the ledger is not changed. It goes
+ * on over later runs until none is left, then switches itself off. Songs go album by album, so each album is finished before the next.
  *
  * In the background: it runs inside CamDeck's own process, which the keep-alive service keeps running, so it goes on with the screen
  * off. A run holds a partial wake lock ([WAKE_MS] at most) so the processor doesn't go to sleep in the middle of it. After an update or
@@ -160,6 +164,8 @@ object ZemerNasCopy {
     private const val BUF = 64 * 1024
     /** How often one run connects again after the NAS connection dropped in the middle of a song. */
     private const val MAX_RECONNECTS = 3
+    /** Waits before each try of [connectAgain]: at once, then after 5 and 20 seconds. */
+    private val RECONNECT_WAIT_MS = longArrayOf(0L, 5_000L, 20_000L)
     /** Most album folders one run looks for a missing cover in (each may need a picture fetched). */
     private const val MAX_COVER_TRIES = 60
     /** When nothing is left to copy, albums without a cover are looked at again at most this often. */
@@ -276,8 +282,8 @@ object ZemerNasCopy {
     }
 
     /**
-     * Recopy as MP3: every song still on the tablet that is on the NAS as its Ogg file is made into an MP3 and copied into its
-     * album folder. With [dropOld] each old Ogg copy is then removed from the NAS once its MP3 there is checked; without it both stay.
+     * Recopy as MP3: every song still on the tablet that is on the NAS as its Ogg file is made into an MP3 and copied next to it.
+     * With [dropOld] each old Ogg copy is then removed from the NAS once its MP3 there is checked; without it both stay.
      * Turns Convert to MP3 on, and starts a copy now unless one is running (then the next run picks it up). Returns that job or null.
      */
     fun recopyAsMp3(context: Context, dropOld: Boolean): Job? {
@@ -316,6 +322,27 @@ object ZemerNasCopy {
 
     private fun saveLedger(l: ZemerNasPlan.Ledger) {
         try { Prefs.putCache(LEDGER, l.toJson()) } catch (_: Exception) {}
+    }
+
+    /**
+     * A new NAS connection, tried up to [RECONNECT_WAIT_MS] times a little apart (review pass 9: one failed attempt used to end the
+     * whole run). Null when [stop] said so between tries. Throws the last error when every try failed.
+     */
+    private suspend fun connectAgain(dest: RipDest, pw: CharArray, stop: () -> Boolean): RipNas.Link? {
+        var last: Throwable? = null
+        for ((n, wait) in RECONNECT_WAIT_MS.withIndex()) {
+            if (wait > 0) delay(wait)
+            if (stop()) return null
+            try {
+                return RipNas.connect(dest, pw)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                last = e
+                EventLog.log(TAG, "Couldn't connect to the NAS again (try ${n + 1} of ${RECONNECT_WAIT_MS.size}): " + RipNas.friendly(e))
+            }
+        }
+        throw last ?: IOException("Couldn't connect to the NAS again.")
     }
 
     // ------------------------------------------------------------ the songs Zemer saved on the tablet
@@ -476,7 +503,8 @@ object ZemerNasCopy {
         // Checked once per file too, so a copy that runs into Shabbos stops there.
         val stopNow = { cancelled() || shabbos() }
         var stoppedForShabbos = false
-        // For the cover picture inside each MP3: the songs of each album folder, Zemer's list, and one picture per album.
+        // For the cover picture inside each MP3: the songs of each album (by the folder a new copy of it would go to), Zemer's list,
+        // and one picture per album. Keyed by that folder, not the copy's own folder, which for Recopy as MP3 is the old Ogg's.
         val albumSongs: Map<String, List<LocalSong>> = if (toMp3) songs.groupBy { ZemerNasPlan.folderOf(root, it) } else emptyMap()
         val coverIndex: CoverIndex? = if (toMp3) CoverIndex.ofZemerLibrary() else null
         val covers = HashMap<String, ByteArray?>()
@@ -485,17 +513,18 @@ object ZemerNasCopy {
         var sendMs = 0L
         var sentLogged = 0
 
-        /** The picture inside the MP3s of [x]'s album: looked for once per album folder (null = none found, and not looked for again). */
+        /** The picture inside the MP3s of [x]'s album: looked for once per album (null = none found, and not looked for again). */
         suspend fun coverFor(x: ZemerNasPlan.Copy): ByteArray? {
-            if (!covers.containsKey(x.folder)) covers[x.folder] = coverBytes(context, albumSongs[x.folder].orEmpty(), coverIndex)
-            return covers[x.folder]
+            val key = ZemerNasPlan.folderOf(root, x.song)
+            if (!covers.containsKey(key)) covers[key] = coverBytes(context, albumSongs[key].orEmpty(), coverIndex)
+            return covers[key]
         }
 
         try {
             var link = RipNas.connect(dest, pw)
             try {
                 var reconnects = 0
-                val plan = ZemerNasPlan.plan(todo, root, toMp3)
+                val plan = ZemerNasPlan.inOldFolders(ZemerNasPlan.plan(todo, root, toMp3), redoIds, l)
                 val loopStarted = SystemClock.elapsedRealtime()
                 var ahead: Ahead? = null
 
@@ -575,7 +604,13 @@ object ZemerNasCopy {
                             if (!link.alive) {
                                 refreshed++
                                 try { link.close() } catch (_: Exception) {}
-                                link = RipNas.connect(dest, pw)
+                                val fresh1 = connectAgain(dest, pw, stopNow)
+                                if (fresh1 == null) {
+                                    stoppedForShabbos = _config.value.on
+                                    set("Stopped.")
+                                    break
+                                }
+                                link = fresh1
                             }
                             // Where the song was before (for Recopy as MP3: its Ogg copy).
                             val before = l.entries[c.song.id]
@@ -599,8 +634,11 @@ object ZemerNasCopy {
                                 reconnects++
                                 EventLog.log(TAG, "The NAS connection dropped (" + RipNas.friendly(err) + "); connecting again ($reconnects of $MAX_RECONNECTS)")
                                 try { link.close() } catch (_: Exception) {}
-                                link = RipNas.connect(dest, pw)
-                                err = attempt(link)
+                                val fresh2 = connectAgain(dest, pw, stopNow)
+                                if (fresh2 != null) {
+                                    link = fresh2
+                                    err = attempt(link)
+                                }
                             }
                             val sendTook = SystemClock.elapsedRealtime() - sendStarted
                             // Stopped in the middle of this song (switched off, Shabbos): that is not a failure of the song.
@@ -662,13 +700,20 @@ object ZemerNasCopy {
                 }
                 if (refreshed > 0) EventLog.log(TAG, "Opened a new NAS connection $refreshed time(s) after it closed while an MP3 was being made")
                 // A cover for every album folder that has none yet: this run's albums and the ones copied earlier. Tried again on later runs.
-                // Not after the run gave up (the NAS is refusing files, so it would only fail again) or when it was stopped.
+                // Not after the run gave up (the NAS is refusing files, so it would only fail again) or when it was stopped. A failure here
+                // is only logged: the songs of this run are on the NAS and recorded.
                 if (gaveUp == null && !stopNow()) {
-                    if (!link.alive) {
-                        try { link.close() } catch (_: Exception) {}
-                        link = RipNas.connect(dest, pw)
+                    try {
+                        if (!link.alive) {
+                            try { link.close() } catch (_: Exception) {}
+                            connectAgain(dest, pw, stopNow)?.let { link = it }
+                        }
+                        if (link.alive) sweepCovers(context, link.disk, songs, l, why == "Copy now", stopNow)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        EventLog.log(TAG, "The cover check couldn't reach the NAS: " + RipNas.friendly(e))
                     }
-                    sweepCovers(context, link.disk, songs, l, why == "Copy now", stopNow)
                 }
             } finally {
                 try { link.close() } catch (_: Exception) {}

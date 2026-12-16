@@ -42,7 +42,10 @@ data class RuleAction(val deviceId: String, val on: Boolean = true, val brightne
 }
 
 sealed class RuleScope {
-    /** Every week on [days]. With [exceptHoly], not on a day that is Shabbos or Yom Tov. */
+    /**
+     * Every week on [days]. With [exceptHoly], not while it is Shabbos or Yom Tov: from candle lighting to tzeis (review pass 9).
+     * Before, it went by the calendar day, so a Friday-night time still ran and a Saturday-night time (after Shabbos) didn't.
+     */
     data class Weekly(val days: Set<DayOfWeek>, val exceptHoly: Boolean = false) : RuleScope()
 
     data class Once(val date: LocalDate) : RuleScope()
@@ -98,7 +101,17 @@ data class RuleEvent(val at: LocalDateTime, val deviceId: String, val on: Boolea
 /** Rules giving one switch different orders at the same minute. The first rule listed won. */
 data class RuleClash(val deviceId: String, val at: LocalDateTime, val ruleIds: List<String>)
 
-data class RuleCompile(val events: List<RuleEvent>, val clashes: List<RuleClash>, val unresolved: List<String>)
+/**
+ * [overridden]: the rule / switch pairs ([RuleCompiler.overrideKey]) that a more specific rule (one Shabbos, every Yom Tov, a skip)
+ * replaced on at least one day of the window. Their weekly copies in the switch are left off until that day has passed, or the
+ * switch would still fire them by itself.
+ */
+data class RuleCompile(
+    val events: List<RuleEvent>,
+    val clashes: List<RuleClash>,
+    val unresolved: List<String>,
+    val overridden: Set<String> = emptySet(),
+)
 
 /** A weekly rule a switch can run by itself. [base] is CLOCK (minute of the day) or SUNSET (offset). */
 data class BackupRule(val deviceId: String, val on: Boolean, val days: Set<DayOfWeek>, val base: TimeBase, val minutes: Int, val ruleId: String) {
@@ -121,6 +134,26 @@ object RuleCompiler {
         is RuleScope.Weekly -> 0
     }
 
+    /** The key of one rule on one switch in [RuleCompile.overridden]. */
+    fun overrideKey(ruleId: String, deviceId: String): String = "$ruleId|$deviceId"
+
+    /**
+     * True when [t] is inside Shabbos or Yom Tov: from candle lighting on the evening before to tzeis at the end. When a zman can't be
+     * worked out it plays safe: the whole holy day, and from noon on the day before (pure, unit-tested).
+     */
+    internal fun inHoly(cal: HolyCalendar, t: LocalDateTime): Boolean {
+        val d = t.toLocalDate()
+        if (cal.isHoly(d)) {
+            val end = cal.zman(TimeBase.TZEIS, d) ?: d.plusDays(1).atStartOfDay()
+            if (t.isBefore(end)) return true
+        }
+        if (cal.isHoly(d.plusDays(1))) {
+            val start = cal.zman(TimeBase.CANDLES, d) ?: d.atTime(12, 0)
+            if (!t.isBefore(start)) return true
+        }
+        return false
+    }
+
     /**
      * The moment of [t] for a rule placed on [base]. An evening-before rule with a clock time before noon means after midnight ("1:00" on
      * Friday night is early Shabbos morning), like the existing plan.
@@ -141,8 +174,9 @@ object RuleCompiler {
      * Every switch order after [from] up to and including [to].
      *  - For a Shabbos or Yom Tov, only the most specific rules that name a switch count for it that day: a one-day rule beats every-Yom-Tov,
      *    which beats every-Shabbos (so a day that is both Shabbos and Yom Tov follows the Yom Tov rules for the switches they name).
-     *    A "skip" action takes part in that and then gives no order.
+     *    A "skip" action takes part in that and then gives no order. What was replaced is listed in [RuleCompile.overridden].
      *  - Weekly and once rules are never overridden; when they clash with another rule at the same minute, the clash is reported.
+     *    A weekly rule marked "not on Shabbos / Yom Tov" gives no order between candle lighting and tzeis ([inHoly]).
      *  - At a clash the more specific rule wins (then the earlier one in [rules]).
      */
     fun compile(rules: List<SmartRule>, cal: HolyCalendar, from: LocalDateTime, to: LocalDateTime): RuleCompile {
@@ -158,8 +192,7 @@ object RuleCompiler {
                 val s = r.scope
                 // (the day the time is counted from, evening-before?, the holy day it belongs to or null)
                 val place: Triple<LocalDate, Boolean, LocalDate?> = when (s) {
-                    is RuleScope.Weekly ->
-                        if (d.dayOfWeek in s.days && !(s.exceptHoly && (shabbos || yt > 0))) Triple(d, false, null) else continue
+                    is RuleScope.Weekly -> if (d.dayOfWeek in s.days) Triple(d, false, null) else continue
                     is RuleScope.Once -> if (d == s.date) Triple(d, false, null) else continue
                     is RuleScope.AllShabbos ->
                         if (shabbos) Triple(if (s.part == DayPart.EVE) d.minusDays(1) else d, s.part == DayPart.EVE, d) else continue
@@ -174,6 +207,7 @@ object RuleCompiler {
                     unresolved += r.name.ifBlank { "A rule" } + ": its time on " + place.first + " can't be worked out (is the location set?)"
                     continue
                 }
+                if (s is RuleScope.Weekly && s.exceptHoly && inHoly(cal, at)) continue
                 for (a in r.actions) {
                     cands += Cand(RuleEvent(at, a.deviceId, a.on, if (a.on) a.brightness else null, r.id), rank(s), place.third, a.skip)
                 }
@@ -188,10 +222,13 @@ object RuleCompiler {
             val k = c.e.deviceId + "@" + h
             if (c.rank > (best[k] ?: -1)) best[k] = c.rank
         }
+        val overridden = LinkedHashSet<String>()
         val kept = cands.filter { c ->
             val h = c.holy
             val ok = h == null || c.rank == 0 || c.rank == best[c.e.deviceId + "@" + h]
-            ok && !c.skip && c.e.at.isAfter(from) && !c.e.at.isAfter(to)
+            val inWindow = c.e.at.isAfter(from) && !c.e.at.isAfter(to)
+            if (!ok && inWindow) overridden += overrideKey(c.e.ruleId, c.e.deviceId)
+            ok && !c.skip && inWindow
         }.sortedByDescending { it.rank }
         // One order per switch per minute.
         val out = LinkedHashMap<String, Cand>()
@@ -209,18 +246,20 @@ object RuleCompiler {
             val first = out.getValue(k).e
             RuleClash(first.deviceId, first.at, ids.distinct())
         }
-        return RuleCompile(out.values.map { it.e }.sortedWith(compareBy({ it.at }, { it.deviceId })), clashes, unresolved.toList())
+        return RuleCompile(
+            out.values.map { it.e }.sortedWith(compareBy({ it.at }, { it.deviceId })), clashes, unresolved.toList(), overridden,
+        )
     }
 
     /**
      * The weekly rules the switches can run by themselves for the rules marked [SmartRule.backup]. A switch rule knows clock times and
      * sunset (it works out sunset itself); candle lighting before Shabbos becomes sunset minus [candleMinutes]. What it can't do is listed
      * in [BackupPlan.cannot]: tzeis, sunrise (not measured yet), candle lighting on Shabbos itself (that is after tzeis), Yom Tov and
-     * one-off dates (not weekly), and "skip". A backup rule always fires, also on a Shabbos a one-day rule skips, and only turns on or
-     * off: the level is whatever the switch was last set to.
+     * one-off dates (not weekly), and "skip". A week in which a more specific rule replaces one of these is handled by [RuleSync]: the
+     * copy is taken off the switch until that day has passed ([RuleCompile.overridden]). The level is whatever the switch was last set to.
      *
-     * A weekly rule marked "not on Shabbos / Yom Tov" keeps Saturday out of the switch's copy. The switch can't tell when it is Yom Tov,
-     * so that is listed in [BackupPlan.cannot].
+     * A weekly rule marked "not on Shabbos / Yom Tov" keeps Saturday out of the switch's copy. The switch knows neither Yom Tov nor
+     * candle lighting, so that is listed in [BackupPlan.cannot].
      */
     fun backups(rules: List<SmartRule>, candleMinutes: Int): BackupPlan {
         val out = ArrayList<BackupRule>()
@@ -238,7 +277,9 @@ object RuleCompiler {
                         continue
                     }
                     if (s.exceptHoly) {
-                        cannot += "$label: the copy in the switch leaves out Shabbos, but the switch can't tell when it's Yom Tov, so on a weekday Yom Tov it still runs."
+                        cannot += "$label: the copy in the switch leaves out Saturday, but the switch can't tell when it's Yom Tov or when " +
+                            "Shabbos starts and ends, so while the tablet is off it still runs on Friday evening and on a weekday Yom Tov, " +
+                            "and not on Saturday night."
                     }
                 }
                 is RuleScope.AllShabbos -> {

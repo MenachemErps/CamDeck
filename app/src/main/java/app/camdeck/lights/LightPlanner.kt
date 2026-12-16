@@ -36,8 +36,17 @@ data class PlanResult(
  *  - the zmanim for those days (sunset / sunrise / tzeis 8.5 degrees from [SunCalc] for the
  *    weather location, good to about a minute; candle lighting = sunset minus the minutes set in
  *    Settings -> Zmanim, or tzeis on the second night of Yom Tov and after Shabbos).
+ *
+ * [motzeiMin] is the user's own "Shabbos ends, minutes after shkiah" (Settings -> Zmanim, 0 = the source's time). The write lock
+ * ([locked]) never ends before it (review pass 9: before, with 72 minutes the switches could be written to a few minutes before
+ * the user's Shabbos was over). It only ever makes the lock longer.
  */
-class LightPlanner(private val lat: Double?, private val lon: Double?, private val candleMinutes: Int) {
+class LightPlanner(
+    private val lat: Double?,
+    private val lon: Double?,
+    private val candleMinutes: Int,
+    private val motzeiMin: Int = LightPlanner.savedMotzei(),
+) {
     private val israel = lat != null && lon != null && inIsrael(lat, lon)
 
     val hasLocation: Boolean get() = lat != null && lon != null
@@ -45,6 +54,16 @@ class LightPlanner(private val lat: Double?, private val lon: Double?, private v
     companion object {
         /** Nothing is written to the switches from this long before candle lighting. */
         const val WRITE_LOCK_MIN = 60L
+
+        /** The lock ends this long after tzeis (or after the user's own "Shabbos ends" time, when that is later). */
+        const val WRITE_UNLOCK_AFTER_MIN = 20L
+
+        /** The saved "Shabbos ends" minutes, or 0 when they can't be read (for example in unit tests). Never throws. */
+        fun savedMotzei(): Int = try {
+            app.camdeck.data.ExtraPrefs.current.zMotzeiMin.coerceIn(0, 90)
+        } catch (_: Throwable) {
+            0
+        }
 
         /** Combinations the screen doesn't offer, because they don't mean what they say. */
         fun allowed(occ: Occasion, part: Part, anchor: Anchor): Boolean = when {
@@ -193,15 +212,25 @@ class LightPlanner(private val lat: Double?, private val lon: Double?, private v
     }
 
     /**
-     * True from [WRITE_LOCK_MIN] minutes before candle lighting until 20 minutes after tzeis at the
-     * end of Shabbos / Yom Tov. CamDeck writes nothing to the switches then. Without a location it
-     * plays safe: from Friday / Erev Yom Tov noon to Shabbos / Yom Tov 9 pm.
+     * When the write lock of the holy day [day] ends: tzeis, or the user's own "Shabbos ends" time (sunset plus [motzeiMin]) when
+     * that is later, plus [WRITE_UNLOCK_AFTER_MIN]. Without a location 11:59 PM: before (review pass 9) it was 9:00 PM, which in a
+     * New York summer is before Shabbos is over.
+     */
+    private fun holyEnd(day: LocalDate): LocalDateTime {
+        val tz = tzeis(day) ?: return day.atTime(23, 59)
+        val own = if (motzeiMin > 0) sunset(day)?.plusMinutes(motzeiMin.toLong()) else null
+        val end = if (own != null && own.isAfter(tz)) own else tz
+        return end.plusMinutes(WRITE_UNLOCK_AFTER_MIN)
+    }
+
+    /**
+     * True from [WRITE_LOCK_MIN] minutes before candle lighting until the end of Shabbos / Yom Tov ([holyEnd]). CamDeck writes
+     * nothing to the switches then. Without a location it plays safe: from Friday / Erev Yom Tov noon to Shabbos / Yom Tov 11:59 PM.
      */
     fun locked(now: LocalDateTime): Boolean {
         val today = now.toLocalDate()
         if (isHoly(today)) {
-            val end = tzeis(today)?.plusMinutes(20) ?: today.atTime(21, 0)
-            if (now.isBefore(end)) return true
+            if (now.isBefore(holyEnd(today))) return true
         }
         if (isHoly(today.plusDays(1))) {
             val start = candles(today)?.minusMinutes(WRITE_LOCK_MIN) ?: today.atTime(12, 0)
@@ -218,8 +247,7 @@ class LightPlanner(private val lat: Double?, private val lon: Double?, private v
         val today = now.toLocalDate()
         if (isHoly(today)) {
             if (isHoly(today.plusDays(1))) return true
-            val end = tzeis(today)?.plusMinutes(20) ?: today.atTime(21, 0)
-            return now.isBefore(end)
+            return now.isBefore(holyEnd(today))
         }
         if (isHoly(today.plusDays(1))) return true
         return isHoly(today.plusDays(2)) && now.hour >= 12
