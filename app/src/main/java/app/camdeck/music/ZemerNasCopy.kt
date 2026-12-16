@@ -308,12 +308,14 @@ object ZemerNasCopy {
     /**
      * Try them again: the songs that couldn't be made into an MP3 (and so wait on the tablet) are forgotten as failures and a copy starts
      * now, so each is tried once more. Returns the copy's job, or null when one is already running (then nothing is changed).
+     * The list is cleared before the copy starts, so the run can't read it first; if another copy slips in between, it just gets the
+     * songs a little early, which is what was asked for.
      */
     fun retryMp3(context: Context): Job? {
-        val job = runNow(context) ?: return null
+        synchronized(lock) { if (job?.isActive == true || runLock.isLocked) return null }
         mp3Failed.clear()
         EventLog.log(TAG, "Trying the songs that couldn't be made into an MP3 again")
-        return job
+        return runNow(context)
     }
 
     /**
@@ -609,9 +611,9 @@ object ZemerNasCopy {
         var dropped = 0
         var failed = 0
         // Songs passed over this run because no MP3 could be made of them: for Recopy as MP3 their Ogg copies stay on the NAS; for the
-        // others ([heldBack], MP3 only) they wait on the tablet.
+        // others (MP3 only, [heldCount]) they wait on the tablet.
         var skipped = 0
-        var heldBack = 0
+        var heldCount = 0
         var encoderToldOnce = false
         // Connections replaced because they had closed while an MP3 was being made (not counted as drops).
         var refreshed = 0
@@ -685,7 +687,7 @@ object ZemerNasCopy {
                         // too, instead of being copied as Ogg.
                         if (encoderDown && pre == null && c.convert && (again || onlyMp3)) {
                             skipped++
-                            if (!again) heldBack++
+                            if (!again) heldCount++
                             if (!encoderToldOnce) {
                                 encoderToldOnce = true
                                 EventLog.log(
@@ -729,7 +731,7 @@ object ZemerNasCopy {
                                 // MP3 only: no MP3 could be made of it (the reason is logged), so it is not copied as Ogg. It stays on the tablet
                                 // and is tried again after Try them again or when the app restarts. Not a failure of the copy.
                                 skipped++
-                                heldBack++
+                                heldCount++
                                 mp3Failed.add(c.song.id)
                                 continue
                             }
@@ -869,7 +871,7 @@ object ZemerNasCopy {
         }
         val heldNow = if (onlyMp3) heldBack(songs, l) else 0
         val redoneText = if (redone > 0) " ($redone redone as MP3" + (if (dropped > 0) ", $dropped old Ogg file(s) removed" else "") + ")" else ""
-        val recopySkipped = (skipped - heldBack).coerceAtLeast(0)
+        val recopySkipped = (skipped - heldCount).coerceAtLeast(0)
         val skippedText = if (recopySkipped > 0) ", $recopySkipped left as Ogg (no MP3 could be made)" else ""
         val heldText = if (heldNow > 0) ", $heldNow waiting on the tablet (no MP3 could be made)" else ""
         _status.value = Status(
