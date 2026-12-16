@@ -54,6 +54,9 @@ import java.util.Locale
 //
 // Dec 16: with Convert to MP3 on, a song that can't be made into an MP3 is no longer copied as Ogg. It waits on the tablet, the card says how
 // many, and "Try them again" tries them once more. "Copy the Ogg when a song can't be made into an MP3" brings the old behaviour back.
+//
+// Dec 16: "Add covers to MP3s that have none" ([ZemerNasCopy.addMissingCovers]): an MP3 made while no picture could be found for its album
+// has none inside it. The button, after a question, adds the picture to those whose album has one now.
 
 /** "1 song" / "3 songs". */
 private fun count(n: Int, one: String, many: String): String = "$n " + if (n == 1) one else many
@@ -89,6 +92,10 @@ fun ZemerNasSettings() {
     // Check the NAS for missing songs: what it found, and whether it is asking right now.
     var recheckMsg by remember { mutableStateOf("") }
     var rechecking by remember { mutableStateOf(false) }
+    // Add covers to MP3s that have none: the question first, whether it is running, and what it did.
+    var askCovers by remember { mutableStateOf(false) }
+    var addingCovers by remember { mutableStateOf(false) }
+    var coversMsg by remember { mutableStateOf("") }
     // After Copy now with removal on: ask Android once, when the copy finishes.
     var askAfterCopy by remember { mutableStateOf(false) }
     var askRecopy by remember { mutableStateOf(false) }
@@ -142,6 +149,25 @@ fun ZemerNasSettings() {
             }
         }
     }
+    fun addCovers() {
+        if (addingCovers) return
+        askCovers = false
+        addingCovers = true
+        coversMsg = "Looking at the MP3s on the NAS\u2026"
+        AppState.touch()
+        scope.launch {
+            try {
+                coversMsg = ZemerNasCopy.addMissingCovers(context)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                coversMsg = "Couldn't add covers (" + e.javaClass.simpleName + "). No file was changed."
+                EventLog.log("ZemerNAS", "Adding covers failed: " + e.javaClass.simpleName)
+            } finally {
+                addingCovers = false
+            }
+        }
+    }
     LaunchedEffect(st.running, askAfterCopy) {
         if (askAfterCopy && !st.running) {
             askAfterCopy = false
@@ -173,6 +199,23 @@ fun ZemerNasSettings() {
                     TextButton(onClick = { startRecopy(dropOld = false) }) { Text("Keep Ogg") }
                 }
             },
+        )
+    }
+    if (askCovers) {
+        AlertDialog(
+            onDismissRequest = { askCovers = false },
+            title = { Text("Add covers to MP3s?") },
+            text = {
+                Text(
+                    "Some MP3s were made while no picture could be found for their album, so they have none inside. CamDeck looks at each MP3 it made. " +
+                        "For one with no picture whose album has one now, it writes a new copy with the picture added, reads that copy back from the NAS " +
+                        "and compares its sound with the original's, byte for byte. Only if they match does the new copy replace the original, in one step. " +
+                        "Anything else is left exactly as it is.\n\nOnly the MP3s that need a cover are read and written, so it can take a while on Wi-Fi, " +
+                        "and it stops at Shabbos. It won't run while a copy is running."
+                )
+            },
+            confirmButton = { TextButton(onClick = { addCovers() }) { Text("Start") } },
+            dismissButton = { TextButton(onClick = { askCovers = false }) { Text("Cancel") } },
         )
     }
 
@@ -267,6 +310,17 @@ fun ZemerNasSettings() {
                 OutlinedButton(enabled = !st.running && dest.ready, onClick = { askRecopy = true; AppState.touch() }) {
                     Text("Recopy ${count(st.ogg, "Ogg song", "Ogg songs")} as MP3")
                 }
+            }
+            // MP3s made while no picture could be found for their album: put the picture in them now that there is one.
+            if (cfg.mp3) {
+                OutlinedButton(enabled = !st.running && !addingCovers && dest.ready, onClick = { askCovers = true; AppState.touch() }) {
+                    Text(if (addingCovers) "Adding covers\u2026" else "Add covers to MP3s that have none")
+                }
+                if (coversMsg.isNotBlank()) Text(coversMsg, color = cs.onSurfaceVariant, style = note)
+                Hint(
+                    "An MP3 made while no picture could be found for its album has none inside it (the folder's cover.jpg is added by itself once one is " +
+                        "found, but the MP3 isn't changed). This adds the picture to those MP3s. Each is checked before it replaces the original."
+                )
             }
             ThinDivider()
             SwitchRow(
