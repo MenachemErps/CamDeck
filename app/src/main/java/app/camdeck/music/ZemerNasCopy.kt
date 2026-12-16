@@ -3,8 +3,6 @@ package app.camdeck.music
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -37,7 +35,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.util.EnumSet
@@ -49,13 +50,18 @@ data class ZemerNasConfig(
     val folder: String = "Zemer",
     /** Offer to remove songs from the tablet once their NAS copy has been checked. Android asks to confirm every time. */
     val deleteAfter: Boolean = false,
+    /** Turn each song into an MP3 (tags and cover inside) on the way to the NAS ([Mp3Convert]). Off: the Ogg file is copied as it is. */
+    val mp3: Boolean = false,
 ) {
-    fun toJson(): String = JSONObject().put("on", on).put("folder", folder).put("del", deleteAfter).toString()
+    fun toJson(): String = JSONObject().put("on", on).put("folder", folder).put("del", deleteAfter).put("mp3", mp3).toString()
 
     companion object {
         fun fromJson(t: String?): ZemerNasConfig = try {
             if (t.isNullOrBlank()) ZemerNasConfig() else JSONObject(t).let {
-                ZemerNasConfig(it.optBoolean("on", false), it.optString("folder", "Zemer").ifBlank { "Zemer" }, it.optBoolean("del", false))
+                ZemerNasConfig(
+                    it.optBoolean("on", false), it.optString("folder", "Zemer").ifBlank { "Zemer" }, it.optBoolean("del", false),
+                    it.optBoolean("mp3", false),
+                )
             }
         } catch (_: Exception) {
             ZemerNasConfig()
@@ -85,6 +91,18 @@ data class ZemerNasConfig(
  *  - nothing is ever deleted by this job. Removing songs from the tablet is a separate step ([deletable]) that only offers songs whose
  *    NAS copy was checked, is unchanged on the tablet, and is still on the NAS at the right size, and Android itself asks to confirm.
  *
+ * Covers (Dec 15): Zemer's Ogg downloads carry no picture, so the cover comes from [ZemerCovers] (inside a song, else the one Zemer shows
+ * for the album, else a saved copy of it). Every run looks at every album folder it has copied to, not only those that got songs in that
+ * run, and writes a missing `cover.jpg`; a failure is logged (once per album) instead of being swallowed, and tried again on a later run.
+ * When nothing is left to copy, the check runs at most every [SWEEP_EVERY_MS] (Copy now always does it).
+ *
+ * MP3 (optional, off by default): with "Convert to MP3" on, each Ogg song is decoded, made into a 256 kbps MP3 with its title, artists,
+ * album, track number and cover inside ([Mp3Convert], [Id3Tag]) and that file is what goes to the NAS, as `NN Title.mp3`. The same
+ * checks apply to the MP3 as to any file: written under a temporary name, renamed, read back and compared byte for byte with the
+ * MP3 made on the tablet. If a song can't be converted (or the encoder library is missing) its original Ogg is copied instead, so
+ * nothing is lost and nothing stays stuck. Songs already copied as Ogg are left as they are. A song that is already an MP3 is copied as
+ * it is. The MP3 is made in the app's cache folder, one at a time, at background priority, and deleted as soon as it is on the NAS.
+ *
  * In the background: it runs inside CamDeck's own process, which the keep-alive service keeps running, so it goes on with the screen
  * off. After an update or a reboot Android starts CamDeck again (BootReceiver, MY_PACKAGE_REPLACED), the app starts this loop, and the
  * first look is a few minutes later. Each song is recorded as soon as it is checked, so a copy cut off by an update carries on with the
@@ -106,6 +124,16 @@ object ZemerNasCopy {
     private const val GIVE_UP_AFTER_PROGRESS = 5
     /** How often one run connects again after the NAS connection dropped. */
     private const val MAX_RECONNECTS = 3
+    /** Most album folders one run looks for a missing cover in (each may need a picture fetched). */
+    private const val MAX_COVER_TRIES = 60
+    /** When nothing is left to copy, albums without a cover are looked at again at most this often. */
+    private const val SWEEP_EVERY_MS = 20 * 3600_000L
+    /** An album folder that no picture could be found for is not looked at again for this long (Copy now ignores it). */
+    private const val COVER_RETRY_MS = 12 * 3600_000L
+    /** Where the MP3 being made waits (the app's cache folder; emptied at the start of each MP3 run). */
+    private const val TMP_DIR = "zemer_mp3"
+    /** Size of the cover picture saved inside an MP3. */
+    private const val EMBED_PX = 800
 
     data class Status(
         val running: Boolean = false,
@@ -129,6 +157,16 @@ object ZemerNasCopy {
     private val lock = Any()
     /** One copy at a time, whether it was started by the loop or by Copy now. */
     private val runLock = Mutex()
+    /** When the cover check last ran with nothing to copy. */
+    @Volatile private var lastSweepAt = 0L
+    /** Album folders no picture was found for, and when it was looked for (kept until the app restarts). Used only while [runLock] is held. */
+    private val noCoverAt = HashMap<String, Long>()
+    /** Set when the MP3 encoder itself failed during a run: the rest of that run copies the originals and doesn't try again. */
+    @Volatile private var encoderDown = false
+    /** How many "MP3 made" lines this run has logged (only the first few, so the log isn't flooded). */
+    @Volatile private var convertedLogged = 0
+    /** Album folders known to have a cover on the NAS, so later runs don't ask the NAS again. Used only while [runLock] is held. */
+    private val hasCover = HashSet<String>()
 
     fun load() {
         if (loaded || !Prefs.ready) return
@@ -269,13 +307,42 @@ object ZemerNasCopy {
         _status.value = _status.value.copy(onTablet = songs.size, copied = songs.count { l.mayDelete(it) })
         if (todo.isEmpty()) {
             saveLedger(l)
+            // Nothing to copy, but an album copied earlier may still have no cover: look for them now and then (one NAS connection).
+            if (songs.isNotEmpty() && (why == "Copy now" || System.currentTimeMillis() - lastSweepAt > SWEEP_EVERY_MS)) {
+                lastSweepAt = System.currentTimeMillis()
+                val pw0 = RipPrefs.password()
+                if (pw0 != null) {
+                    try {
+                        RipNas.connect(dest, pw0).use { link0 ->
+                            sweepCovers(context, link0.disk, songs, l, why == "Copy now") { !_config.value.on || shabbos() }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        EventLog.log(TAG, "The cover check couldn't reach the NAS: " + RipNas.friendly(e))
+                    } finally {
+                        pw0.fill('\u0000')
+                    }
+                }
+            }
             _status.value = _status.value.copy(text = if (songs.isEmpty()) "No Zemer downloads on the tablet." else "Everything is on the NAS.", lastRun = System.currentTimeMillis())
             return Outcome(left = 0)
         }
         val pw = RipPrefs.password() ?: run { set("The saved NAS password can't be read. Type it again on this card."); return Outcome(left = 0) }
         set("Connecting\u2026", running = true)
-        EventLog.log(TAG, "Copy started ($why): ${todo.size} song(s)")
+        val mp3Problem = if (cfg.mp3) Mp3Convert.problem() else null
+        val toMp3 = cfg.mp3 && mp3Problem == null
+        if (mp3Problem != null) EventLog.log(TAG, "MP3 is switched on but isn't available ($mp3Problem); copying the original files")
+        encoderDown = false
+        convertedLogged = 0
+        if (toMp3) clearTemp(context)
+        EventLog.log(
+            TAG,
+            "Copy started ($why): ${todo.size} song(s); on the tablet ${songs.size}, without an album name ${songs.count { it.album.isBlank() }}, " +
+                "without an album artist ${songs.count { it.albumArtist.isBlank() }}" + (if (toMp3) "; as MP3" else "")
+        )
         var done = 0
+        var asMp3 = 0
         var failed = 0
         var failRun = 0
         var gaveUp: String? = null
@@ -284,12 +351,15 @@ object ZemerNasCopy {
         // Checked once per file too, so a copy that runs into Shabbos stops there.
         val stopNow = { cancelled() || shabbos() }
         var stoppedForShabbos = false
+        // For the cover picture inside each MP3: the songs of each album folder, Zemer's list, and one picture per album.
+        val albumSongs: Map<String, List<LocalSong>> = if (toMp3) songs.groupBy { ZemerNasPlan.folderOf(root, it) } else emptyMap()
+        val coverIndex: CoverIndex? = if (toMp3) CoverIndex.ofZemerLibrary() else null
+        val covers = HashMap<String, ByteArray?>()
         try {
             var link = RipNas.connect(dest, pw)
             try {
                 var reconnects = 0
-                val plan = ZemerNasPlan.plan(todo, root)
-                val folders = LinkedHashSet<String>()
+                val plan = ZemerNasPlan.plan(todo, root, toMp3)
                 for ((i, c) in plan.withIndex()) {
                     if (stopNow()) {
                         stoppedForShabbos = _config.value.on
@@ -297,10 +367,17 @@ object ZemerNasCopy {
                         break
                     }
                     set("Copying ${i + 1} of ${plan.size}: ${c.song.title}")
-                    var path: String? = null
+                    // The picture inside the MP3: looked for once for each album folder (null = none found, and not looked for again).
+                    val cover: ByteArray? = if (c.convert && !encoderDown) {
+                        if (!covers.containsKey(c.folder)) covers[c.folder] = coverBytes(context, albumSongs[c.folder].orEmpty(), coverIndex)
+                        covers[c.folder]
+                    } else {
+                        null
+                    }
+                    var placed: Placed? = null
                     fun attempt(lk: RipNas.Link): Throwable? = try {
                         RipNas.ensureDir(lk.disk, c.folder)
-                        path = copyOne(context, lk.disk, c, cancelled)
+                        placed = copyOne(context, lk.disk, c, cover, cancelled, stopNow)
                         null
                     } catch (e: CancellationException) {
                         throw e
@@ -316,12 +393,12 @@ object ZemerNasCopy {
                         link = RipNas.connect(dest, pw)
                         err = attempt(link)
                     }
-                    val p = path
+                    val p = placed
                     if (err == null && p != null) {
-                        l.put(c.song, p, verified = true)
+                        l.put(c.song, p.path, verified = true, nasSize = p.nasSize)
                         saveLedger(l)
-                        folders += c.folder
                         done++
+                        if (p.converted) asMp3++
                         failRun = 0
                     } else {
                         val e = err ?: IOException("Unknown error")
@@ -338,11 +415,9 @@ object ZemerNasCopy {
                         }
                     }
                 }
-                // A cover for every album folder that got songs and has none yet.
-                for (f in folders) {
-                    if (cancelled()) break
-                    try { writeCover(context, link.disk, f, plan.filter { it.folder == f }.map { it.song }, cancelled) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
-                }
+                // A cover for every album folder that has none yet: this run's albums and the ones copied earlier. Tried again on later runs.
+                // Not after the run gave up (the NAS is refusing files, so it would only fail again) or when it was stopped.
+                if (gaveUp == null && !stopNow()) sweepCovers(context, link.disk, songs, l, why == "Copy now", stopNow)
             } finally {
                 try { link.close() } catch (_: Exception) {}
             }
@@ -362,27 +437,77 @@ object ZemerNasCopy {
             text = gaveUp ?: ("Copied $done" + (if (failed > 0) ", $failed failed (tried again later)" else "") + "."),
             copied = copied, onTablet = songs.size, lastRun = System.currentTimeMillis(),
         )
-        EventLog.log(TAG, "Copy done: $done copied, $failed failed")
+        EventLog.log(TAG, "Copy done: $done copied" + (if (toMp3) " ($asMp3 as MP3)" else "") + ", $failed failed")
         if (done > 0) try { MusicPlayer.loadLibrary(context, force = true) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
         return Outcome(left = (todo.size - done).coerceAtLeast(0), copied = done, waiting = stoppedForShabbos)
     }
 
-    /** Copies one song and checks it; returns where it is on the NAS. Throws when it couldn't be copied or didn't match. */
-    private fun copyOne(context: Context, disk: DiskShare, c: ZemerNasPlan.Copy, cancelled: () -> Boolean): String {
-        val local = hashLocal(context, c.song.id)
-        var path = c.path
+    /** Where a song ended up on the NAS, how big the file there is, and whether it is the MP3 made on the tablet. */
+    private class Placed(val path: String, val nasSize: Long, val converted: Boolean)
+
+    /**
+     * Copies one song and checks it. With [c] marked for MP3 the song is turned into an MP3 first and that file is copied; when that
+     * isn't possible the original is copied under its own name instead. Throws when the file couldn't be copied or didn't match.
+     */
+    private fun copyOne(
+        context: Context, disk: DiskShare, c: ZemerNasPlan.Copy, cover: ByteArray?, cancelled: () -> Boolean, stopNow: () -> Boolean,
+    ): Placed {
+        if (c.convert && !encoderDown) copyConverted(context, disk, c, cover, cancelled, stopNow)?.let { return it }
+        val song = c.song
+        // A song planned as MP3 that couldn't be converted keeps its own type (and so its own name).
+        val wanted = if (c.convert) c.path.substringBeforeLast('.') + "." + ZemerNasPlan.ext(song.displayName) else c.path
+        val path = place(disk, wanted, song.size, hashLocal(context, song.id), { openSong(context, song.id) }, cancelled)
+        return Placed(path, song.size, converted = false)
+    }
+
+    /** The MP3 route of [copyOne]. Null when the song can't be converted (the reason is logged), so the original is copied instead. */
+    private fun copyConverted(
+        context: Context, disk: DiskShare, c: ZemerNasPlan.Copy, cover: ByteArray?, cancelled: () -> Boolean, stopNow: () -> Boolean,
+    ): Placed? {
+        val dir = File(context.cacheDir, TMP_DIR)
+        dir.mkdirs()
+        val tmp = File(dir, "${c.song.id}.mp3")
+        try {
+            val started = System.currentTimeMillis()
+            try {
+                Mp3Convert.convert(context, contentUri(c.song.id), tagOf(c.song), cover, tmp, stopNow)
+            } catch (e: Mp3Convert.Failed) {
+                if (e.encoder) encoderDown = true
+                EventLog.log(TAG, "Couldn't make an MP3 of \"${c.song.title}\" (${e.message}); copying the original instead")
+                return null
+            }
+            val size = tmp.length()
+            if (size <= 0) return null
+            val path = place(disk, c.path, size, hashFile(tmp), { FileInputStream(tmp) }, cancelled)
+            val secs = (System.currentTimeMillis() - started) / 1000
+            if (convertedLogged < 5) {
+                convertedLogged++
+                EventLog.log(TAG, "MP3 made of \"${c.song.title}\": ${size / 1024} KB in $secs s" + (if (cover != null) ", with its cover" else ", no cover found"))
+            }
+            return Placed(path, size, converted = true)
+        } finally {
+            try { tmp.delete() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Puts a file on the NAS at [wanted] and checks it: a file already there that is the same (size and SHA-256 of [hash]) is adopted,
+     * a different one is never overwritten (the new file gets " (2)", " (3)"); the new file is written under a temporary name, its
+     * size and hash checked, then read back from the NAS and compared again. Returns where it is. [open] gives the bytes to send.
+     */
+    private fun place(disk: DiskShare, wanted: String, size: Long, hash: ByteArray, open: () -> InputStream, cancelled: () -> Boolean): String {
+        var path = wanted
         var n = 1
         while (RipNas.exists(disk, path)) {
             // Already there: the same file is adopted, a different one is never overwritten.
-            if (RipNas.sizeOf(disk, path) == c.song.size && hashRemote(disk, path, cancelled).contentEquals(local)) return path
+            if (RipNas.sizeOf(disk, path) == size && hashRemote(disk, path, cancelled).contentEquals(hash)) return path
             n++
             if (n > 50) throw IOException("Too many files with this name on the NAS.")
-            path = c.path.substringBeforeLast('.') + " ($n)." + c.path.substringAfterLast('.')
+            path = wanted.substringBeforeLast('.') + " ($n)." + wanted.substringAfterLast('.')
         }
         val md = MessageDigest.getInstance("SHA-256")
         val sent = RipNas.write(disk, path, cancelled) { out ->
-            val input = context.contentResolver.openInputStream(contentUri(c.song.id)) ?: throw IOException("The file can't be opened.")
-            input.use { inp ->
+            open().use { inp ->
                 val buf = ByteArray(BUF)
                 while (true) {
                     val r = inp.read(buf)
@@ -393,22 +518,78 @@ object ZemerNasCopy {
             }
         }
         val sentHash = md.digest()
-        if (sent != c.song.size || !sentHash.contentEquals(local)) {
+        if (sent != size || !sentHash.contentEquals(hash)) {
             try { disk.rm(path) } catch (_: Exception) {}
             throw IOException("The file changed while it was copied.")
         }
         // Read it back from the NAS: only a byte-for-byte match counts.
-        if (!hashRemote(disk, path, cancelled).contentEquals(local)) {
+        if (!hashRemote(disk, path, cancelled).contentEquals(hash)) {
             try { disk.rm(path) } catch (_: Exception) {}
             throw IOException("The copy on the NAS didn't match.")
         }
         return path
     }
 
+    private fun openSong(context: Context, id: Long): InputStream =
+        context.contentResolver.openInputStream(contentUri(id)) ?: throw IOException("The file can't be opened.")
+
+    private fun tagOf(s: LocalSong): Id3Tag.Fields {
+        val stem = s.displayName.substringBeforeLast('.', s.displayName)
+        return Id3Tag.Fields(
+            title = s.title.ifBlank { stem },
+            artist = s.artist,
+            albumArtist = s.albumArtist.ifBlank { s.artist },
+            album = s.album,
+            track = s.track,
+        )
+    }
+
+    /** The MP3s made in an earlier run that was cut off (an update, a reboot) are removed; nothing else lives in that folder. */
+    private fun clearTemp(context: Context) {
+        try {
+            File(context.cacheDir, TMP_DIR).listFiles()?.forEach { try { it.delete() } catch (_: Exception) {} }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** The cover for the MP3s of one album: Zemer's or a saved picture ([ZemerCovers.find]) as a small JPEG. Null when there is none. */
+    private suspend fun coverBytes(context: Context, songs: List<LocalSong>, index: CoverIndex?): ByteArray? {
+        if (index == null || songs.isEmpty() || songs.all { CoverNames.isSingles(it.album) }) return null
+        val bmp: Bitmap? = try {
+            ZemerCovers.find(context, songs, index)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        if (bmp == null) return null
+        return try {
+            val bytes = ByteArrayOutputStream().use { o ->
+                ArtDiskCache.fitTo(bmp, EMBED_PX).compress(Bitmap.CompressFormat.JPEG, 90, o)
+                o.toByteArray()
+            }
+            if (bytes.isEmpty()) null else bytes
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun hashFile(f: File): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(f).use { inp ->
+            val buf = ByteArray(BUF)
+            while (true) {
+                val r = inp.read(buf)
+                if (r < 0) break
+                md.update(buf, 0, r)
+            }
+        }
+        return md.digest()
+    }
+
     private fun hashLocal(context: Context, id: Long): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
-        val input = context.contentResolver.openInputStream(contentUri(id)) ?: throw IOException("The file can't be opened.")
-        input.use { inp ->
+        openSong(context, id).use { inp ->
             val buf = ByteArray(BUF)
             while (true) {
                 val r = inp.read(buf)
@@ -446,43 +627,82 @@ object ZemerNasCopy {
         return md.digest()
     }
 
-    /** cover.jpg for an album folder that has none: the picture inside one of its songs, else the saved cover of the same album elsewhere. */
-    private suspend fun writeCover(context: Context, disk: DiskShare, folder: String, songs: List<LocalSong>, cancelled: () -> Boolean) {
+    // ------------------------------------------------------------ covers
+
+    /**
+     * Looks at every album folder the ledger says songs were copied to, and writes a `cover.jpg` into the ones that have neither a
+     * `cover.jpg` nor a `folder.jpg`. At most [MAX_COVER_TRIES] folders without a cover are tried per call; the rest wait for the next run.
+     * Folders of songs with no album name (the "Singles" folder) or Zemer's "Other songs" are left alone: their songs are different
+     * albums, so one picture would be wrong. A folder no picture was found for is not tried again for [COVER_RETRY_MS] unless
+     * [force] (Copy now). Only songs still on the tablet can be looked at for a picture inside them. Call only while holding [runLock].
+     * Never throws (except for a cancelled coroutine).
+     */
+    private suspend fun sweepCovers(
+        context: Context, disk: DiskShare, songs: List<LocalSong>, l: ZemerNasPlan.Ledger, force: Boolean, cancelled: () -> Boolean,
+    ) {
+        val byFolder = LinkedHashMap<String, MutableList<LocalSong>>()
+        for (s in songs) {
+            if (!l.isCopied(s)) continue
+            val p = l.entries[s.id]?.path ?: continue
+            val f = p.substringBeforeLast('\\', "")
+            if (f.isEmpty()) continue
+            byFolder.getOrPut(f) { ArrayList() } += s
+        }
+        val index = CoverIndex.ofZemerLibrary()
+        val now = System.currentTimeMillis()
+        var tried = 0
+        var written = 0
+        var without = 0
+        for ((f, list) in byFolder) {
+            if (cancelled() || tried >= MAX_COVER_TRIES) break
+            if (f in hasCover) continue
+            if (list.all { CoverNames.isSingles(it.album) }) continue
+            if (!force && (noCoverAt[f]?.let { now - it < COVER_RETRY_MS } == true)) continue
+            try {
+                if (RipNas.exists(disk, RipNas.join(f, "cover.jpg")) || RipNas.exists(disk, RipNas.join(f, "folder.jpg"))) {
+                    hasCover += f
+                    continue
+                }
+                tried++
+                if (writeCover(context, disk, f, list, index, cancelled)) written++ else without++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                without++
+                EventLog.log(TAG, "Couldn't write the cover in \"" + f.substringAfterLast('\\') + "\": " + RipNas.friendly(e))
+            }
+        }
+        if (tried > 0) EventLog.log(TAG, "Covers: $written written, $without without a picture (of $tried album folders that had none)")
+    }
+
+    /** cover.jpg for an album folder that has none ([ZemerCovers.find] says where the picture comes from). True when it was written. */
+    private suspend fun writeCover(
+        context: Context, disk: DiskShare, folder: String, songs: List<LocalSong>, index: CoverIndex, cancelled: () -> Boolean,
+    ): Boolean {
         val path = RipNas.join(folder, "cover.jpg")
-        if (RipNas.exists(disk, path) || RipNas.exists(disk, RipNas.join(folder, "folder.jpg"))) return
-        val bmp = songs.firstNotNullOfOrNull { embedded(context, it.id) } ?: savedCover(context, songs.first()) ?: return
+        val name = folder.substringAfterLast('\\')
+        val bmp = ZemerCovers.find(context, songs, index)
+        if (bmp == null) {
+            // Said once per folder (not on every retry).
+            if (!noCoverAt.containsKey(folder)) {
+                EventLog.log(TAG, "No picture found for the album in \"$name\" (none inside its songs, none Zemer shows for it, none saved from another copy)")
+            }
+            noCoverAt[folder] = System.currentTimeMillis()
+            return false
+        }
         val bytes = ByteArrayOutputStream().use { o ->
             ArtDiskCache.fitTo(bmp, 1000).compress(Bitmap.CompressFormat.JPEG, 90, o)
             o.toByteArray()
         }
-        if (bytes.isEmpty()) return
+        if (bytes.isEmpty()) {
+            noCoverAt[folder] = System.currentTimeMillis()
+            return false
+        }
         RipNas.write(disk, path, cancelled) { it.write(bytes) }
-    }
-
-    private fun embedded(context: Context, id: Long): Bitmap? {
-        val r = MediaMetadataRetriever()
-        return try {
-            r.setDataSource(context, contentUri(id))
-            r.embeddedPicture?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-        } catch (_: Throwable) {
-            null
-        } finally {
-            try { r.release() } catch (_: Throwable) {}
-        }
-    }
-
-    /** The cover CamDeck already saved for this album in Zemer or on a share ([AlbumCopies]), fetched once if it isn't saved yet. */
-    private suspend fun savedCover(context: Context, s: LocalSong): Bitmap? {
-        for (t in AlbumCopies.named(s.album, s.albumArtist.ifBlank { s.artist })) {
-            if (!t.isZemer && !t.isNetwork) continue
-            ArtDiskCache.load(context, t.albumId, ArtDiskCache.MAX_PX)?.let { return it }
-            val b = try { MusicPlayer.art(context, t, ArtDiskCache.MAX_PX) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
-            if (b != null) {
-                ArtDiskCache.save(context, t.albumId, b)
-                return b
-            }
-        }
-        return null
+        noCoverAt.remove(folder)
+        hasCover += folder
+        EventLog.log(TAG, "Cover written in \"$name\"")
+        return true
     }
 
     // ------------------------------------------------------------ removing from the tablet
@@ -502,8 +722,9 @@ object ZemerNasCopy {
         try {
             RipNas.connect(dest, pw).use { link ->
                 candidates.filter { s ->
-                    val p = l.entries[s.id]?.path ?: return@filter false
-                    try { RipNas.exists(link.disk, p) && RipNas.sizeOf(link.disk, p) == s.size } catch (_: Exception) { false }
+                    val e = l.entries[s.id] ?: return@filter false
+                    // The size of what is on the NAS: the same as the tablet's file, or the MP3's size when the song was converted.
+                    try { RipNas.exists(link.disk, e.path) && RipNas.sizeOf(link.disk, e.path) == e.nasSize } catch (_: Exception) { false }
                 }.take(500).map { contentUri(it.id) }
             }
         } catch (e: CancellationException) {

@@ -122,6 +122,9 @@ private fun publishCopies(groups: List<List<MusicPlayer.Track>>, m: AlbumMerge.R
         for (t in members) byId[t.albumId] = members.filter { it.albumId != t.albumId }
     }
     AlbumCopies.set(byId, groups.map { it.first() })
+    // Why an album plays from Zemer although the tablet or the NAS has it: lines in Settings -> Diagnostics only ([PlaySourceLog]).
+    // In its own try, so a problem there can never make the library fall back to the quick merge.
+    try { PlaySourceLog.report(groups, m) } catch (_: Throwable) {}
 }
 
 /** Songs inside one album: the album's own order, then title in natural order (2 before 10). */
