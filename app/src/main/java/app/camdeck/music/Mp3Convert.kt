@@ -163,7 +163,7 @@ object Mp3Convert {
         }
     }
 
-    /** The audio track [extractor] found, already selected, with the types of every track it saw; both empty when there is none. */
+    /** The audio track [extractor] found, already selected, with the types of every track it saw; format is null when there is none. */
     private class Found(val format: MediaFormat?, val seen: List<String>)
 
     private fun scan(extractor: MediaExtractor): Found {
@@ -188,19 +188,24 @@ object Mp3Convert {
 
     /**
      * Opens [source] for reading its audio. First by its address, as always. When that finds no audio track the song is tried again through
-     * a file descriptor ([ContentResolver.openAssetFileDescriptor]), and then from a copy in the app's cache folder; the first way that finds an
-     * audio track wins. Only a song that found no audio the first way goes further, so a song that opened before behaves exactly as before.
-     * When no way finds audio the last extractor is returned with `found.format == null`. The caller releases [Opened.extractor] and deletes
-     * [Opened.copy]. Never throws for a song that can't be read (that is a [Failed] by the caller); an extractor is never left open on an error.
+     * a file descriptor (`openAssetFileDescriptor`), and then from a copy in the app's cache folder; the first way that finds an audio track
+     * wins. Only a song that found no audio the first way goes further, so a song that opened before behaves exactly as before. When no way
+     * finds audio the last extractor is returned with `found.format == null`. The caller releases [Opened.extractor] and deletes
+     * [Opened.copy]. If the first open throws, its extractor is released here and the error goes on to the caller (a [Failed] there).
      */
     private fun findAudio(context: Context, source: Uri): Opened {
         var extractor = MediaExtractor()
-        extractor.setDataSource(context, source, null)
+        try {
+            extractor.setDataSource(context, source, null)
+        } catch (e: Throwable) {
+            try { extractor.release() } catch (_: Throwable) {}
+            throw e
+        }
         var found = scan(extractor)
         if (found.format != null) return Opened(extractor, found, Way.ADDRESS, null)
 
         // The next way: a new extractor for each, so a half-open one never carries over. [extractor] is the last one tried.
-        fun again(way: Way, open: (MediaExtractor) -> Unit): Boolean {
+        fun again(open: (MediaExtractor) -> Unit): Boolean {
             val next = MediaExtractor()
             try {
                 open(next)
@@ -214,14 +219,17 @@ object Mp3Convert {
             return found.format != null
         }
 
-        val viaDescriptor = again(Way.DESCRIPTOR) { ex ->
+        val viaDescriptor = again { ex ->
             val afd = context.contentResolver.openAssetFileDescriptor(source, "r") ?: throw IOException("no descriptor")
-            afd.use { ex.setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+            afd.use {
+                // A length of -1 means "unknown": the whole file from its start.
+                if (it.length >= 0L) ex.setDataSource(it.fileDescriptor, it.startOffset, it.length) else ex.setDataSource(it.fileDescriptor)
+            }
         }
         if (viaDescriptor) return Opened(extractor, found, Way.DESCRIPTOR, null)
 
         var copy: File? = null
-        val viaCopy = again(Way.COPY) { ex ->
+        val viaCopy = again { ex ->
             val f = File(context.cacheDir, "mp3src_" + System.nanoTime())
             copy = f
             val ins = context.contentResolver.openInputStream(source) ?: throw IOException("can't open")
@@ -229,6 +237,7 @@ object Mp3Convert {
             ex.setDataSource(f.path)
         }
         if (viaCopy) return Opened(extractor, found, Way.COPY, copy)
+        // Nothing found audio. The last extractor goes back so its track count can be said; a copy that was made is not needed.
         try { copy?.delete() } catch (_: Exception) {}
         return Opened(extractor, found, Way.COPY, null)
     }
