@@ -12,15 +12,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.music.MusicPlayer
 
 /**
  * The Up next tab: the track playing, then what follows in play order (shuffle included). Tap one to jump to it. Its menu (tablet and
  * network songs) moves it to play next or last ([MusicPlayer.moveInQueue]) or removes it ([MusicPlayer.removeFromQueue]). While Zemer
  * plays it shows Zemer's own queue as it is, without the menu (Zemer's queue can't be edited from here).
+ * Material 3 pass (Dec 16): the headings are the same section labels as the library's (title-small role), not fixed sizes.
  */
 @Composable
 internal fun MpQueue(modifier: Modifier) {
@@ -32,18 +31,20 @@ internal fun MpQueue(modifier: Modifier) {
     Column(modifier) {
         val cur = st.current
         if (cur == null) {
-            Text("Nothing is playing. Pick something in the Library tab.", color = cs.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(8.dp))
+            Text(
+                "Nothing is playing. Pick something in the Library tab.", color = cs.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp)
+            )
             return@Column
         }
-        Text("Now playing", color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
+        MpSectionLabel("Now playing")
         MpTrackRow(cur, true, enabled = true, playing = st.playing, menu = false) {}
-        Text(
+        MpSectionLabel(
             when {
                 next.isNotEmpty() -> "Up next \u00B7 ${next.size}${if (next.size >= 200) "+" else ""} " + if (next.size == 1) "track" else "tracks"
                 st.repeat == MusicPlayer.Repeat.ALL -> "Up next: the queue starts again"
                 else -> "Nothing after this track"
-            },
-            color = cs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp)
+            }
         )
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             itemsIndexed(next, key = { i, (qi, _) -> "q${qi}_$i" }) { i, (qi, t) ->
