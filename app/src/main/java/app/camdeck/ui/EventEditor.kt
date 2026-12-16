@@ -47,6 +47,10 @@ fun EventEditorDialog(
     DeckTextSize(TextArea.EVENT_EDITOR) { EventEditorContent(initial, day, onDismiss, draft, review) }
 }
 
+/**
+ * Dec 16: when the end time picked is not after the start time, a warning line says so under the time buttons. Saving is still allowed (an event
+ * that runs past midnight may be meant), but it no longer goes through without a word.
+ */
 @Composable
 private fun EventEditorContent(initial: CustomEvent?, day: LocalDate, onDismiss: () -> Unit,
     draft: CustomEvent?, review: List<String>) {
@@ -121,6 +125,11 @@ private fun EventEditorContent(initial: CustomEvent?, day: LocalDate, onDismiss:
                                         TimePickerDialog(context, pickerTheme, { _, h, m -> e = e.copy(end = LocalTime.of(h, m)) }, en.hour, en.minute, s.use24h).show()
                                     }) { Text("To ${en.format(timeFmt)}") } }
                                 ))
+                                // An end that is not after the start is allowed (it may be meant to run past midnight) but is said out loud.
+                                if (!en.isAfter(st)) Text(
+                                    "The end time isn't after the start time. Check it before saving.",
+                                    color = Palette.Warn, style = type.bodySmall
+                                )
                             }
                             OutlinedTextField(e.location, { e = e.copy(location = it); AppState.touch() }, label = { Text("Place (optional)") },
                                 singleLine = true, modifier = Modifier.fillMaxWidth(), textStyle = bidiStyle())
