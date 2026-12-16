@@ -132,7 +132,9 @@ data class ZemerNasConfig(
  * Covers (Dec 15): Zemer's Ogg downloads carry no picture, so the cover comes from [ZemerCovers] (inside a song, else the one Zemer shows
  * for the album, else a saved copy of it). Every run looks at every album folder it has copied to, not only those that got songs in that
  * run, and writes a missing `cover.jpg`; a failure is logged (once per album) instead of being swallowed, and tried again on a later run.
- * When nothing is left to copy, the check runs at most every [SWEEP_EVERY_MS] (Copy now always does it).
+ * When nothing is left to copy, the check runs at most every [SWEEP_EVERY_MS] (Copy now always does it). An album folder that is no longer
+ * on the NAS (moved or removed by hand after its songs were copied) is skipped quietly and counted: one line says how many, not an error
+ * for each every run ([sweepCovers]); Check the NAS for missing songs and then Copy now put them back.
  *
  * MP3 (optional, off by default): with "Convert to MP3" on, each Ogg song is decoded, made into a 256 kbps MP3 with its title, artists,
  * album artist, album, track number and cover inside ([Mp3Convert], [Id3Tag]) and that file is what goes to the NAS, as `NN Title.mp3`.
@@ -227,6 +229,8 @@ object ZemerNasCopy {
     @Volatile private var lastSweepAt = 0L
     /** Album folders no picture was found for, and when it was looked for (kept until the app restarts). Used only while [runLock] is held. */
     private val noCoverAt = HashMap<String, Long>()
+    /** How many album folders missing from the NAS the cover check last said so about, so the same line isn't repeated every run. */
+    @Volatile private var lastGoneLogged = 0
     /** Set when the MP3 encoder itself failed during a run: the rest of that run copies the originals and doesn't try again. */
     @Volatile private var encoderDown = false
     /** How many "MP3 made" lines this run has logged (only the first few, so the log isn't flooded). One MP3 is made at a time. */
@@ -345,6 +349,7 @@ object ZemerNasCopy {
                     hasCover.clear()
                     noCoverAt.clear()
                     lastSweepAt = 0L
+                    lastGoneLogged = 0
                 }
                 val text = ZemerNasRecheck.message(result, result.stoppedBy?.let { RipNas.friendly(it) })
                 EventLog.log(TAG, "NAS recheck: $text")
@@ -1091,6 +1096,10 @@ object ZemerNasCopy {
      * Folders of songs with no album name (the "Singles" folder) or Zemer's "Other songs" are left alone: their songs are different
      * albums, so one picture would be wrong. A folder no picture was found for is not tried again for [COVER_RETRY_MS] unless
      * [force] (Copy now). Only songs still on the tablet can be looked at for a picture inside them. Call only while holding [runLock].
+     *
+     * Dec 16: a folder that isn't on the NAS (moved or removed by hand after its songs were copied) is not tried at all: writing a cover
+     * there only failed with "path not found", one error line per folder on every run. They are counted and said once ([lastGoneLogged]);
+     * Check the NAS for missing songs, then Copy now, puts the songs (and then the cover) back.
      * Never throws (except for a cancelled coroutine).
      */
     private suspend fun sweepCovers(
@@ -1109,12 +1118,18 @@ object ZemerNasCopy {
         var tried = 0
         var written = 0
         var without = 0
+        var gone = 0
         for ((f, list) in byFolder) {
             if (cancelled() || tried >= MAX_COVER_TRIES) break
             if (f in hasCover) continue
             if (list.all { CoverNames.isSingles(it.album) }) continue
             if (!force && (noCoverAt[f]?.let { now - it < COVER_RETRY_MS } == true)) continue
             try {
+                // The album folder itself is gone: nothing to put a cover in.
+                if (!disk.folderExists(f)) {
+                    gone++
+                    continue
+                }
                 if (RipNas.exists(disk, RipNas.join(f, "cover.jpg")) || RipNas.exists(disk, RipNas.join(f, "folder.jpg"))) {
                     hasCover += f
                     continue
@@ -1129,6 +1144,15 @@ object ZemerNasCopy {
             }
         }
         if (tried > 0) EventLog.log(TAG, "Covers: $written written, $without without a picture (of $tried album folders that had none)")
+        if (gone > 0 && gone != lastGoneLogged) {
+            lastGoneLogged = gone
+            EventLog.log(
+                TAG,
+                "Covers: $gone album folder(s) the songs were copied to aren't on the NAS any more (moved or removed). No cover is tried for them. " +
+                    "Tap Check the NAS for missing songs, then Copy now, to copy them again."
+            )
+        }
+        if (gone == 0) lastGoneLogged = 0
     }
 
     /** cover.jpg for an album folder that has none ([ZemerCovers.find] says where the picture comes from). True when it was written. */

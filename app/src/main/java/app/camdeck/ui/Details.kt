@@ -373,7 +373,8 @@ fun CalendarDetailDialog(s: AppSettings, onDismiss: () -> Unit) {
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                         cells.chunked(7).forEach { week ->
-                            Row(Modifier.fillMaxWidth().height((if (wide) 84.dp else 48.dp) * font)) {
+                            // Taller than before (92 and 52 dp, were 84 and 48): the text in the cells is 11 sp at least now (was 9 and 10).
+                            Row(Modifier.fillMaxWidth().height((if (wide) 92.dp else 52.dp) * font)) {
                                 week.forEach { cell ->
                                     Box(Modifier.weight(1f).fillMaxHeight().padding(1.dp)) {
                                         if (cell != null) BigDayCell(cell, today, selected, byDate[cell.date].orEmpty(), events[cell.date].orEmpty(), s, wide) { selected = cell.date }
@@ -432,11 +433,11 @@ private fun BigDayCell(cell: MonthCell, today: LocalDate, selected: LocalDate, h
                     .background(if (isToday) colors.primary else Color.Transparent).padding(horizontal = 4.dp, vertical = 2.dp))
             if (wide) {
                 Spacer(Modifier.weight(1f))
-                Text(heb, color = colors.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(heb, color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (!wide) {
-            Text(heb, color = colors.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(heb, color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (lines.isNotEmpty()) Dot(colors.tertiary)
                 if (events.isNotEmpty()) Dot(colors.primary)
@@ -444,24 +445,24 @@ private fun BigDayCell(cell: MonthCell, today: LocalDate, selected: LocalDate, h
         } else {
             val visibleHolidays = lines.take(3)
             val visibleEvents = sorted.take(3 - visibleHolidays.size)
-            visibleHolidays.forEach { h -> Text(itemTitle(h, s.hebrewDateHebrew), color = itemColor(h), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            visibleHolidays.forEach { h -> Text(itemTitle(h, s.hebrewDateHebrew), color = itemColor(h), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             visibleEvents.forEach { ev ->
                 val c = evColor(ev)
                 if (ev.allDay) {
-                    Text(ev.title, color = onColor(c), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Text(ev.title, color = onColor(c), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraSmall).background(c).padding(horizontal = 3.dp),
                         style = bidiStyle())
                 } else {
                     // The time keeps its own slot so a long Hebrew or mixed-direction title is cut at its end, not through the time.
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(timeText(ev.startTime(), s.use24h), color = colors.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, softWrap = false)
-                        Text(ev.title, color = colors.onSurface, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        Text(timeText(ev.startTime(), s.use24h), color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        Text(ev.title, color = colors.onSurface, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f), style = bidiStyle())
                     }
                 }
             }
             val more = lines.size + events.size - visibleHolidays.size - visibleEvents.size
-            if (more > 0) Text("+$more more", color = colors.onSurfaceVariant, fontSize = 9.sp, maxLines = 1)
+            if (more > 0) Text("+$more more", color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
         }
     }
 }
