@@ -417,9 +417,10 @@ internal fun LightRulesSection(cfg: LightConfig) {
                     RHint(rScope(r.scope) + " \u00B7 " + rTime(r.time.base, r.time.minutes, rIsEve(r.scope)) + if (r.backup) " \u00B7 backup on the switch" else "")
                     Text(rActions(r, cfg.devices), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                // Named by the rule alone: TalkBack adds "switch" and on / off by itself.
                 Switch(
                     checked = r.enabled, onCheckedChange = { v -> saveRule(r.copy(enabled = v)) },
-                    modifier = Modifier.semantics { contentDescription = "$rn is on" }
+                    modifier = Modifier.semantics { contentDescription = rn }
                 )
                 TextButton(onClick = { editing = r }, modifier = Modifier.semantics { contentDescription = "Edit $rn" }) { Text("Edit") }
                 TextButton(
