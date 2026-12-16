@@ -42,9 +42,10 @@ import java.nio.ByteOrder
  * The "decoder stopped answering" timer ([STALL_MS]) counts only time the tablet was awake ([SystemClock.uptimeMillis]). It used to count
  * time asleep too, so a tablet that slept for 20 s in the middle of a song (screen off) failed that song as if the decoder had hung.
  *
- * Dec 16: "there is no audio in the file" now says what the decoder did find (no tracks at all, or which types of track) and the file's
- * size ([noAudioText]). Many songs failed that way in one second each in a Recopy as MP3 run, and the bare message could not say whether
- * the files are empty, cut short, or in a form this tablet's extractor doesn't read.
+ * Dec 16: "there is no audio in the file" now says what the decoder did find (no tracks at all, or which types of track), the file's
+ * size ([noAudioText]) and, from its first bytes, what kind of file it looks like ([AudioSniff]). Many songs failed that way in one second
+ * each in a Recopy as MP3 run, and the bare message could not say whether the files are empty, cut short, not Ogg at all, or in a form
+ * this tablet's extractor doesn't read.
  */
 object Mp3Convert {
     /** The song couldn't be turned into an MP3. The copy then copies the original file instead. [encoder] is true when the cause is the encoder library. */
@@ -89,9 +90,25 @@ object Mp3Convert {
         return probeResult
     }
 
+    /** What the first bytes of [source] look like ([AudioSniff]), or "" when they can't be read. Never throws. */
+    private fun looksLike(context: Context, source: Uri): String = try {
+        context.contentResolver.openInputStream(source)?.use { ins ->
+            val b = ByteArray(16)
+            var n = 0
+            while (n < b.size) {
+                val r = ins.read(b, n, b.size - n)
+                if (r < 0) break
+                n += r
+            }
+            AudioSniff.kind(b, n)
+        }.orEmpty()
+    } catch (_: Exception) {
+        ""
+    }
+
     /**
-     * The words for a file with no audio track: how many tracks the extractor found, their types when there are some, and the file's size
-     * as the tablet reports it (an empty or cut-off file shows as 0 or a few KB). Never throws.
+     * The words for a file with no audio track: how many tracks the extractor found, their types when there are some, the file's size
+     * as the tablet reports it (an empty or cut-off file shows as 0 or a few KB) and what its first bytes look like. Never throws.
      */
     internal fun noAudioText(context: Context, source: Uri, trackCount: Int, types: List<String>): String {
         val size = try {
@@ -100,7 +117,8 @@ object Mp3Convert {
             -1L
         }
         val found = if (trackCount <= 0) "the decoder found no tracks in it" else "it has $trackCount track(s), none of them audio (" + types.joinToString() + ")"
-        return "there is no audio in the file: $found" + if (size >= 0L) ", ${size / 1024} KB" else ""
+        val kind = looksLike(context, source)
+        return "there is no audio in the file: $found" + (if (size >= 0L) ", ${size / 1024} KB" else "") + (if (kind.isNotEmpty()) ", it looks like $kind" else "")
     }
 
     /**
