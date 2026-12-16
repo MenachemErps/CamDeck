@@ -53,10 +53,13 @@ import java.util.Locale
  *
  * Removing songs from the tablet after they are copied is a second switch, off by default. Android doesn't let one app delete another
  * app's files quietly, so CamDeck asks Android, and Android shows its own box to confirm, once for the whole batch. Only songs whose NAS
- * copy was read back and matched, that are unchanged on the tablet, and that the NAS still has at the right size are offered.
+ * copy was read back and matched, that are unchanged on the tablet, and that the NAS still has at the right size are offered (the
+ * count is [ZemerNasCopy.Status.deletable], which leaves out songs copied with Quick check).
  *
  * Recopy as MP3: songs copied before Convert to MP3 was on are on the NAS as Ogg. The button redoes the ones still on the tablet as
  * MP3s ([ZemerNasCopy.recopyAsMp3]); a box asks first whether the old Ogg files should be removed from the NAS or kept.
+ *
+ * Quick check (with Convert to MP3 on, off by default): MP3s aren't read back from the NAS after they are written.
  */
 @Composable
 fun ZemerNasSettings() {
@@ -91,7 +94,7 @@ fun ZemerNasSettings() {
             try {
                 val uris: List<Uri> = ZemerNasCopy.deletable(context)
                 if (uris.isEmpty()) {
-                    deleteMsg = "Nothing to remove yet: no song has a checked copy on the NAS."
+                    deleteMsg = "Nothing to remove yet: no song has a copy on the NAS that was read back and matched."
                 } else {
                     pendingCount = uris.size
                     val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
@@ -109,7 +112,7 @@ fun ZemerNasSettings() {
     LaunchedEffect(st.running, askAfterCopy) {
         if (askAfterCopy && !st.running) {
             askAfterCopy = false
-            if (cfg.deleteAfter && st.copied > 0) askToDelete()
+            if (cfg.deleteAfter && st.deletable > 0) askToDelete()
         }
     }
     fun startRecopy(dropOld: Boolean) {
@@ -124,9 +127,10 @@ fun ZemerNasSettings() {
             text = {
                 Text(
                     "${st.ogg} song(s) are on the NAS as Ogg files. Each one is made into a 256 kbps MP3 with its tags and cover, and " +
-                        "copied into the same album folder. Songs already removed from the tablet can't be redone. It starts now and " +
+                        "copied into its album folder. Songs already removed from the tablet can't be redone. It starts now and " +
                         "carries on in the background.\n\nRemove the old Ogg files from the NAS once each MP3 is checked? An Ogg file " +
-                        "is only removed when it is still exactly the file that was copied. Keeping them means each of these songs is on the NAS twice."
+                        "is only removed when it is still exactly the file that was copied, and never when Quick check is on. Keeping " +
+                        "them means each of these songs is on the NAS twice."
                 )
             },
             confirmButton = { TextButton(onClick = { startRecopy(dropOld = true) }) { Text("Remove Ogg") } },
@@ -177,13 +181,21 @@ fun ZemerNasSettings() {
             ThinDivider()
             SwitchRow(
                 "Convert to MP3",
-                "Makes each song a 256 kbps MP3 with its title, artist, album, track number and cover inside, so any player shows them. " +
-                    "Songs already copied as Ogg stay as they are until you tap Recopy as MP3. A song that can't be converted is copied as " +
-                    "it is. Slower than a plain copy.",
+                "Makes each song a 256 kbps MP3 with its title, artist, album artist, album, track number and cover inside, so any player " +
+                    "shows them. Songs already copied as Ogg stay as they are until you tap Recopy as MP3. A song that can't be converted " +
+                    "is copied as it is. Slower than a plain copy.",
                 cfg.mp3,
             ) { v -> ZemerNasCopy.update { it.copy(mp3 = v) } }
             // Why MP3 isn't being used (encoder missing on this tablet, or it stopped during the last copy). Shown only while it is on.
             if (cfg.mp3 && st.mp3Note.isNotBlank()) Text(st.mp3Note, color = Palette.Warn, fontSize = 13.sp)
+            if (cfg.mp3) {
+                SwitchRow(
+                    "Quick check for MP3s",
+                    "Doesn't read each MP3 back from the NAS after writing it (the NAS still confirms its size), so each one uses half the " +
+                        "Wi-Fi. Songs copied this way are never offered for removal from the tablet, and their old Ogg files are kept.",
+                    cfg.quickCheck,
+                ) { v -> ZemerNasCopy.update { it.copy(quickCheck = v) } }
+            }
             // Songs copied before MP3 was on: redo them as MP3s (the button), or show how far the recopy is and let it be stopped.
             if (cfg.recopy) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -202,15 +214,15 @@ fun ZemerNasSettings() {
             ThinDivider()
             SwitchRow(
                 "Remove from the tablet after copying",
-                "Only songs whose NAS copy was checked byte for byte. Android asks you to confirm each time.",
+                "Only songs whose NAS copy was read back and checked byte for byte. Android asks you to confirm each time.",
                 cfg.deleteAfter,
             ) { v -> ZemerNasCopy.update { it.copy(deleteAfter = v) } }
             if (cfg.deleteAfter) {
                 if (!canDelete) {
                     Hint("This needs Android 11 or newer.")
                 } else {
-                    OutlinedButton(enabled = !checking && !st.running && st.copied > 0, onClick = { askToDelete() }) {
-                        Text(if (st.copied > 0) "Remove ${st.copied} copied song(s) from the tablet" else "Nothing copied yet")
+                    OutlinedButton(enabled = !checking && !st.running && st.deletable > 0, onClick = { askToDelete() }) {
+                        Text(if (st.deletable > 0) "Remove ${st.deletable} copied song(s) from the tablet" else "Nothing copied yet")
                     }
                 }
                 if (deleteMsg.isNotBlank()) Text(deleteMsg, color = cs.onSurfaceVariant, fontSize = 13.sp)
@@ -218,7 +230,8 @@ fun ZemerNasSettings() {
         }
         Hint(
             "Songs go to Folder \\ Album artist \\ Album \\ 01 Title.ogg (or 01 Title.mp3 with Convert to MP3 on), with cover.jpg in each album folder (the picture inside a song, or the " +
-                "cover CamDeck already has for that album in Zemer). Each file is written under a temporary name, renamed only when the NAS " +
+                "cover CamDeck already has for that album in Zemer). A song without an album artist gets the main artist of its album, so a " +
+                "guest song stays in its album's folder. Each file is written under a temporary name, renamed only when the NAS " +
                 "kept every byte, then read back and compared. A file already on the NAS is never overwritten. One file at a time, slowed " +
                 "down so the cameras keep their Wi-Fi, and not during the Shabbos / Yom Tov lock. Zemer still lists removed songs as " +
                 "downloaded until it notices they are gone. To play them from the NAS, add that share in Network music below; an album " +
