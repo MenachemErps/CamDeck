@@ -125,6 +125,10 @@ data class ZemerNasConfig(
  * [localSongs]), and a song whose tags have no artist (it used to be filed under "Unknown artist") or no album is filed by those folders
  * instead ([ZemerNasTags]). Tags that are there always win.
  *
+ * Recheck (Dec 16): the ledger is what says a song is "on the NAS"; nothing asks the NAS again, so files removed from it by hand (the Ogg
+ * files, an album folder) still counted as copied and were never copied again. [recheckNas] asks the NAS about every copied song and
+ * forgets the ones whose file is gone ([ZemerNasRecheck]), so the next copy sends them again. Files that are there are never touched.
+ *
  * Covers (Dec 15): Zemer's Ogg downloads carry no picture, so the cover comes from [ZemerCovers] (inside a song, else the one Zemer shows
  * for the album, else a saved copy of it). Every run looks at every album folder it has copied to, not only those that got songs in that
  * run, and writes a missing `cover.jpg`; a failure is logged (once per album) instead of being swallowed, and tried again on a later run.
@@ -217,7 +221,7 @@ object ZemerNasCopy {
     @Volatile private var job: Job? = null
     @Volatile private var loop: Job? = null
     private val lock = Any()
-    /** One copy at a time, whether it was started by the loop or by Copy now. */
+    /** One copy at a time, whether it was started by the loop or by Copy now. [recheckNas] holds it too. */
     private val runLock = Mutex()
     /** When the cover check last ran with nothing to copy. */
     @Volatile private var lastSweepAt = 0L
@@ -301,6 +305,58 @@ object ZemerNasCopy {
     fun stopRecopy() {
         update { it.copy(recopy = false) }
         EventLog.log(TAG, "Recopy as MP3 stopped")
+    }
+
+    /**
+     * Check the NAS for missing songs: asks the NAS about the file of every song the ledger says is copied ([ZemerNasRecheck]), and
+     * forgets the ones whose file is gone, so the next copy sends them again. Files that are there are never touched, and nothing is
+     * written to the NAS. Returns what to tell the person. Waits for nothing: when a copy is running it says so and does nothing, because
+     * the copy is saving to the same ledger. Also lets the cover check look again at every album folder (a folder removed from the NAS
+     * is looked at again when it comes back), so covers are rewritten with the songs.
+     *
+     * Only the ledger changes (and only when something was found missing); if the NAS can't be reached, nothing changes at all.
+     * Never throws (except for a cancelled coroutine). Never call on the main thread.
+     */
+    suspend fun recheckNas(context: Context): String = withContext(Dispatchers.IO) {
+        load()
+        if (!runLock.tryLock()) return@withContext "A copy is running right now. Try again when it has finished."
+        try {
+            val dest = RipPrefs.current()
+            if (!dest.ready) return@withContext "Set the NAS login first."
+            val pw = RipPrefs.password() ?: return@withContext "The saved NAS password can't be read. Type it again on this card."
+            try {
+                val songs = localSongs(context)
+                val l = ledger()
+                val result = try {
+                    RipNas.connect(dest, pw).use { link ->
+                        ZemerNasRecheck.check(l, songs) { path ->
+                            if (RipNas.exists(link.disk, path)) RipNas.sizeOf(link.disk, path) else null
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    return@withContext "Couldn't reach the NAS: " + RipNas.friendly(e)
+                }
+                if (result.missing.isNotEmpty()) {
+                    for (id in result.missing) l.remove(id)
+                    saveLedger(l)
+                    // Folders that were removed come back with the songs: look for their covers again.
+                    hasCover.clear()
+                    noCoverAt.clear()
+                    lastSweepAt = 0L
+                }
+                val text = ZemerNasRecheck.message(result, result.stoppedBy?.let { RipNas.friendly(it) })
+                EventLog.log(TAG, "NAS recheck: $text")
+                refreshNow(context)
+                set(text)
+                text
+            } finally {
+                pw.fill('\u0000')
+            }
+        } finally {
+            runLock.unlock()
+        }
     }
 
     /**
