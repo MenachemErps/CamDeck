@@ -10,7 +10,8 @@ import org.json.JSONObject
  *  - Where a song goes: `<folder>\<album artist>\<album>\NN Title.ext`, like the CD ripper and most music libraries lay out music, so
  *    the network share lists it as one album and its `cover.jpg` is found ([MusicCache] looks for one in the song's folder).
  *    Names are made safe for any NAS: no \ / : * ? " < > |, no control characters, no trailing dots or spaces, at most 120 characters.
- *  - Two songs that would get the same name in one folder get " (2)", " (3)".
+ *  - Two songs that would get the same name in one folder get " (2)", " (3)". A numbered name is never one another song already has
+ *    (a song really titled "X (2)" next to two songs titled "X" used to share a file with the second one).
  *  - With MP3 on ([plan]'s `mp3`), a song that is not already an MP3 is named `NN Title.mp3` and marked to be converted
  *    ([Copy.convert]); the copy falls back to the original file when it can't be.
  *  - What has been copied is remembered ([Ledger]) by the song's tablet id, size and change time, with the place on the share and
@@ -78,17 +79,28 @@ object ZemerNasPlan {
         return safeName(nn + title, "Track") + "." + type
     }
 
-    /** Where each song goes, in album order, with clashing names numbered. */
+    /**
+     * Where each song goes, in album order, with clashing names numbered. Every path is different (ignoring case, as a Windows or
+     * SMB share does): a numbered name that is itself taken goes on to the next number.
+     */
     fun plan(songs: List<LocalSong>, root: String, mp3: Boolean = false): List<Copy> {
-        val taken = HashMap<String, Int>()
+        val used = HashSet<String>()
+        val next = HashMap<String, Int>()
         return songs.sortedWith(compareBy<LocalSong>({ folderOf(root, it).lowercase() }, { if (it.track > 0) it.track else 9999 }, { it.title.lowercase() }))
             .map { s ->
                 val folder = folderOf(root, s)
                 val name = fileNameOf(s, mp3)
-                val key = (folder + "\\" + name).lowercase()
-                val n = (taken[key] ?: 0) + 1
-                taken[key] = n
-                val finalName = if (n == 1) name else name.substringBeforeLast('.') + " ($n)." + name.substringAfterLast('.')
+                val base = (folder + "\\" + name).lowercase()
+                var finalName = name
+                if (!used.add((folder + "\\" + finalName).lowercase())) {
+                    var n = next[base] ?: 2
+                    while (true) {
+                        finalName = name.substringBeforeLast('.') + " ($n)." + name.substringAfterLast('.')
+                        n++
+                        if (used.add((folder + "\\" + finalName).lowercase())) break
+                    }
+                    next[base] = n
+                }
                 Copy(s, folder, folder + "\\" + finalName, convert = mp3 && needsMp3(s))
             }
     }
