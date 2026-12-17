@@ -148,6 +148,9 @@ data class ZemerNasConfig(
  * CamDeck made whose tag has no picture and whose album now has one, it writes a copy with the picture added ([Id3Scan]), reads that copy
  * back from the NAS, compares its audio with the original's byte for byte, and only then swaps it in for the original in one step (a
  * rename that replaces). Anything that doesn't match, or a tag that isn't exactly the one CamDeck writes, is left alone.
+ * Before it touches a song it proves, with two tiny files of its own in one of the album folders, that this NAS lets a rename replace a
+ * file ([swapProbe]); if not, it stops with that said and nothing is changed. And like the copy it gives up after a few failures in a row
+ * ([ZemerNasRun.Streak]) instead of writing a full copy of every song just to find the swap refused each time.
  *
  * MP3 (optional, off by default): with "Convert to MP3" on, each Ogg song is decoded, made into a 256 kbps MP3 with its title, artists,
  * album artist, album, track number and cover inside ([Mp3Convert], [Id3Tag]) and that file is what goes to the NAS, as `NN Title.mp3`.
@@ -407,10 +410,14 @@ object ZemerNasCopy {
     private class RetagResult(val kind: RetagKind, val size: Long = 0L)
 
     /**
-     * Add covers to MP3s that have none (asked for by a button, never automatic). For every MP3 CamDeck made from an Ogg song (a song that was
-     * an MP3 already is never touched): if its tag is exactly the plain one [Id3Tag] writes, has no picture, and a cover for its album has
+     * Add covers to MP3s that have none (asked for by a button, never automatic). For every MP3 CamDeck made from an Ogg song (a song that
+     * was an MP3 already is never touched): if its tag is exactly the plain one [Id3Tag] writes, has no picture, and a cover for its album has
      * been found since ([coverBytes]), a copy with the picture added is written next to it ([retagOne]), read back from the NAS, and swapped in
      * for the original only when its audio is the original's audio byte for byte. The ledger then has the new size.
+     *
+     * Before the first song, [swapProbe] proves with two tiny files of its own that this NAS lets a rename replace a file; if it doesn't,
+     * nothing is touched and the answer says why. While it runs, [ZemerNasRun.Streak] stops it after a few failures in a row (3 before the
+     * first success, 5 after), so a NAS that refuses the swap costs a few songs' worth of Wi-Fi, not all of them.
      *
      * Everything else is left alone and counted: an MP3 that has a picture, a tag of another kind, an album with no picture yet, a file
      * that isn't on the NAS. Like the copy it stops for Shabbos / Yom Tov, and it waits for nothing: with a copy running it says so and does
@@ -437,9 +444,16 @@ object ZemerNasCopy {
                 val byFolder = candidates.groupBy { l.entries[it.id]?.path?.substringBeforeLast('\\', "").orEmpty() }
                 val tally = Id3Scan.Tally(total = candidates.size)
                 val stop = { shabbos() }
+                var swapProblem: String? = null
                 EventLog.log(TAG, "Adding covers to MP3s: looking at ${candidates.size} MP3(s) in ${byFolder.size} album folder(s)")
                 try {
                     RipNas.connect(dest, pw).use { link ->
+                        // Prove the NAS lets a rename replace a file before a single song is touched.
+                        val probeFolder = byFolder.keys.firstOrNull { it.isNotEmpty() }
+                        if (probeFolder != null) swapProblem = swapProbe(link.disk, probeFolder, stop)
+                        if (swapProblem != null) return@use
+                        val streak = ZemerNasRun.Streak()
+                        var giveUp = false
                         for ((_, list) in byFolder) {
                             if (stop()) { tally.stopped = true; break }
                             // The album's picture, asked for once. None yet: nothing is opened on the NAS for these songs.
@@ -472,14 +486,31 @@ object ZemerNasCopy {
                                     RetagKind.GONE -> tally.gone++
                                     RetagKind.FAILED -> tally.failed++
                                 }
+                                // Several failures in a row say the NAS (not one song) is the problem: stop instead of writing a full copy of every song.
+                                if (r.kind == RetagKind.FAILED) {
+                                    if (streak.record(ZemerNasRun.Result.FAILED, tally.added)) { giveUp = true; break }
+                                } else if (r.kind == RetagKind.ADDED) {
+                                    streak.record(ZemerNasRun.Result.COPIED, tally.added)
+                                }
                             }
-                            if (tally.stopped) break
+                            if (tally.stopped || giveUp) break
+                        }
+                        if (giveUp) {
+                            tally.error = "${streak.inRow} files in a row couldn't be changed, so it stopped to save time and Wi-Fi. " +
+                                "Every original is as it was. The reason is in Settings \u2192 Diagnostics."
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
                     tally.error = RipNas.friendly(e)
+                }
+                val probe = swapProblem
+                if (probe != null) {
+                    val text = "This NAS didn't let CamDeck swap a file for a new copy ($probe), so no MP3 was touched. Nothing was changed."
+                    EventLog.log(TAG, "Adding covers to MP3s: the swap test failed ($probe); nothing was changed")
+                    set(text)
+                    return@withContext text
                 }
                 val text = Id3Scan.message(tally)
                 EventLog.log(TAG, "Adding covers to MP3s: $text")
@@ -510,10 +541,11 @@ object ZemerNasCopy {
      * nothing is written. Otherwise the new file (the tag with the picture added, then the old audio) is written next to it under a name
      * ending ".cover.mp3" ([RipNas.write]: a `.part` file, the server's size checked, renamed), read back, and its audio compared with the
      * old file's audio as it was read (SHA-256). Only a match replaces the original, with one rename that replaces ([replaceFile]): there is
-     * never a moment with neither file. Any other outcome removes the new file and leaves the original as it was.
+     * never a moment with neither file. Any other outcome removes the new file and leaves the original as it was, and says why in the log.
      */
     private fun retagOne(disk: DiskShare, path: String, cover: ByteArray, cancelled: () -> Boolean): RetagResult {
         if (!RipNas.exists(disk, path)) return RetagResult(RetagKind.GONE)
+        val name = path.substringAfterLast('\\')
         val oldSize = RipNas.sizeOf(disk, path)
         val temp = path.substringBeforeLast('.') + ".cover.mp3"
         // A new file left by a run that was cut off is never the original, so it can go.
@@ -559,6 +591,7 @@ object ZemerNasCopy {
                 }
                 if (copied != audio || sent != newTag.size + audio) {
                     try { disk.rm(temp) } catch (_: Exception) {}
+                    EventLog.log(TAG, "Couldn't add a cover to \"$name\": the new copy came out a different size than expected; the original stays")
                     return RetagResult(RetagKind.FAILED)
                 }
                 audioHash = md.digest()
@@ -574,10 +607,12 @@ object ZemerNasCopy {
             hashRemoteFrom(disk, temp, newTagSize.toLong(), cancelled)
         } catch (e: Throwable) {
             try { disk.rm(temp) } catch (_: Exception) {}
+            EventLog.log(TAG, "Couldn't add a cover to \"$name\": reading the new copy back failed (" + RipNas.friendly(e) + "); the original stays")
             return RetagResult(RetagKind.FAILED)
         }
         if (!got.contentEquals(expected)) {
             try { disk.rm(temp) } catch (_: Exception) {}
+            EventLog.log(TAG, "Couldn't add a cover to \"$name\": the sound of the new copy didn't match the original's; the original stays")
             return RetagResult(RetagKind.FAILED)
         }
         try {
@@ -585,7 +620,7 @@ object ZemerNasCopy {
         } catch (e: Throwable) {
             // The original is untouched when the rename fails.
             try { disk.rm(temp) } catch (_: Exception) {}
-            EventLog.log(TAG, "Couldn't swap in the new copy of \"${path.substringAfterLast('\\')}\" (" + RipNas.friendly(e) + "); the original stays")
+            EventLog.log(TAG, "Couldn't swap in the new copy of \"$name\" (" + RipNas.friendly(e) + "); the original stays")
             return RetagResult(RetagKind.FAILED)
         }
         return RetagResult(RetagKind.ADDED, newSize)
@@ -605,6 +640,35 @@ object ZemerNasCopy {
             f.rename(to, true)
         } finally {
             try { f.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Proves, before any song is touched, that this NAS lets a rename replace a file the way [replaceFile] does it: two tiny files of our
+     * own are written in [folder] (a real album folder, so its permissions are the ones that count), one is renamed over the other, and
+     * the result is checked (the old name is gone, the other name holds the new content). Both are removed again whatever happens.
+     * Null when it works; else why not, in words. Never touches anything of the user's.
+     */
+    private fun swapProbe(disk: DiskShare, folder: String, cancelled: () -> Boolean): String? {
+        val a = RipNas.join(folder, ".camdeck-swap-test-a")
+        val b = RipNas.join(folder, ".camdeck-swap-test-b")
+        fun clean() {
+            for (p in listOf(a, b)) try { if (RipNas.exists(disk, p)) disk.rm(p) } catch (_: Exception) {}
+        }
+        try {
+            clean()
+            // b is the "old" file (3 bytes), a the "new" one (8 bytes): after the swap b must be 8 bytes and a must be gone.
+            RipNas.write(disk, b, cancelled) { it.write("old".toByteArray()) }
+            RipNas.write(disk, a, cancelled) { it.write("new-copy".toByteArray()) }
+            replaceFile(disk, a, b)
+            val ok = RipNas.exists(disk, b) && !RipNas.exists(disk, a) && RipNas.sizeOf(disk, b) == 8L
+            return if (ok) null else "the test file wasn't replaced as expected"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return RipNas.friendly(e)
+        } finally {
+            clean()
         }
     }
 
