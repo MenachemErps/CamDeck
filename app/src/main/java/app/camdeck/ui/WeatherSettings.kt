@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -25,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
 import app.camdeck.data.AppSettings
 import app.camdeck.data.CameraConfig
@@ -35,13 +36,18 @@ import app.camdeck.info.WeatherAlertPrefs
 import app.camdeck.info.WeatherRepository
 import kotlinx.coroutines.launch
 
-/** Settings → Weather: which source, the Google key when Google is chosen, and the US weather alerts switch. */
+/**
+ * Settings \u2192 Weather: which source, the Google key when Google is chosen, and the US weather alerts switch.
+ *
+ * Dec 16: Remove (the Google key) asks first, because a saved key can't be shown again; the text uses the theme's type roles.
+ */
 @Composable
 fun WeatherSourceSettings(s: AppSettings) {
     val scope = rememberCoroutineScope()
     val cur by WeatherRepository.state.collectAsState()
     val err by WeatherRepository.error.collectAsState()
     var keyDraft by remember { mutableStateOf("") }
+    var confirmRemoveKey by remember { mutableStateOf(false) }
     remember { WeatherAlertPrefs.load(); true }
     val alertsOn by WeatherAlertPrefs.on.collectAsState()
 
@@ -71,7 +77,7 @@ fun WeatherSourceSettings(s: AppSettings) {
         if (s.weatherSource == WeatherSource.GOOGLE) {
             Text(
                 if (s.googleWeatherKey.isBlank()) "Google API key: not set" else "Google API key: saved",
-                color = Palette.Text, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp)
+                color = Palette.Text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 4.dp)
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -87,7 +93,7 @@ fun WeatherSourceSettings(s: AppSettings) {
                 }, enabled = keyDraft.isNotBlank()) { Text("Save") }
                 if (s.googleWeatherKey.isNotBlank()) {
                     Spacer(Modifier.width(6.dp))
-                    TextButton(onClick = { Prefs.update { it.copy(googleWeatherKey = "") } }) { Text("Remove") }
+                    TextButton(onClick = { confirmRemoveKey = true }) { Text("Remove") }
                 }
             }
             Hint(
@@ -106,9 +112,28 @@ fun WeatherSourceSettings(s: AppSettings) {
                     else -> "Not loaded yet."
                 },
                 color = if (err != null || shown?.source?.contains("failed") == true) Palette.Warn else Palette.TextDim,
-                fontSize = 13.sp, modifier = Modifier.weight(1f)
+                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f)
             )
         }
+    }
+    if (confirmRemoveKey) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveKey = false },
+            title = { Text("Remove the Google weather key?") },
+            text = {
+                Text(
+                    "The saved key is deleted from this tablet and can't be shown again, so keep a copy if you may want it back (it is also in your Google Cloud console). " +
+                        "With Google chosen and no key, the weather can't update. Choose another source above, or enter a key again."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoveKey = false
+                    Prefs.update { it.copy(googleWeatherKey = "") }
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemoveKey = false }) { Text("Cancel") } },
+        )
     }
 }
 
