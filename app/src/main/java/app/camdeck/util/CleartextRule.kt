@@ -27,7 +27,7 @@ object CleartextRule {
     }
 
     fun requireAllowed(url: String) {
-        if (!allowed(url)) throw IOException("Plain http to an internet address isn't allowed; https is needed.")
+        if (!allowed(url)) throw IOException("Cleartext to a public internet address isn't allowed; https is needed.")
     }
 
     fun isHomeHost(rawHost: String): Boolean {
