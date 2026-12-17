@@ -14,13 +14,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
  * "What's new" for an available update: the release's list of changes (one per line, written by the build from the
  * merged changes since the previous release). Shows the first few with a "Show all" button. Nothing when the release has
  * no list (older releases just say "Automated build.").
- * Dec 16: the heading and the lines use the theme's type roles (they were fixed 15 and 13 sp).
+ * Dec 16: the heading and the lines use the theme's type roles (they were fixed 15 and 13 sp). Each line is cut after two lines with an
+ * ellipsis: the lines are commit titles, and some are a full sentence or two, which made the list a wall of text.
  */
 @Composable
 fun ReleaseNotes(notes: String) {
@@ -30,7 +32,9 @@ fun ReleaseNotes(notes: String) {
     val shown = if (all) lines else lines.take(FIRST)
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text("What's new", color = Palette.Text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        shown.forEach { Text("\u2022 " + it, color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium) }
+        shown.forEach {
+            Text("\u2022 " + it, color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         if (lines.size > FIRST) TextButton(onClick = { all = !all }) { Text(if (all) "Show less" else "Show all ${lines.size}") }
     }
 }
