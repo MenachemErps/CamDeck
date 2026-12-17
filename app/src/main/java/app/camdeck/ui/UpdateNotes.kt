@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -14,12 +15,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 /**
  * "What's new" for an available update: the release's list of changes (one per line, written by the build from the
  * merged changes since the previous release). Shows the first few with a "Show all" button. Nothing when the release has
  * no list (older releases just say "Automated build.").
+ * Dec 16: the heading and the lines use the theme's type roles (they were fixed 15 and 13 sp).
  */
 @Composable
 fun ReleaseNotes(notes: String) {
@@ -28,8 +29,8 @@ fun ReleaseNotes(notes: String) {
     var all by remember(notes) { mutableStateOf(false) }
     val shown = if (all) lines else lines.take(FIRST)
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text("What's new", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        shown.forEach { Text("\u2022 " + it, color = Palette.TextDim, fontSize = 13.sp) }
+        Text("What's new", color = Palette.Text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        shown.forEach { Text("\u2022 " + it, color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium) }
         if (lines.size > FIRST) TextButton(onClick = { all = !all }) { Text(if (all) "Show less" else "Show all ${lines.size}") }
     }
 }
