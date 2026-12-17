@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -126,8 +125,13 @@ private val HUE_COLORS: List<Color> = (0..12).map { Color(0xFF000000.toInt() or 
  * is only the color; how see-through it is is the Transparency slider, which is separate. The color is handed to [onCommit] (as 0xRRGGBB) when
  * the finger lifts or the slider is let go, not on every move, so a drag doesn't save the settings dozens of times.
  *
- * [rgb] is the saved color, or null for none. When it changes from outside (a swatch, the hex box, Automatic) the dot follows; a color this wheel
- * just handed over is not read back, so the dot doesn't jump when a gray or a very dark color has lost its hue on the way.
+ * [rgb] is the saved color, or null for none. When it changes from outside (a swatch, the hex box, Automatic) the dot follows. A color the wheel
+ * itself just handed over is the color it is already showing, so it is not read back: the dot doesn't jump when a gray or a very dark color has
+ * lost its hue on the way.
+ *
+ * Dec 16 fix: "the color it is already showing" is worked out from the dot and the slider right now ([ColorWheelMath.toRgb]). It was compared with the
+ * last color the wheel had handed over, which goes stale: after the wheel chose X, a swatch chose Y and a swatch chose X again, the third color
+ * matched the stale one and the dot stayed where Y had put it.
  * The wheel is a touch control: the swatches and the hex box beside it do the same thing without it.
  */
 @Composable
@@ -136,11 +140,10 @@ internal fun ColorWheel(rgb: Int?, modifier: Modifier = Modifier, onCommit: (Int
     var hue by remember { mutableFloatStateOf(first.h) }
     var sat by remember { mutableFloatStateOf(first.s) }
     var value by remember { mutableFloatStateOf(first.v.coerceAtLeast(MIN_VALUE)) }
-    var committed by remember { mutableStateOf<Int?>(null) }
     val commitNow by rememberUpdatedState(onCommit)
     LaunchedEffect(rgb) {
         val c = rgb?.and(0xFFFFFF)
-        if (c != null && c != committed) {
+        if (c != null && c != ColorWheelMath.toRgb(hue, sat, value)) {
             val n = ColorWheelMath.fromRgb(c)
             hue = n.h
             sat = n.s
@@ -148,9 +151,7 @@ internal fun ColorWheel(rgb: Int?, modifier: Modifier = Modifier, onCommit: (Int
         }
     }
     fun commit() {
-        val c = ColorWheelMath.toRgb(hue, sat, value)
-        committed = c
-        commitNow(c)
+        commitNow(ColorWheelMath.toRgb(hue, sat, value))
     }
     val current = ColorWheelMath.toRgb(hue, sat, value)
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {

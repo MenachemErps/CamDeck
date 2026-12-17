@@ -321,6 +321,9 @@ private fun TintCard(slot: TintSlot, chosen: Int?, strength: Int) {
  * choices plus the wheel, the shade and the text color, exactly what the page had. The switch starts on when what is saved already differs between
  * the parts (or a part has its own shade or text color), so nothing a person set is hidden.
  *
+ * While a part has its own shade or text color the parts stay shown whatever the switch says, so the switch is replaced by a line that says so (a
+ * switch that can't be turned off looks broken); Reset this part on those parts, or Reset all colors, brings it back.
+ *
  * "Reset all colors" asks first (it clears the color, transparency, shade and text color of every part at once); the last line says what is in the
  * settings backup: the colors and transparencies are in every backup and in the copied text, the shade and text color are in the automatic backup file
  * ("tint_tweaks" in [app.camdeck.data.BackupMore]) but not in the copied text.
@@ -334,12 +337,17 @@ fun ColorSettings() {
     SectionHeader("Colors", "One main color for the big parts, and how see-through they are. Turn on the switch below to color each part on its own.")
     MainColorCard(x.tintColors, x.tintStrength)
     SettingsCard {
-        SwitchRow(
-            "Color each part separately",
-            "A card for the time, the Hebrew date, the events, each part of the month calendar and each part of the Zmanim card, with shade and text color.",
-            separate
-        ) { v -> ExtraPrefs.update { it.copy(tintSeparate = v) } }
-        if (anyTweak) Hint("Some parts have their own shade or text color, so they stay visible. Use Reset this part on them to go back to one color.")
+        if (anyTweak) {
+            Text("Color each part separately: on", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 6.dp))
+            Hint("It stays on while a part has its own shade or text color, so nothing you set is hidden. Use Reset this part on those parts (or Reset all colors) to go back to one color for everything.")
+        } else {
+            SwitchRow(
+                "Color each part separately",
+                "A card for the time, the Hebrew date, the events, each part of the month calendar and each part of the Zmanim card, with shade and text color.",
+                x.tintSeparate
+            ) { v -> ExtraPrefs.update { it.copy(tintSeparate = v) } }
+        }
     }
     if (separate) {
         TintSlot.entries.groupBy { it.group }.forEach { (group, slots) ->
