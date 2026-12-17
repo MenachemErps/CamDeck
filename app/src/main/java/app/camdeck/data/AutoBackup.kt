@@ -51,6 +51,10 @@ import java.util.UUID
  * No automatic backup while the saved settings couldn't be read ([Prefs.loadFailed]): the app is then running on the
  * defaults, and backing those up every day would, after [KEEP] days, have pruned every good backup, exactly the ones
  * needed to restore. Backups resume once a backup is restored. "Back up now" in Settings still works if you ask for it.
+ *
+ * Dec 17: on Android 8 and 9 ([writeAppFolder]) the file is written under a temporary name and then renamed. If checking it or renaming it failed, the
+ * temporary file stayed behind and nothing ever removed it. It is removed now on every way out, and any left by an earlier crash is removed before
+ * a new one is written. (Android 10 and up write through the media store and don't use a temporary file.)
  */
 object AutoBackup {
     private const val FOLDER = "CamDeck"
@@ -250,11 +254,18 @@ object AutoBackup {
 
     private fun writeAppFolder(context: Context, name: String, bytes: ByteArray) {
         val dir = File(context.getExternalFilesDir(null), FOLDER).apply { mkdirs() }
+        // A temporary file left by an earlier run that was cut off is never a backup (its name ends in .tmp), so it can go.
+        dir.listFiles { f -> f.name.startsWith(PREFIX) && f.name.endsWith(".json.tmp") }?.forEach { try { it.delete() } catch (_: Exception) {} }
         val target = File(dir, name.removeSuffix(".json") + "-${UUID.randomUUID().toString().take(8)}.json")
         val tmp = File(dir, target.name + ".tmp")
-        tmp.writeBytes(bytes)
-        if (!tmp.readBytes().contentEquals(bytes)) throw IOException("Backup verification failed")
-        if (!tmp.renameTo(target)) throw IOException("Could not publish backup")
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.readBytes().contentEquals(bytes)) throw IOException("Backup verification failed")
+            if (!tmp.renameTo(target)) throw IOException("Could not publish backup")
+        } finally {
+            // After a good rename the temporary name no longer exists; after any failure it is removed here, so none is left behind.
+            if (tmp.exists()) try { tmp.delete() } catch (_: Exception) {}
+        }
         val own = dir.listFiles { f -> f.name.startsWith(PREFIX) && f.name.endsWith(".json") }
             ?.map { BackupPrune.Entry(it.name, it.lastModified(), it) }.orEmpty()
         BackupPrune.toDelete(PREFIX, own, KEEP, target).forEach { it.handle.delete() }
