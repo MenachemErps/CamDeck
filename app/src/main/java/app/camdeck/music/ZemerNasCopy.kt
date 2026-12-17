@@ -48,9 +48,28 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.util.EnumSet
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+internal data class SwapProbePaths(val oldPath: String, val newPath: String)
+
+internal fun unusedSwapProbePaths(
+    folder: String,
+    exists: (String) -> Boolean,
+    nextToken: () -> String = { UUID.randomUUID().toString() },
+): SwapProbePaths {
+    repeat(8) {
+        val token = nextToken()
+        val oldPath = RipNas.join(folder, ".camdeck-swap-test-$token-old")
+        val newPath = RipNas.join(folder, ".camdeck-swap-test-$token-new")
+        if (listOf(oldPath, newPath, "$oldPath.part", "$newPath.part").none(exists)) {
+            return SwapProbePaths(oldPath, newPath)
+        }
+    }
+    throw IOException("Couldn't find unused names for the file replacement test.")
+}
 
 /** Settings → Music → Zemer downloads to the NAS. Everything off by default. Saved in the small cache store. */
 data class ZemerNasConfig(
@@ -650,16 +669,21 @@ object ZemerNasCopy {
      * Null when it works; else why not, in words. Never touches anything of the user's.
      */
     private fun swapProbe(disk: DiskShare, folder: String, cancelled: () -> Boolean): String? {
-        val a = RipNas.join(folder, ".camdeck-swap-test-a")
-        val b = RipNas.join(folder, ".camdeck-swap-test-b")
+        val paths = unusedSwapProbePaths(folder, { RipNas.exists(disk, it) })
+        val a = paths.newPath
+        val b = paths.oldPath
+        var ownsA = false
+        var ownsB = false
         fun clean() {
-            for (p in listOf(a, b)) try { if (RipNas.exists(disk, p)) disk.rm(p) } catch (_: Exception) {}
+            if (ownsA) try { if (RipNas.exists(disk, a)) disk.rm(a) } catch (_: Exception) {}
+            if (ownsB) try { if (RipNas.exists(disk, b)) disk.rm(b) } catch (_: Exception) {}
         }
         try {
-            clean()
             // b is the "old" file (3 bytes), a the "new" one (8 bytes): after the swap b must be 8 bytes and a must be gone.
             RipNas.write(disk, b, cancelled) { it.write("old".toByteArray()) }
+            ownsB = true
             RipNas.write(disk, a, cancelled) { it.write("new-copy".toByteArray()) }
+            ownsA = true
             replaceFile(disk, a, b)
             val ok = RipNas.exists(disk, b) && !RipNas.exists(disk, a) && RipNas.sizeOf(disk, b) == 8L
             return if (ok) null else "the test file wasn't replaced as expected"
