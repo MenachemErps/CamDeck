@@ -129,7 +129,7 @@ dependencies {
     }
 
     // UniFi detections (optional): WebSocket + HTTPS client for the console's local Protect API
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")             // Apache-2.0
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")             // Apache-2.0
 
     // Photos: optional on-tablet photo check. Bundled model (works offline, no Google Play services download).
     // Its automatic start-up is removed in the manifest, so it only runs when the check is switched on.
