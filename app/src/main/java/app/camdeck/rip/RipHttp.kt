@@ -1,6 +1,7 @@
 package app.camdeck.rip
 
 import app.camdeck.util.HttpException
+import app.camdeck.util.NetRead
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -32,7 +33,7 @@ object RipHttp {
                     continue
                 }
                 if (code !in 200..299) {
-                    val body = try { c.errorStream?.bufferedReader()?.use { it.readText() } } catch (_: Exception) { null }
+                    val body = try { c.errorStream?.let { NetRead.readCapped(it, NetRead.MAX_ERROR, cut = true) } } catch (_: Exception) { null }
                     throw HttpException(code, body.orEmpty().take(200), body.orEmpty().take(2000))
                 }
                 val out = ByteArrayOutputStream()
