@@ -39,8 +39,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
@@ -320,9 +323,27 @@ internal val OnSkyDim = Color(0xFFE0E9F7)
 internal val RainBlue = Color(0xFFBFE3FF)
 
 /**
+ * The night moon (Dec 16): Material's own "dark mode" crescent, with a small four-point sparkle in its bite when the icon is big enough to show it.
+ * Both are 24 x 24 paths drawn in [WeatherGlyph] (the core icon set has no clear-night weather picture). It replaces a hand-drawn shape that
+ * looked like a fin. The path text is parsed once.
+ */
+private val MoonCrescent: Path by lazy {
+    PathParser().parsePathString(
+        "M12,3c-4.97,0 -9,4.03 -9,9s4.03,9 9,9 9,-4.03 9,-9c0,-0.46 -0.04,-0.92 -0.1,-1.36 " +
+            "-0.98,1.37 -2.58,2.26 -4.4,2.26 -2.98,0 -5.4,-2.42 -5.4,-5.4 0,-1.81 0.89,-3.42 2.26,-4.4 " +
+            "-0.44,-0.06 -0.9,-0.1 -1.36,-0.1z"
+    ).toPath()
+}
+
+private val MoonSparkle: Path by lazy {
+    PathParser().parsePathString("M17,4.4L17.65,6.55L19.8,7.2L17.65,7.85L17,10L16.35,7.85L14.2,7.2L16.35,6.55Z").toPath()
+}
+
+/**
  * Condition artwork uses normalized coordinates, not font-dependent emoji. Fog is a small cloud over two lines, haze the sun behind lines,
  * smoke and dust dimmed wavy lines ([drawFogFamily]); hail is a cloud with round stones (bigger than the snow dots), and with thunder it
- * keeps the bolt.
+ * keeps the bolt. At night the sun is the moon (see [MoonCrescent]): a soft cream in a dark theme (the sun color, lightened), a slate blue in a
+ * light one, so it reads on both skies.
  */
 @Composable
 internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Color = OnSky, describe: Boolean = true,
@@ -335,6 +356,20 @@ internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Co
         fun p(x: Float, y: Float) = Offset(ox + x * u, oy + y * u)
         fun line(x: Float, y: Float, xx: Float, yy: Float, color: Color = ink) =
             drawLine(color, p(x, y), p(xx, yy), 1.65f * u, StrokeCap.Round)
+        // The moon's color: the sun color made paler on a dark sky; a slate blue when the sun color is dark (light theme).
+        val moonInk = if (celestial.luminance() > 0.5f) lerp(celestial, Color.White, 0.55f) else Color(0xFF3B5B8E)
+        // The crescent centered at ([cx], [cy]) of the 24 grid, [scale] times its natural 18 units wide; the sparkle only when asked.
+        fun moon(cx: Float, cy: Float, scale: Float, sparkle: Boolean) {
+            val c = p(cx, cy)
+            withTransform({
+                translate(c.x, c.y)
+                scale(scale * u, scale * u, Offset.Zero)
+                translate(-12f, -12f)
+            }) {
+                drawPath(MoonCrescent, moonInk)
+                if (sparkle) drawPath(MoonSparkle, moonInk)
+            }
+        }
         fun sun(cx: Float, cy: Float, radius: Float) {
             if (isDay) {
                 drawCircle(celestial, radius * u, p(cx, cy))
@@ -345,14 +380,9 @@ internal fun WeatherGlyph(code: Int, isDay: Boolean, modifier: Modifier, ink: Co
                     line(cx + dx * (radius + 1.6f), cy + dy * (radius + 1.6f), cx + dx * (radius + 3.2f), cy + dy * (radius + 3.2f), celestial)
                 }
             } else {
-                val moon = Path().apply {
-                    moveTo(p(cx + 2f, cy - radius).x, p(cx + 2f, cy - radius).y)
-                    cubicTo(p(cx - 8f, cy - radius).x, p(cx - 8f, cy - radius).y, p(cx - 8f, cy + radius).x, p(cx - 8f, cy + radius).y, p(cx, cy + radius).x, p(cx, cy + radius).y)
-                    quadraticTo(p(cx + 5f, cy + radius).x, p(cx + 5f, cy + radius).y, p(cx + 6f, cy + 1f).x, p(cx + 6f, cy + 1f).y)
-                    quadraticTo(p(cx - 1f, cy + 4f).x, p(cx - 1f, cy + 4f).y, p(cx + 2f, cy - radius).x, p(cx + 2f, cy - radius).y)
-                    close()
-                }
-                drawPath(moon, celestial)
+                // Radius 5 is the big clear-night moon (14.4 units wide); radius 3 the small one behind a cloud. The sparkle needs room: only
+                // on the big moon and only when the icon is at least 26 dp, where it is more than a speck.
+                moon(cx, cy, radius * 0.16f, sparkle = radius >= 5f && minOf(size.width, size.height) >= 26.dp.toPx())
             }
         }
         if (code == 0) {
