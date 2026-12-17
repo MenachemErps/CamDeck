@@ -40,6 +40,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Settings \u2192 Updates shows it as "What's new". The old placeholder text "Automated build." counts as no notes.
  *
  * Before installing, the download's signing key is compared with the installed app's ([UpdateSigner], review SEC-5).
+ *
+ * Dec 17: the download has a size limit ([MAX_APK_BYTES], 200 MB; the app is about 30 MB). A file the server says is bigger is refused
+ * before any of it is fetched, and one that grows past the limit while it downloads (a server that doesn't say, or says wrong) stops there.
+ * The partial file is deleted either way. Before, a misconfigured or tampered release source could fill the tablet's storage before the
+ * checks after the download got to say no.
  */
 object UpdateManager {
     data class Release(
@@ -66,6 +71,8 @@ object UpdateManager {
     private const val MAX_NOTES = 6000
     /** The release description answer is small; anything past this is refused (review BUG-5). */
     private const val MAX_RELEASE_TEXT = 2 * 1024 * 1024
+    /** The most of an update file that is downloaded, in bytes. The app is about 30 MB. */
+    private const val MAX_APK_BYTES = 200L * 1024 * 1024
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -182,6 +189,8 @@ object UpdateManager {
         }
     }
 
+    private fun tooBig(): IOException = IOException("The update file is bigger than ${MAX_APK_BYTES / (1024 * 1024)} MB, so it was refused.")
+
     private fun download(context: Context, s: AppSettings, rel: Release, paced: Boolean): File {
         val out = File(context.cacheDir, APK_NAME)
         _state.value = State.Downloading(rel, 0f)
@@ -198,6 +207,8 @@ object UpdateManager {
         try {
             if (c.responseCode !in 200..299) throw IOException("Download failed (HTTP ${c.responseCode})")
             val total = c.contentLengthLong
+            // A server that says how big the file is can be refused before a byte of it is fetched.
+            if (total > MAX_APK_BYTES) throw tooBig()
             var done = 0L
             var lastPct = -1
             c.inputStream.use { input ->
@@ -209,6 +220,8 @@ object UpdateManager {
                         if (n < 0) break
                         output.write(buf, 0, n)
                         done += n
+                        // One that doesn't say, or says wrong, is stopped here.
+                        if (done > MAX_APK_BYTES) throw tooBig()
                         if (total > 0) {
                             val pct = ((done.toDouble() / total.toDouble()) * 100).toInt().coerceIn(0, 100)
                             if (pct != lastPct) {

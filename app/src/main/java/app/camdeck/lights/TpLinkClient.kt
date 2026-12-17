@@ -3,7 +3,9 @@ package app.camdeck.lights
 import android.util.Base64
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
@@ -37,6 +39,10 @@ class TpLinkException(message: String, val code: Int = 0) : Exception(message)
  * Every call is blocking: use it from a background thread. [call] only ever throws [TpLinkException]: an answer that can't be
  * decrypted or decoded (for example after the switch restarted mid-session) counts like an expired session, and for a change
  * like a lost answer ([ERR_AMBIGUOUS]). Before, such an answer escaped as a raw crypto exception.
+ *
+ * Dec 17: an answer is read with a limit ([MAX_ANSWER], 1 MB; a real one is a few KB). A faulty or hijacked device on the home network
+ * could stream without end and fill the tablet's memory. Past the limit the read fails like a cut-short answer ([IOException]), which
+ * [call] already handles: a read is retried once, and a change is reported as [ERR_AMBIGUOUS] so it is read back, never sent twice.
  */
 class TpLinkClient(val host: String, private val email: String, private val password: String) {
 
@@ -49,6 +55,9 @@ class TpLinkClient(val host: String, private val email: String, private val pass
         const val ERR_HTTP = -90003
         /** A write was sent but no answer came back: it may or may not have been applied. */
         const val ERR_AMBIGUOUS = -90004
+
+        /** The most of one answer that is read, in bytes. */
+        private const val MAX_ANSWER = 1024 * 1024
 
         /**
          * Codes after which a fresh handshake usually fixes things. The switch's own codes mean the request was not
@@ -322,11 +331,24 @@ class TpLinkClient(val host: String, private val email: String, private val pass
                 }
             }
             val stream = if (code >= 400) c.errorStream else c.inputStream
-            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val bytes = stream?.use { readCapped(it) } ?: ByteArray(0)
             return code to bytes
         } finally {
             c.disconnect()
         }
+    }
+
+    /** All of [input], or an [IOException] as soon as it holds more than [MAX_ANSWER] bytes (a real answer is a few KB). */
+    private fun readCapped(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (out.size() + n > MAX_ANSWER) throw IOException("The switch's answer was larger than ${MAX_ANSWER / 1024} KB")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     /** JSON as bytes. org.json writes "/" as "\/", which the switches don't expect. */

@@ -23,6 +23,10 @@ class GrabResult(val bitmap: Bitmap?, val error: String = "")
  * Never throws: any problem comes back as a [GrabResult] with an error, so the caller can back off.
  *
  * PixelCopy needs Android 7; CamDeck itself needs Android 8 (minSdk 26), so it is always there and isn't checked for.
+ *
+ * Dec 17: the surface is checked before the bitmap is made, so a surface that isn't ready (the usual reason a grab fails, over and over, while
+ * the camera is starting) allocates nothing, and a copy that failed gives its bitmap back at once. A copy that timed out still leaves its
+ * bitmap to the garbage collector, because the copy may yet write into it.
  */
 object FrameGrabber {
     private val main = Handler(Looper.getMainLooper())
@@ -45,18 +49,25 @@ object FrameGrabber {
             if (v.width < 16 || v.height < 16) return GrabResult(null, "no picture yet")
             val ow = outWidth.coerceIn(32, 1280)
             val oh = (ow.toLong() * v.height / v.width).toInt().coerceIn(18, 1280)
-            val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
             when (v) {
                 is TextureView -> {
                     if (!v.isAvailable) return GrabResult(null, "the video surface isn't ready")
+                    val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
                     v.getBitmap(out)
                     GrabResult(out)
                 }
                 is SurfaceView -> {
                     if (!v.holder.surface.isValid) return GrabResult(null, "the video surface isn't ready")
+                    val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
                     // On a timeout the bitmap is left to the garbage collector: the copy may still be writing to it.
                     val code = withTimeoutOrNull(1_500L) { copy(v, out) } ?: return GrabResult(null, "the picture didn't arrive in time")
-                    if (code == 0) GrabResult(out) else GrabResult(null, copyError(code))
+                    if (code == 0) {
+                        GrabResult(out)
+                    } else {
+                        // The copy has finished (it reported a result), so nothing writes to the bitmap any more.
+                        out.recycle()
+                        GrabResult(null, copyError(code))
+                    }
                 }
                 else -> GrabResult(null, "no video surface found")
             }
