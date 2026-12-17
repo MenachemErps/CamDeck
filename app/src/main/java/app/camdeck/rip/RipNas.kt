@@ -19,6 +19,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.OutputStream
 import java.util.EnumSet
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -46,6 +47,10 @@ import java.util.concurrent.TimeUnit
  * Because of that, a connection whose other end went away without saying so (the NAS restarted, the Wi-Fi moved to another access
  * point) still looks open; only its requests time out. [connectionLost] therefore counts a timeout as a lost connection too (review
  * pass 9), so the copy connects again instead of failing song after song until it gives up.
+ *
+ * Test (Dec 17): the test file has a name of its own (a short random one) and nothing is deleted before it is written. It used to delete a
+ * file called ".camdeck-write-test" first, which was only ever CamDeck's own leftover, but a delete of something that was already there
+ * is not something a test should do. If a test is cut off, its small file stays under its own name and is harmless.
  */
 object RipNas {
     class Link(private val client: SMBClient, val conn: Connection, val session: Session, val disk: DiskShare) : Closeable {
@@ -220,13 +225,16 @@ object RipNas {
     /** The size the server reports for a finished file. */
     fun sizeOf(disk: DiskShare, path: String): Long = disk.getFileInformation(path).standardInformation.endOfFile
 
-    /** Connects with these details and writes and removes a tiny file, so a read-only login is caught before a rip begins. */
+    /**
+     * Connects with these details and writes and removes a tiny file, so a read-only login is caught before a rip begins. The file has a name
+     * of its own, so nothing that is already in the folder is deleted or replaced ([write] never overwrites a finished file: it renames without
+     * replacing, and a name that is taken fails the test with the server's answer).
+     */
     suspend fun test(d: RipDest, pw: CharArray): String = withContext(Dispatchers.IO) {
         try {
             connect(d, pw).use { link ->
                 if (d.folder.isNotBlank()) ensureDir(link.disk, d.folder)
-                val probe = join(d.folder, ".camdeck-write-test")
-                if (link.disk.fileExists(probe)) link.disk.rm(probe)
+                val probe = join(d.folder, ".camdeck-write-test-" + UUID.randomUUID().toString().take(12))
                 write(link.disk, probe, { false }) { it.write("CamDeck write test".toByteArray()) }
                 link.disk.rm(probe)
             }
