@@ -25,6 +25,10 @@ object CleartextRule {
         }
     }
 
+    fun requireAllowed(url: String) {
+        if (!allowed(url)) throw IOException("Plain http to an internet address isn't allowed; https is needed.")
+    }
+
     fun isHomeHost(rawHost: String): Boolean {
         val host = rawHost.trim().trim('[', ']').lowercase().trimEnd('.')
         if (host.isEmpty()) return false

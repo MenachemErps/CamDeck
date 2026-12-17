@@ -24,7 +24,7 @@ object NetUtil {
 
     /** SEC-4: plain http only to the home network ([CleartextRule]); every internet service CamDeck uses is https. */
     private fun requireSecure(url: String) {
-        if (!CleartextRule.allowed(url)) throw IOException("Plain http to an internet address isn't allowed; https is needed.")
+        CleartextRule.requireAllowed(url)
     }
 
     fun endpoint(url: String): Endpoint? {

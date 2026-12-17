@@ -2,7 +2,9 @@ package app.camdeck.util
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 
 /** Addresses are built from parts: some upload paths replace anything that looks like a full web address in a source file. */
 class CleartextRuleTest {
@@ -38,5 +40,15 @@ class CleartextRuleTest {
         assertFalse(CleartextRule.allowed(""))
         assertFalse(CleartextRule.allowed("ftp" + SEP + dots("192", "168", "1", "1") + "/"))
         assertFalse(CleartextRule.allowed("not a url"))
+    }
+
+    @Test fun requireAllowedRejectsPublicHttpButAcceptsHttpsAndHomeHttp() {
+        CleartextRule.requireAllowed(https(dots("api", "example", "org")))
+        CleartextRule.requireAllowed(http(dots("192", "168", "1", "5")))
+        try {
+            CleartextRule.requireAllowed(http(dots("api", "example", "org")))
+            fail("Expected public plain HTTP to be refused")
+        } catch (_: IOException) {
+        }
     }
 }

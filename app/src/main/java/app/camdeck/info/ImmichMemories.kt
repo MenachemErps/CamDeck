@@ -11,6 +11,7 @@ import app.camdeck.data.AppSettings
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.HebChange
 import app.camdeck.data.Prefs
+import app.camdeck.util.CleartextRule
 import app.camdeck.util.EventLog
 import app.camdeck.util.HttpException
 import app.camdeck.util.NetBudget
@@ -713,6 +714,7 @@ object ImmichMemories {
     }
 
     private fun open(url: String, key: String, timeoutMs: Int): HttpURLConnection {
+        CleartextRule.requireAllowed(url)
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 10_000
         c.readTimeout = timeoutMs
