@@ -228,7 +228,7 @@ private fun KenBurns(p: ImmichMemories.Photo, seconds: Int) {
         if (p.isVideo) Row(Modifier.align(Alignment.TopStart).padding(12.dp).background(Color(0xB3000000), RoundedCornerShape(50))
             .padding(horizontal = 10.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.PlayArrow, null, Modifier.size(14.dp), tint = Color.White)
-            Text("Video still", color = Color.White, style = MaterialTheme.typography.labelSmall)
+            Text("Video", color = Color.White, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -266,6 +266,8 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     var playing by remember { mutableStateOf(false) }
     var showStrip by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
+    // The id of the video that is downloading or playing, so the slideshow doesn't move on in the middle of it.
+    var busyVideo by remember { mutableStateOf<String?>(null) }
     var confirmHide by remember { mutableStateOf<String?>(null) }
     remember { PhotoLabelPrefs.load(); PhotoSourcePrefs.load(); true }
     val labelsOn by PhotoLabelPrefs.on.collectAsState()
@@ -278,8 +280,8 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
         ImmichMemories.warm(context, (1..2).mapNotNull { photos.getOrNull((pager.currentPage + it) % photos.size)?.id })
         if (showStrip) strip.animateScrollToItem((pager.currentPage - 3).coerceIn(0, photos.lastIndex))
     }
-    LaunchedEffect(playing, pager.currentPage, photos.size, x.immichSlideSec) {
-        if (!playing || photos.size < 2) return@LaunchedEffect
+    LaunchedEffect(playing, pager.currentPage, photos.size, x.immichSlideSec, busyVideo) {
+        if (!playing || photos.size < 2 || busyVideo != null) return@LaunchedEffect
         delay(x.immichSlideSec.coerceIn(4, 60) * 1000L)
         pager.animateScrollToPage((pager.currentPage + 1) % photos.size)
     }
@@ -305,7 +307,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(headline(cur), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val sub = listOf(takenText(cur), cur.place, if (cur.isVideo) "Video still" else "")
+                            val sub = listOf(takenText(cur), cur.place, if (cur.isVideo) "Video" else "")
                                 .filter { it.isNotBlank() }.joinToString(" \u00B7 ")
                             if (sub.isNotBlank()) Text(sub, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -352,7 +354,13 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
                         HorizontalPager(state = pager, userScrollEnabled = !zoomed,
                             key = { photos.getOrNull(it)?.id ?: it }, modifier = Modifier.fillMaxSize()) { pg ->
                             photos.getOrNull(pg)?.let { p ->
-                                ZoomablePhoto(p, onTap = { showStrip = !showStrip }, onZoom = { z -> if (pg == pager.currentPage) zoomed = z })
+                                if (p.isVideo) VideoPage(
+                                    p, current = pg == pager.currentPage,
+                                    onTap = { showStrip = !showStrip },
+                                    onBusy = { id, busy -> if (busy) busyVideo = id else if (busyVideo == id) busyVideo = null },
+                                    still = { VideoStill(p, onTap = { showStrip = !showStrip }) },
+                                )
+                                else ZoomablePhoto(p, onTap = { showStrip = !showStrip }, onZoom = { z -> if (pg == pager.currentPage) zoomed = z })
                             }
                         }
                     }
@@ -403,6 +411,17 @@ private fun StripThumb(p: ImmichMemories.Photo, current: Boolean, label: String?
         if (label != null) Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.TopStart).background(Color(0xB3000000), RoundedCornerShape(bottomEnd = 8.dp))
                 .padding(horizontal = 5.dp, vertical = 1.dp))
+    }
+}
+
+/** A video's still picture, fitted in its area (no zoom: a video page has nothing to pan). A tap shows or hides the thumbnail strip. */
+@Composable
+private fun VideoStill(p: ImmichMemories.Photo, onTap: () -> Unit) {
+    val bmp = rememberPhoto(p.id, 2048)
+    Box(Modifier.fillMaxSize().pointerInput(p.id) { detectTapGestures(onTap = { onTap() }) }, contentAlignment = Alignment.Center) {
+        val b = bmp
+        if (b == null) CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
+        else Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
     }
 }
 
@@ -733,7 +752,7 @@ fun ImmichSettings() {
             } + if (st.status.isNotBlank()) "\n" + st.status else "", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             TextButton(onClick = { scope.launch { ImmichMemories.refresh(context, force = true) } }, enabled = !st.loading) { Text("Refresh now") }
         }
-        Hint("Photos are cached after the first download. Tap a photo to open the viewer, then swipe or pinch to zoom. Tap the photo to hide or show the thumbnails. Videos show as still pictures.")
+        Hint("Photos are cached after the first download. Tap a photo to open the viewer, then swipe or pinch to zoom. Tap the photo to hide or show the thumbnails. A video shows its picture; open it in the viewer and tap play (short videos only, played without sound until you tap the speaker).")
     }
     SectionHeader("Home screen")
     SettingsCard {
