@@ -117,7 +117,8 @@ data class ZemerNasConfig(
 
 /**
  * Copies the songs Zemer has downloaded on this tablet (its `Music/Zemer` folder, Android's shared music storage) to the NAS, as
- * `<folder>\<album artist>\<album>\NN Title.ext` with a `cover.jpg` in each album folder ([ZemerNasPlan]). Off until switched on.
+ * `<folder>\<album artist>\<album>\NN Title.ext` with a `cover.jpg` in each album folder ([ZemerNasPlan]). MediaStore rows whose files
+ * can no longer be opened are skipped. Off until switched on.
  *
  * Safe by design:
  *  - every file is written by [RipNas.write] (a `.part` file, the server's size checked, then renamed), then read back from the NAS
@@ -748,9 +749,14 @@ object ZemerNasCopy {
      * Zemer's downloads, from Android's music list, each with the artist and album folder Zemer saved it in ([ZemerNasPlan.zemerFolders]).
      * Empty when there is no permission or nothing there. Never throws.
      */
-    fun localSongs(context: Context): List<LocalSong> {
-        if (!MusicPlayer.hasAudioPermission(context)) return emptyList()
+    private data class LocalSongScan(val result: ZemerNasSource.Result, val listingError: String? = null)
+
+    fun localSongs(context: Context): List<LocalSong> = scanLocalSongs(context).result.songs
+
+    private fun scanLocalSongs(context: Context): LocalSongScan {
+        if (!MusicPlayer.hasAudioPermission(context)) return LocalSongScan(ZemerNasSource.Result(emptyList(), 0), "permission")
         val out = ArrayList<LocalSong>()
+        var listingError: String? = null
         try {
             val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -766,7 +772,9 @@ object ZemerNasCopy {
             } else {
                 "${MediaStore.MediaColumns.DATA} LIKE ?" to arrayOf("%/Music/Zemer/%")
             }
-            context.contentResolver.query(uri, proj, sel, args, null)?.use { c ->
+            val cursor = context.contentResolver.query(uri, proj, sel, args, null)
+                ?: throw IOException("MediaStore returned no Zemer download list")
+            cursor.use { c ->
                 while (c.moveToNext()) {
                     val size = c.getLong(7)
                     if (size <= 0) continue
@@ -788,9 +796,64 @@ object ZemerNasCopy {
                 }
             }
         } catch (e: Exception) {
+            listingError = e.javaClass.simpleName
             EventLog.log(TAG, "Couldn't list Zemer's downloads: " + e.javaClass.simpleName)
         }
-        return out
+        var accessProblemLogged = false
+        val result = ZemerNasSource.available(out) { id ->
+            try {
+                context.contentResolver.openFileDescriptor(contentUri(id), "r")?.use { true } ?: false
+            } catch (e: IOException) {
+                false
+            } catch (e: SecurityException) {
+                if (!accessProblemLogged) {
+                    accessProblemLogged = true
+                    EventLog.log(TAG, "Couldn't open a listed Zemer download: " + e.javaClass.simpleName)
+                }
+                false
+            }
+        }
+        if (result.unavailable > 0) {
+            EventLog.log(TAG, "Skipped ${result.unavailable} Zemer download(s) whose files could not be opened")
+        }
+        return LocalSongScan(result, listingError)
+    }
+
+    /** Re-reads the Zemer downloads and checks that every listed file can still be opened. Does not connect to or change the NAS. */
+    suspend fun refreshDownloads(context: Context): String = withContext(Dispatchers.IO) {
+        load()
+        if (!runLock.tryLock()) return@withContext "A copy is running right now. Try again when it has finished."
+        try {
+            val app = context.applicationContext
+            if (!MusicPlayer.hasAudioPermission(app)) {
+                return@withContext "Allow CamDeck to access audio files before refreshing Zemer downloads."
+            }
+            val scan = scanLocalSongs(app)
+            if (scan.listingError != null) {
+                return@withContext "Couldn't refresh Zemer downloads. Check CamDeck's audio-file access and try again."
+            }
+            val l = ledger()
+            val forgotten = l.forgetMissing(scan.result.songs.mapTo(HashSet()) { it.id })
+            if (forgotten > 0) saveLedger(l)
+            updateCounts(scan.result.songs)
+            val count = scan.result.songs.size
+            val inaccessible = scan.result.unavailable
+            val parts = ArrayList<String>()
+            parts += if (count == 0 && inaccessible == 0) "No Zemer downloads found."
+                else "Refreshed Zemer downloads: found $count accessible song(s)."
+            if (inaccessible > 0) {
+                parts += "Skipped $inaccessible file(s) Android still lists but CamDeck couldn't open."
+            }
+            if (forgotten > 0) {
+                parts += "Forgot copy history for $forgotten removed song(s); existing NAS files were left untouched."
+            }
+            val text = parts.joinToString(" ")
+            EventLog.log(TAG, text)
+            set(text)
+            text
+        } finally {
+            runLock.unlock()
+        }
     }
 
     private fun contentUri(id: Long): Uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
@@ -1612,7 +1675,10 @@ object ZemerNasCopy {
     }
 
     private fun refreshNow(app: Context) {
-        val songs = localSongs(app)
+        updateCounts(localSongs(app))
+    }
+
+    private fun updateCounts(songs: List<LocalSong>) {
         val l = ledger()
         _status.value = _status.value.copy(
             onTablet = songs.size, copied = songs.count { l.onNas(it) }, deletable = songs.count { l.mayDelete(it) },

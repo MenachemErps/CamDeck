@@ -75,4 +75,14 @@ class ZemerNasPlanTest {
         l.prune(setOf(3L))
         assertEquals(setOf(1L, 3L), l.entries.keys)
     }
+
+    @Test fun refreshedDownloadListForgetsAllMissingHistory() {
+        val l = ZemerNasPlan.Ledger()
+        l.put(song(1, "A"), "p1", true)
+        l.put(song(2, "B"), "p2", false)
+        l.put(song(3, "C"), "p3", true)
+
+        assertEquals(2, l.forgetMissing(setOf(3L)))
+        assertEquals(setOf(3L), l.entries.keys)
+    }
 }
