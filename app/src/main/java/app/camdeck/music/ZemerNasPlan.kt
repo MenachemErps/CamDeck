@@ -211,6 +211,13 @@ object ZemerNasPlan {
             map.keys.retainAll { it in present || map[it]?.verified == true }
         }
 
+        /** Forgets every ledger entry whose song is no longer in the refreshed Zemer download list. */
+        fun forgetMissing(present: Set<Long>): Int {
+            val before = map.size
+            map.keys.retainAll { it in present }
+            return before - map.size
+        }
+
         fun toJson(): String {
             val a = JSONArray()
             for ((id, e) in map) {

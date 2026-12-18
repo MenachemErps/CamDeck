@@ -92,6 +92,8 @@ fun ZemerNasSettings() {
     // Check the NAS for missing songs: what it found, and whether it is asking right now.
     var recheckMsg by remember { mutableStateOf("") }
     var rechecking by remember { mutableStateOf(false) }
+    var refreshingDownloads by remember { mutableStateOf(false) }
+    var refreshDownloadsMsg by remember { mutableStateOf("") }
     // Add covers to MP3s that have none: the question first, whether it is running, and what it did.
     var askCovers by remember { mutableStateOf(false) }
     var addingCovers by remember { mutableStateOf(false) }
@@ -146,6 +148,24 @@ fun ZemerNasSettings() {
                 EventLog.log("ZemerNAS", "NAS recheck failed: " + e.javaClass.simpleName)
             } finally {
                 rechecking = false
+            }
+        }
+    }
+    fun refreshDownloads() {
+        if (refreshingDownloads || st.running) return
+        refreshingDownloads = true
+        refreshDownloadsMsg = "Checking Zemer downloads\u2026"
+        AppState.touch()
+        scope.launch {
+            try {
+                refreshDownloadsMsg = ZemerNasCopy.refreshDownloads(context)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                refreshDownloadsMsg = "Couldn't refresh Zemer downloads (" + e.javaClass.simpleName + ")."
+                EventLog.log("ZemerNAS", "Download refresh failed: " + e.javaClass.simpleName)
+            } finally {
+                refreshingDownloads = false
             }
         }
     }
@@ -253,6 +273,10 @@ fun ZemerNasSettings() {
                     color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
                 )
             }
+            OutlinedButton(enabled = !st.running && !refreshingDownloads, onClick = { refreshDownloads() }) {
+                Text(if (refreshingDownloads) "Refreshing\u2026" else "Refresh Zemer downloads")
+            }
+            if (refreshDownloadsMsg.isNotBlank()) Text(refreshDownloadsMsg, color = cs.onSurfaceVariant, style = note)
             if (st.text.isNotBlank()) Text(st.text, color = cs.onSurfaceVariant, style = note)
             // Songs held back because no MP3 could be made of them: they stay on the tablet, and can be tried again.
             if (cfg.mp3 && !cfg.oggFallback && st.noMp3 > 0) {
@@ -340,7 +364,8 @@ fun ZemerNasSettings() {
             }
         }
         Hint(
-            "Songs go to Folder \\ Album artist \\ Album \\ 01 Title.ogg (or 01 Title.mp3 with Convert to MP3 on), with cover.jpg in each album folder (the picture inside a song, or the " +
+            "Refresh Zemer downloads checks the current MediaStore list and skips files that Android still lists but CamDeck can no longer open. It doesn't remove anything from the NAS. " +
+                "Songs go to Folder \\ Album artist \\ Album \\ 01 Title.ogg (or 01 Title.mp3 with Convert to MP3 on), with cover.jpg in each album folder (the picture inside a song, or the " +
                 "cover CamDeck already has for that album in Zemer). A song without an album artist gets the main artist of its album, so a " +
                 "guest song stays in its album's folder. Each file is written under a temporary name, renamed only when the NAS " +
                 "kept every byte, then read back and compared. A file already on the NAS is never overwritten. One file at a time, slowed " +
