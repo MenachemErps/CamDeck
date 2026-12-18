@@ -19,6 +19,7 @@ class ImmichReadOnlyTest {
         "/api/api-keys/me",
         "/api/search/metadata",
         "/api/assets/{}/thumbnail",
+        "/api/assets/{}/video/playback",
     )
 
     private fun source(name: String): String {
