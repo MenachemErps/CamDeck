@@ -1,6 +1,5 @@
 package app.camdeck.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -129,9 +128,11 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                         }
                                     }
                                 }
-                                if (sketch) Image(
-                                    painterResource(R.drawable.parsha_vayechi_sketch),
-                                    contentDescription = "Vayechi: Yaakov blessing Ephraim and Menashe",
+                                if (sketch) ParshaArtwork(
+                                    painter = painterResource(R.drawable.parsha_vayechi_sketch),
+                                    parsha = ParshaSketchTrial.PARSHA,
+                                    readingDate = ParshaSketchTrial.readingDate,
+                                    description = "Vayechi: Yaakov blessing Ephraim and Menashe",
                                     modifier = Modifier.width(sketchWidth).height(sketchHeight)
                                 )
                                 if (s.showHebrewDate) ShrinkToFit { GridClockTorahAction(clock, stacked = true) }
