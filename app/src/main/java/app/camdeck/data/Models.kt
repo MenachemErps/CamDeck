@@ -286,6 +286,7 @@ data class AppSettings(
     val monthListCandles: Boolean = true,             // candle lighting / havdalah in that list
     val monthCompactHeader: Boolean = true,           // no month title when the clock already shows the date
     val hebrewDateHebrew: Boolean = false,            // Hebrew date in Hebrew letters
+    val artwork: ArtworkOptions = ArtworkOptions(),
     val clockShowParsha: Boolean = true,              // parsha + today's holiday next to the date
     val zFeedOverlay: Boolean = true,                 // zmanim drawn over the bottom of the video
     val hebChange: HebChange = HebChange.SHKIAH,
@@ -340,6 +341,7 @@ data class AppSettings(
         o.put("cardHeights", intMapToJson(cardHeights)).put("cardWidths", intMapToJson(cardWidths))
         o.put("monthShowList", monthShowList).put("monthListCandles", monthListCandles)
         o.put("monthCompactHeader", monthCompactHeader).put("hebrewDateHebrew", hebrewDateHebrew)
+        o.put("artwork", artwork.toJson())
         o.put("clockShowParsha", clockShowParsha).put("zFeedOverlay", zFeedOverlay)
         o.put("hebChange", hebChange.name).put("hebNightLabel", hebNightLabel).put("homeReturnSec", homeReturnSec)
         o.put("customEvents", JSONArray().also { a -> customEvents.forEach { a.put(it.toJson()) } })
@@ -436,6 +438,7 @@ data class AppSettings(
                 monthListCandles = o.optBoolean("monthListCandles", d.monthListCandles),
                 monthCompactHeader = o.optBoolean("monthCompactHeader", d.monthCompactHeader),
                 hebrewDateHebrew = o.optBoolean("hebrewDateHebrew", d.hebrewDateHebrew),
+                artwork = ArtworkOptions.fromJson(o.optJSONObject("artwork")),
                 clockShowParsha = o.optBoolean("clockShowParsha", d.clockShowParsha),
                 zFeedOverlay = o.optBoolean("zFeedOverlay", d.zFeedOverlay),
                 hebChange = enumOr(o.optString("hebChange"), d.hebChange),

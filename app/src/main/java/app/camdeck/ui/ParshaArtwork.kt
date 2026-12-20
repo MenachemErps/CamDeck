@@ -29,7 +29,8 @@ internal data class ParshaArtworkRequest(
     val readingDate: LocalDate,
     val widthPx: Int,
     val heightPx: Int,
-    val density: Float
+    val density: Float,
+    val isParsha: Boolean = true
 ) {
     val widthDp: Float get() = widthPx / density
     val heightDp: Float get() = heightPx / density
@@ -37,7 +38,7 @@ internal data class ParshaArtworkRequest(
 
     /** Provider-neutral prompt. The provider can choose its closest supported output size and fit it to the slot. */
     fun prompt(): String =
-        "Illustrate the Torah portion $parsha as an artistic white ink line drawing in the style of a traditional Orthodox Jewish parsha sefer. " +
+        "Illustrate ${if (isParsha) "the Torah portion" else "the Jewish occasion"} $parsha as an artistic white ink line drawing in the style of a traditional Orthodox Jewish parsha sefer. " +
             "The target display area is ${widthPx} by ${heightPx} pixels (width:height ${widthPx}:${heightPx}). " +
             "Compose the entire scene for this exact aspect ratio, with generous clear margins. " +
             "Pure white strokes only on a transparent background; no colored or opaque background, text or border. " +
@@ -45,9 +46,9 @@ internal data class ParshaArtworkRequest(
             "and avoid imagery associated with other faiths. Keep the silhouettes legible at small display sizes."
 
     companion object {
-        fun measured(parsha: String, readingDate: LocalDate, widthPx: Int, heightPx: Int, density: Float): ParshaArtworkRequest? {
+        fun measured(parsha: String, readingDate: LocalDate, widthPx: Int, heightPx: Int, density: Float, isParsha: Boolean = true): ParshaArtworkRequest? {
             if (parsha.isBlank() || widthPx <= 0 || heightPx <= 0 || !density.isFinite() || density <= 0f) return null
-            return ParshaArtworkRequest(parsha, readingDate, widthPx, heightPx, density)
+            return ParshaArtworkRequest(parsha, readingDate, widthPx, heightPx, density, isParsha)
         }
     }
 }
@@ -72,12 +73,14 @@ internal fun ParshaArtwork(
     parsha: String,
     readingDate: LocalDate,
     description: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    opacity: Float = 1f,
+    isParsha: Boolean = true
 ) {
     var measured by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current.density
-    val request = remember(parsha, readingDate, measured, density) {
-        ParshaArtworkRequest.measured(parsha, readingDate, measured.width, measured.height, density)
+    val request = remember(parsha, readingDate, measured, density, isParsha) {
+        ParshaArtworkRequest.measured(parsha, readingDate, measured.width, measured.height, density, isParsha)
     }
     DisposableEffect(request) {
         ParshaArtworkSlot.publish(request)
@@ -88,6 +91,7 @@ internal fun ParshaArtwork(
         contentDescription = description,
         modifier = modifier.onSizeChanged { measured = it },
         contentScale = ContentScale.Fit,
+        alpha = opacity.coerceIn(0f, 1f),
         colorFilter = ColorFilter.tint(Color.White)
     )
 }
