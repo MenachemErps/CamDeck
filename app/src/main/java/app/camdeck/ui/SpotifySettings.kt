@@ -48,20 +48,15 @@ fun SpotifySettings() {
         if (settings.pin.isBlank()) {
             Hint("Set a Settings PIN in Settings → Always on → Pin & lock before managing Spotify.")
         } else {
+            SpotifySetupGuide()
+            ThinDivider()
+            SectionHeader("Manage")
             SwitchRow("Spotify", "Adds a Spotify tab to the music player", cfg.enabled) {
                 AppState.touch()
                 SpotifyPrefs.update { old -> old.copy(enabled = it) }
             }
             ThinDivider()
-            ClientIdField()
-            ThinDivider()
-            SignInButtons()
-            ThinDivider()
-            DevicePicker()
-            ThinDivider()
             ApprovedArtistsList()
-            ThinDivider()
-            AddArtistCard()
             Hint("Anyone with this account can still start songs from the Spotify app on this tablet. CamDeck pauses anything not approved within a couple of seconds, but can't hide the Spotify app's own screen or notifications.")
         }
     }
@@ -69,7 +64,7 @@ fun SpotifySettings() {
 
 /** Public client ID, not a secret; every edit is saved trimmed. Clipboard contents are never logged. */
 @Composable
-private fun ClientIdField() {
+internal fun ClientIdField() {
     val context = LocalContext.current
     val cfg by SpotifyPrefs.config.collectAsState()
     var draft by remember(cfg.clientId) { mutableStateOf(cfg.clientId) }
@@ -104,11 +99,10 @@ private fun ClientIdField() {
 
 /** Sign-in is delegated to the external browser; only fixed errors appear here. */
 @Composable
-private fun SignInButtons() {
+internal fun SignInButtons(onAction: () -> Unit) {
     val context = LocalContext.current
     val cfg by SpotifyPrefs.config.collectAsState()
     val login by SpotifyAuth.login.collectAsState()
-    val problem by SpotifyAuth.problem.collectAsState()
     var message by remember(login) { mutableStateOf<String?>(null) }
     val signedIn = login == SpotifyAuth.Login.SIGNED_IN
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -116,32 +110,33 @@ private fun SignInButtons() {
             style = MaterialTheme.typography.bodyLarge)
         OutlinedButton(onClick = {
             AppState.touch()
+            onAction()
             message = SpotifyAuth.begin(context)
         }, enabled = SpotifySetup.isClientId(cfg.clientId), modifier = Modifier.heightIn(min = 48.dp)) { Text("Sign in") }
         if (signedIn) {
             Spacer(Modifier.width(8.dp))
             OutlinedButton(onClick = {
                 AppState.touch()
+                onAction()
                 SpotifyAuth.signOut(context)
                 message = null
             }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Sign out") }
         }
     }
     message?.let { Hint(it) }
-    SpotifySetup.helpFor(problem).takeIf { it.isNotBlank() }?.let { Hint(it) }
     Hint("If Spotify's page says 'Invalid redirect URI', the address in your Spotify app doesn't match. Copy it again from step 4 of the instructions.")
 }
 
 /** Only a device explicitly selected by the admin is saved; never send a command from the picker. */
 @Composable
-private fun DevicePicker() {
+internal fun DevicePicker(onAction: () -> Unit) {
     val cfg by SpotifyPrefs.config.collectAsState()
     val login by SpotifyAuth.login.collectAsState()
-    key(cfg.clientId, login) { DeviceControls(login == SpotifyAuth.Login.SIGNED_IN) }
+    key(cfg.clientId, login) { DeviceControls(login == SpotifyAuth.Login.SIGNED_IN, onAction) }
 }
 
 @Composable
-private fun DeviceControls(signedIn: Boolean) {
+private fun DeviceControls(signedIn: Boolean, onAction: () -> Unit) {
     val context = LocalContext.current
     val cfg by SpotifyPrefs.config.collectAsState()
     val scope = rememberCoroutineScope()
@@ -153,6 +148,7 @@ private fun DeviceControls(signedIn: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedButton(onClick = {
             AppState.touch()
+            onAction()
             busy = true
             devices = emptyList()
             message = null
@@ -167,7 +163,8 @@ private fun DeviceControls(signedIn: Boolean) {
                     val problem = if (code == 200 && devices.isEmpty()) Problem.NO_DEVICE
                         else SpotifySetup.problemFromCode("devices", code, "")
                     SpotifyAuth.reportProblem(problem)
-                    message = SpotifySetup.helpFor(problem).ifBlank { if (code == 200) null else "Couldn't find devices. Try again." }
+                    // The guide places known problems under their own rows.
+                    message = if (problem == Problem.NONE && code != 200) "Couldn't find devices. Try again." else null
                 } finally { busy = false }
             }
         }, enabled = signedIn && !busy, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -242,7 +239,7 @@ private fun ApprovedArtistPicture(uri: String) {
 
 /** Artist searches and their unapproved results live only in this settings composable, not in saved state. */
 @Composable
-private fun AddArtistCard() {
+internal fun AddArtistCard() {
     val cfg by SpotifyPrefs.config.collectAsState()
     val login by SpotifyAuth.login.collectAsState()
     key(cfg.clientId, login) { ArtistControls(login == SpotifyAuth.Login.SIGNED_IN) }
