@@ -550,7 +550,8 @@ object ProtectEvents {
     /** Milliseconds since [t0] (a System.nanoTime() reading), for the detailed log. */
     private fun ms(t0: Long): Long = (System.nanoTime() - t0) / 1_000_000L
 
-    private fun client(cfg: ProtectConfig): OkHttpClient {
+    /** Also used by [ProtectClips] for its own, separate client (made with this, then changed for a long download). */
+    internal fun client(cfg: ProtectConfig): OkHttpClient {
         val b = OkHttpClient.Builder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -571,7 +572,7 @@ object ProtectEvents {
     }
 
     /** Lets go of a client made by [client]: its threads stop and its idle connections close. Never throws. */
-    private fun release(c: OkHttpClient?) {
+    internal fun release(c: OkHttpClient?) {
         if (c == null) return
         try {
             c.dispatcher.executorService.shutdown()

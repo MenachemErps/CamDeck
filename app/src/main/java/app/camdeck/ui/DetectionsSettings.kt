@@ -80,6 +80,12 @@ fun DetectionsSettings(s: AppSettings) {
         Text("The strip", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
         DetectionStripSettings()
     }
+    if (cfg.enabled) {
+        SettingsCard {
+            Text("Video clips", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            ClipSettings()
+        }
+    }
     SettingsCard {
         Text("One visit, several pictures", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
         DetectionGroupSettings()
