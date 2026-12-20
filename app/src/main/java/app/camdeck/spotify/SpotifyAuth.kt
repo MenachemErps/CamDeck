@@ -206,6 +206,21 @@ object SpotifyAuth {
     }
 
     /**
+     * Spotify answered 401 to [rejected]: gets another token. The refresh happens at most once for any number of callers that were
+     * refused with the same token (one refresh at a time; a caller that waited uses the token the first one got). The rejected token is
+     * forgotten first, so a refresh that fails doesn't leave it in memory to be used again. Returns null when nobody is signed in, the
+     * login is gone or Spotify can't be reached.
+     */
+    suspend fun refreshAfterRejected(rejected: String): String? =
+        refreshLock.withLock {
+            if (accessTokenValue == rejected) {
+                accessTokenValue = null
+                accessExpiresAtMs = 0L
+            }
+            freshToken() ?: refreshNow()
+        }
+
+    /**
      * Refreshes the token quietly when less than five minutes are left, so a tap never waits for a refresh. The poll loop calls this
      * every cycle. After a failure it does nothing for a few seconds. Does nothing when nobody is signed in.
      */
