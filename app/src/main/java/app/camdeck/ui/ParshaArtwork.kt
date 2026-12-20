@@ -1,8 +1,16 @@
 package app.camdeck.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -15,6 +23,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.time.LocalDate
@@ -75,7 +87,8 @@ internal fun ParshaArtwork(
     description: String,
     modifier: Modifier = Modifier,
     opacity: Float = 1f,
-    isParsha: Boolean = true
+    isParsha: Boolean = true,
+    previewBackground: Color? = null
 ) {
     var measured by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current.density
@@ -86,12 +99,36 @@ internal fun ParshaArtwork(
         ParshaArtworkSlot.publish(request)
         onDispose { ParshaArtworkSlot.clear(request) }
     }
+    var showPreview by remember(parsha, readingDate) { mutableStateOf(false) }
+    val artworkModifier = if (previewBackground != null) modifier.clickable(onClickLabel = "Enlarge illustration") {
+        showPreview = true
+    } else modifier
     Image(
         painter = painter,
         contentDescription = description,
-        modifier = modifier.onSizeChanged { measured = it },
+        modifier = artworkModifier.onSizeChanged { measured = it },
         contentScale = ContentScale.Fit,
         alpha = opacity.coerceIn(0f, 1f),
         colorFilter = ColorFilter.tint(Color.White)
     )
+    if (showPreview && previewBackground != null) {
+        LaunchedEffect(Unit) {
+            delay(15_000L)
+            showPreview = false
+        }
+        Dialog(onDismissRequest = { showPreview = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(0.88f)
+                    .clickable(onClickLabel = "Close illustration") { showPreview = false },
+                shape = MaterialTheme.shapes.extraLarge,
+                color = previewBackground,
+                contentColor = Color.White
+            ) {
+                // Separate image: never publish preview dimensions as the dashboard AI slot.
+                Image(painter = painter, contentDescription = description,
+                    modifier = Modifier.padding(12.dp).fillMaxWidth().aspectRatio(2.4f),
+                    contentScale = ContentScale.Fit, colorFilter = ColorFilter.tint(Color.White))
+            }
+        }
+    }
 }

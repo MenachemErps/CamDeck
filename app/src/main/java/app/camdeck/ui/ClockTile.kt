@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import app.camdeck.data.AppSettings
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.info.WeatherRepository
+import app.camdeck.info.TorahBits
 import kotlin.math.roundToInt
 
 /** Most calendar items shown beside the time; [ClockExtras.buildItems] already orders them by importance. */
@@ -92,11 +93,14 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             val hebSize = size(14, ClockText.HEBREW)
             val chipSize = ((if (inlineEvent) 11f else 12f) * ClockText.PARSHA.scale(x.textSizes)).sp
             val lineSize = (13f * ClockText.PARSHA.scale(x.textSizes)).sp
-            val sketchHeight = minOf(rowMin - 8.dp, 82.dp).coerceAtLeast(0.dp) * (s.artwork.size / 100f)
-            val defaultArtWidth = minOf(maxWidth * 0.27f, 188.dp) * (s.artwork.size / 100f)
-            val sketchWidthLimit = minOf(defaultArtWidth, sketchHeight * 2.4f)
+            val artScale = s.artwork.size / 100f
+            val legacySketchHeight = minOf(rowMin - 8.dp, 82.dp).coerceAtLeast(0.dp) * artScale
+            val defaultArtWidth = minOf(maxWidth * 0.27f, 188.dp) * artScale
+            // The adaptive illustration is limited by the actual row height, not an arbitrary width cap.
+            val idealArtHeight = (rowMin - 8.dp).coerceAtLeast(0.dp) * artScale
+            val idealArtWidth = idealArtHeight * 2.4f
             // Include measured date/time at their chosen font sizes (including system font scale),
-            // the widest Torah button, 4 gaps, divider and the clock's padding. Only then allocate art.
+            // the actual Torah button, 4 gaps, divider and the clock's padding. Only then allocate art.
             val density = LocalDensity.current
             val textMeasurer = rememberTextMeasurer()
             val textStyle = LocalTextStyle.current
@@ -107,7 +111,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                     maxLines = 1, softWrap = false)
                 return result.size.width / density.density
             }
-            val adaptive = if (s.artwork.adaptiveClock && inlineEvent && artworkEligible) {
+            val adaptive = if (s.artwork.adaptiveClock && artworkEligible) {
                 val timeWidth = width(clock.time, timeSize, true) +
                     if (clock.ampm.isNotEmpty()) width(clock.ampm, size(12, ClockText.TIME)) + 4f else 0f
                 val infoWidths = infoTexts.map { width(it, if (infoTexts.size == 1) lineSize else chipSize) +
@@ -116,12 +120,33 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                 val infoWidth = if (infoWidths.size > 1 && rowMin < 96.dp * font)
                     infoWidths.sum() + (infoWidths.size - 1) * 5f else infoWidths.maxOrNull() ?: 0f
                 val dateWidth = maxOf(width(clock.date, dateSize), width(hebrewLine, hebSize, true), infoWidth)
-                val chrome = timeWidth + dateWidth + TorahSingleIcon.value + 24f + 40f + 1f + 8f // rounding / font margin
-                AdaptiveClockPlan.choose((maxWidth - 22.dp).value, chrome, sketchWidthLimit.value,
-                    150f * font * ClockText.EVENTS.scale(x.textSizes))
+                val showKids by TorahBits.kidsButton.collectAsState()
+                val controlCount = 1 + (if (isVortDay(clock.today)) 1 else 0) + (if (showKids) 1 else 0)
+                val controlWidth = when (controlCount) { 1 -> TorahSingleIcon; 2 -> TorahPairIcon; else -> TorahTrioIcon }.value
+                val chrome = timeWidth + dateWidth + controlWidth + 20f + 32f + 1f + 8f // padding, gaps, divider, rounding
+                val available = (maxWidth - (if (inlineEvent) 22.dp else 16.dp)).value
+                val factor = ClockText.EVENTS.scale(x.textSizes)
+                val preview = clock.events.take(CompactClockEvents.MAX_PREVIEW)
+                val multiple = clock.events.size > 1
+                val metadataWidth = preview.maxOfOrNull { (day, ev) ->
+                    width(gridClockEventWhen(day, ev, s.use24h, clock.today), (11f * factor).sp)
+                } ?: 0f
+                val moreWidth = if (multiple) width("+${clock.events.size - 1} more", (11f * factor).sp) else 0f
+                val minimumEvent = if (inlineEvent)
+                    maxOf(104f * font * factor, maxOf(metadataWidth, moreWidth) + 22f) else 0f
+                val titleWidth = preview.maxOfOrNull { (_, ev) ->
+                    width(Bidi.ltrLine(ev.title), ((if (multiple) 12f else 14f) * factor).sp, true)
+                } ?: 0f
+                // Short events need only their natural width. Longer titles get more room, with a
+                // two-line single-event preview and tap-to-expand still available.
+                val preferredEvent = if (inlineEvent) maxOf(minimumEvent,
+                    minOf(titleWidth + 22f, available * 0.38f)) else 0f
+                AdaptiveClockPlan.choose(available, chrome, idealArtWidth.value,
+                    minimumEvent, minimumArt = 76f * artScale, preferredEvent = preferredEvent)
             } else null
-            val sketch = artworkEligible && (clock.events.isEmpty() || adaptive != null)
+            val sketch = artworkEligible && (if (s.artwork.adaptiveClock) adaptive != null else clock.events.isEmpty())
             val sketchWidth = adaptive?.artworkWidth?.dp ?: defaultArtWidth
+            val sketchHeight = if (adaptive != null) minOf(idealArtHeight, sketchWidth / 2.4f) else legacySketchHeight
             val compactEvents = s.artwork.adaptiveClock
             var showEvents by remember { mutableStateOf(false) }
             LaunchedEffect(clock.events.isEmpty(), compactEvents) {
@@ -144,8 +169,8 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                 }
                             }
                         } else {
-                            Row(Modifier.fillMaxHeight().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(Modifier.fillMaxHeight().padding(horizontal = if (adaptive != null) 10.dp else 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(if (adaptive != null) 8.dp else 10.dp)) {
                                 ShrinkToFit { ClockTime(clock, timeSize, size(12, ClockText.TIME)) }
                                 // Thin divider between the time and the date column.
                                 Box(Modifier.width(1.dp).fillMaxHeight(0.62f).background(timeColors.ink.copy(alpha = 0.25f)))
@@ -170,7 +195,8 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                             description = entry.name,
                                             modifier = Modifier.width(sketchWidth).height(sketchHeight),
                                             opacity = s.artwork.opacity / 100f,
-                                            isParsha = entry.category == "parsha" || entry.category == "combined_parsha"
+                                            isParsha = entry.category == "parsha" || entry.category == "combined_parsha",
+                                            previewBackground = timeColors.fill.compositeOver(colors.surfaceContainer)
                                         )
                                     }
                                 }

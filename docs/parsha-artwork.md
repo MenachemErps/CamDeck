@@ -11,8 +11,9 @@ Weekly portions, holidays and special dates are on by default; seasons, Shabbos 
 are opt-in. The clock must be wide enough, dark enough, have its Hebrew date and parsha line enabled,
 and have no update card in the way. Adaptive clock layout (on by default, switch off to restore the
 old split) measures the chosen text sizes and controls first, then widens the blue card to fit artwork
-on event days while reserving at least 150 dp (scaled for the event text and system font) for the event
-card. If there is no room for a meaningful illustration, the original split is used instead. It never
+on event days. The red card reserves its measured day/time and event text (at least 104 dp,
+scaled for the event text and system font); short events release unused width for the illustration.
+Artwork can use the full available clock height at its preserved 2.4:1 aspect ratio, including on event-free days. If there is no room for a meaningful illustration, the original split is used instead. It never
 changes the tile height or camera size. One event has its day/time above the title, and multiple events
 are compressed to short rows, as many as fit (at most four), with an accurate hidden count. Tapping
 the red card opens the entire scrollable event list, including long titles and locations. The narrow
@@ -36,3 +37,6 @@ extra permission is needed to display an image.
 The `ParshaArtworkSlot.request` still exposes the actual measured slot (pixels, density, dp,
 aspect ratio), selected subject and date for future AI integration. Its prompt now distinguishes
 a Torah portion from another occasion. The painter is independent of layout.
+
+Tap the clock illustration to open a larger, full-opacity preview. It closes after 15 seconds,
+or when tapped again, dismissed outside, or closed with Back. The preview does not publish a new AI slot size.

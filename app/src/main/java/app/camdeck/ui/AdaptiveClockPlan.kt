@@ -5,15 +5,20 @@ internal data class AdaptiveClockPlan(val clockWidth: Float, val eventWidth: Flo
     companion object {
         /**
          * Split the unused width without reducing the natural clock text/control allotment.
-         * Event takes ~32% wherever possible, and never less than its readability minimum.
-         * Artwork is the first thing reduced; if it would be too small the old split is used.
+         * Event width follows its measured content, never below the readability minimum.
+         * A zero event minimum and preference represent an event-free clock.
+         * If there isn't room for legible artwork, the caller uses the normal layout.
          */
         fun choose(available: Float, clockWithoutArt: Float, idealArt: Float,
-            minimumEvent: Float, minimumArt: Float = 76f): AdaptiveClockPlan? {
-            if (listOf(available, clockWithoutArt, idealArt, minimumEvent, minimumArt).any { !it.isFinite() || it <= 0f }) return null
+            minimumEvent: Float, minimumArt: Float = 76f,
+            preferredEvent: Float = available * 0.32f): AdaptiveClockPlan? {
+            if (listOf(available, clockWithoutArt, idealArt, minimumArt).any { !it.isFinite() || it <= 0f }) return null
+            if (!minimumEvent.isFinite() || minimumEvent < 0f || !preferredEvent.isFinite() || preferredEvent < 0f) return null
             if (idealArt < minimumArt || available < clockWithoutArt + minimumEvent + minimumArt) return null
-            val desiredEvent = maxOf(available * 0.32f, minimumEvent)
-            val event = minOf(desiredEvent, available - clockWithoutArt - minimumArt)
+            val desiredEvent = maxOf(preferredEvent, minimumEvent)
+            // Keep a useful illustration even for a long event title when room permits.
+            val protectedArt = maxOf(minimumArt, minOf(idealArt * 0.65f, available - clockWithoutArt - minimumEvent))
+            val event = minOf(desiredEvent, available - clockWithoutArt - protectedArt)
             val clock = available - event
             val artwork = minOf(idealArt, clock - clockWithoutArt)
             return AdaptiveClockPlan(clock, event, artwork)
