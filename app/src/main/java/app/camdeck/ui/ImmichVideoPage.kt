@@ -2,6 +2,7 @@ package app.camdeck.ui
 
 import android.content.ContextWrapper
 import android.net.Uri
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -128,13 +129,21 @@ internal fun VideoPage(
     LaunchedEffect(phase, active) { busyNow(p.id, phase == LOADING || (phase == PLAYING && active)) }
     DisposableEffect(p.id) { onDispose { busyNow(p.id, false) } }
 
-    LaunchedEffect(phase) {
-        if (phase != LOADING) return@LaunchedEffect
+    LaunchedEffect(phase, current) {
+        if (phase != LOADING || !current) return@LaunchedEffect
         written = 0L
         total = 0L
+        var lastUpdate = 0L
         val r = ImmichMemories.ensureVideo(context, p.id) { w, t ->
-            written = w
-            total = t
+            // Actual download progress counts as activity; a slow five-minute clip must not close the viewer.
+            // Throttle UI writes to avoid recomposing on each chunk. A stalled download still times out or can be cancelled.
+            val now = SystemClock.elapsedRealtime()
+            if (lastUpdate == 0L || now - lastUpdate >= 250L || (t > 0L && w >= t)) {
+                written = w
+                total = t
+                AppState.touch()
+                lastUpdate = now
+            }
         }
         val f = r.file
         if (f != null) {

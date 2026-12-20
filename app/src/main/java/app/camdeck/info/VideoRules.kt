@@ -15,10 +15,13 @@ object VideoRules {
     const val MAX_SECONDS = 300
 
     /** Largest single video file that is saved. */
-    const val MAX_BYTES = 120L * 1024 * 1024
+    const val MAX_BYTES = 600L * 1024 * 1024
 
-    /** All saved videos together (the whole picture folder is held to 300 MB by the picture cache). */
-    const val BUDGET_BYTES = 200L * 1024 * 1024
+    /** All saved videos together, separate from the 300 MiB still-picture cache. */
+    const val BUDGET_BYTES = 1024L * 1024 * 1024
+
+    /** Leave room for the tablet and its other features even when a video is large. */
+    const val FREE_RESERVE_BYTES = 256L * 1024 * 1024
 
     enum class Verdict { OK, TOO_BIG, NO_ROOM }
 
@@ -42,7 +45,10 @@ object VideoRules {
     }
 
     /** True when a video of [seconds] may be saved. 0 means unknown and passes; the size limit decides then. */
-    fun lengthOk(seconds: Int): Boolean = seconds <= MAX_SECONDS
+    fun lengthOk(seconds: Int): Boolean = seconds in 0..MAX_SECONDS
+
+    /** Revisit the same list after a duration or storage policy change instead of trusting an old preload marker. */
+    fun preloadMarker(listMarker: String): String = "$listMarker|$MAX_SECONDS|$MAX_BYTES|$BUDGET_BYTES|$FREE_RESERVE_BYTES"
 
     /**
      * [size] bytes of one video (the announced size, or how much has been written so far) against the limits, with
@@ -50,9 +56,13 @@ object VideoRules {
      */
     fun verdict(size: Long, usedByOthers: Long): Verdict = when {
         size > MAX_BYTES -> Verdict.TOO_BIG
-        size > 0 && usedByOthers + size > BUDGET_BYTES -> Verdict.NO_ROOM
+        size > 0 && usedByOthers > BUDGET_BYTES - size -> Verdict.NO_ROOM
         else -> Verdict.OK
     }
+
+    /** Whether the file or next chunk can be written without using the reserved free disk space. */
+    fun fitsFreeSpace(nextBytes: Long, usableBytes: Long): Boolean =
+        usableBytes >= FREE_RESERVE_BYTES && nextBytes.coerceAtLeast(0L) <= usableBytes - FREE_RESERVE_BYTES
 
     /** A server answer that says it is something other than a video (an error page, JSON) is refused. No type at all is accepted. */
     fun looksLikeVideo(contentType: String?): Boolean {

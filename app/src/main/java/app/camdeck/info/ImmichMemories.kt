@@ -195,7 +195,7 @@ object ImmichMemories {
     /** Remembered photo-check answers; the oldest drop off past this. */
     private const val MAX_CHECKED = 4000
     private const val MAX_PHOTOS = 80
-    private const val MAX_DISK = 300L * 1024 * 1024
+    private const val MAX_PICTURE_DISK = 300L * 1024 * 1024
     /** Largest text answer read from Immich (characters) unless a call says otherwise. Past it the call fails. */
     private const val MAX_TEXT = 8 * 1024 * 1024
     /** Largest error answer kept (characters). */
@@ -211,8 +211,9 @@ object ImmichMemories {
     private const val VIDEO_GONE = "This video isn't in today's list any more."
     private const val VIDEO_NOT_HERE = "Videos from a folder aren't played here."
     private const val VIDEO_NO_SERVER = "CamDeck needs the Immich address and key to fetch this video."
-    private const val VIDEO_TOO_BIG = "This video is too big to keep on the tablet, so only its picture is shown."
-    private const val VIDEO_NO_ROOM = "The tablet's space for videos is full, so only this video's picture is shown."
+    private val VIDEO_TOO_BIG = "This video is larger than ${VideoRules.MAX_BYTES / (1024 * 1024)} MiB, so only its picture is shown."
+    private val VIDEO_NO_ROOM = "The tablet's ${VideoRules.BUDGET_BYTES / (1024 * 1024)} MiB video cache is full, so only this video's picture is shown."
+    private const val VIDEO_LOW_DISK = "The tablet has too little free storage to save this video safely."
     private const val VIDEO_NOT_VIDEO = "Immich didn't send a video for this one, so only its picture is shown."
     private const val NEEDS_READ = "To find photos by Hebrew date, the API key also needs the asset.read permission (Immich \u2192 Account settings \u2192 API keys)."
     private const val NEEDS_ALBUM = "To keep an album off the dashboard, the API key also needs the album.read permission (Immich \u2192 Account settings \u2192 API keys)."
@@ -1569,7 +1570,7 @@ object ImmichMemories {
 
     /**
      * Deletes every saved picture that is not in [keep] right away (yesterday's list, or a list that was replaced),
-     * plus any leftover half-downloaded file, and keeps the folder under 300 MB.
+     * plus old half-downloaded files. Still pictures have their own 300 MiB cap; video downloads enforce the separate video budget.
      */
     private fun prune(context: Context, keep: List<Photo>) {
         val ids = keep.map { it.id.filter { c -> c.isLetterOrDigit() || c == '-' } }.toSet()
@@ -1579,11 +1580,12 @@ object ImmichMemories {
             val partial = f.name.endsWith(".tmp") && f.lastModified() < System.currentTimeMillis() - 3600_000L
             if (stale || partial) f.delete()
         }
-        val left = files.filter { it.exists() }
+        // Never evict a video just because it is larger than the still-picture cache, or delete an active temp file.
+        val left = files.filter { it.exists() && (it.name.endsWith("_p") || it.name.endsWith("_t")) }
         var total = left.sumOf { it.length() }
-        if (total > MAX_DISK) {
+        if (total > MAX_PICTURE_DISK) {
             for (f in left.sortedBy { it.lastModified() }) {
-                if (total <= MAX_DISK * 3 / 4) break
+                if (total <= MAX_PICTURE_DISK * 3 / 4) break
                 total -= f.length()
                 f.delete()
             }
@@ -1764,6 +1766,9 @@ object ImmichMemories {
             val announced = c.contentLengthLong
             val used = videoBytesOnDisk(context)
             refuseIfOver(announced, used)
+            if (!VideoRules.fitsFreeSpace(announced, f.parentFile?.usableSpace ?: 0L)) {
+                throw VideoRefused(VIDEO_LOW_DISK, false)
+            }
             var written = 0L
             c.inputStream.use { input ->
                 FileOutputStream(tmp).use { out ->
@@ -1773,9 +1778,12 @@ object ImmichMemories {
                         limiter.acquireBlocking(buf.size)
                         val n = input.read(buf)
                         if (n < 0) break
+                        refuseIfOver(written + n, used)
+                        if (!VideoRules.fitsFreeSpace(n.toLong(), f.parentFile?.usableSpace ?: 0L)) {
+                            throw VideoRefused(VIDEO_LOW_DISK, false)
+                        }
                         out.write(buf, 0, n)
                         written += n
-                        refuseIfOver(written, used)
                         onProgress(written, announced)
                     }
                 }
@@ -1808,10 +1816,11 @@ object ImmichMemories {
      */
     private suspend fun preloadVideos(context: Context, photos: List<Photo>, marker: String) {
         if (!inNightWindow()) return
-        if (Prefs.getCache(PRELOAD_VIDEO_KEY) == marker) return
+        val policyMarker = VideoRules.preloadMarker(marker)
+        if (Prefs.getCache(PRELOAD_VIDEO_KEY) == policyMarker) return
         val wanted = photos.filter { it.isVideo && VideoRules.lengthOk(it.durSec) && !PhotoFileRules.isFileId(it.id) }
         if (wanted.isEmpty()) {
-            Prefs.putCache(PRELOAD_VIDEO_KEY, marker)
+            Prefs.putCache(PRELOAD_VIDEO_KEY, policyMarker)
             return
         }
         var saved = 0
@@ -1830,7 +1839,7 @@ object ImmichMemories {
                 else -> skipped++
             }
         }
-        if (!stopped && failed == 0) Prefs.putCache(PRELOAD_VIDEO_KEY, marker)
+        if (!stopped && failed == 0) Prefs.putCache(PRELOAD_VIDEO_KEY, policyMarker)
         EventLog.log(
             "Photos",
             "Videos: $saved of ${wanted.size} saved on the tablet" + (if (skipped > 0) ", $skipped left as pictures (too big or no room)" else "") +
