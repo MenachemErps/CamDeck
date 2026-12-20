@@ -266,7 +266,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     var playing by remember { mutableStateOf(false) }
     var showStrip by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
-    // The id of the video that is downloading or playing, so the slideshow doesn't move on in the middle of it.
+    // The id of the video that is opening or playing (it is streamed, never downloaded), so the slideshow doesn't move on in the middle of it.
     var busyVideo by remember { mutableStateOf<String?>(null) }
     var confirmHide by remember { mutableStateOf<String?>(null) }
     remember { PhotoLabelPrefs.load(); PhotoSourcePrefs.load(); true }

@@ -17,6 +17,7 @@ import app.camdeck.protect.DetectionLimits
 import app.camdeck.protect.ProtectPrefs
 import app.camdeck.protect.StripSide
 import app.camdeck.util.EventLog
+import app.camdeck.spotify.SpotifyPrefs
 import app.camdeck.zemer.ZemerPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -155,6 +156,12 @@ object AutoBackup {
         }
         try {
             more.put("zemer", BackupMore.zemerJson(ZemerPrefs.current()))
+        } catch (_: Throwable) {
+        }
+        try {
+            // Only once the saved Spotify settings were really read: defaults must never be written as if they were the settings.
+            SpotifyPrefs.load()
+            if (SpotifyPrefs.isLoaded) more.put("spotify", BackupMore.spotifyJson(SpotifyPrefs.current()))
         } catch (_: Throwable) {
         }
         try {
@@ -346,17 +353,26 @@ object AutoBackup {
             EventLog.log("Backup", "The Zemer settings couldn't be restored: ${e.javaClass.simpleName}")
         }
         try {
+            more.optJSONObject("spotify")?.let { sp ->
+                if (SpotifyPrefs.update { cur -> BackupMore.spotifyMerged(cur, sp) }) {
+                    done += "Spotify approved artists (sign in to Spotify and choose this tablet's Spotify again)"
+                }
+            }
+        } catch (e: Exception) {
+            EventLog.log("Backup", "The Spotify settings couldn't be restored: ${e.javaClass.simpleName}")
+        }
+        try {
             val entries = BackupMore.cacheEntries(more.optJSONObject("cache"))
             if (entries.isNotEmpty()) {
                 entries.forEach { (k, v) -> Prefs.putCache(k, v) }
-                done += "detection, color and photo choices"
+                done += "detection, color, photo and video clip choices"
                 restart = true
             }
         } catch (e: Exception) {
             EventLog.log("Backup", "The detection and color choices couldn't be restored: ${e.javaClass.simpleName}")
         }
         if (done.isEmpty()) return ""
-        return " Also restored: " + done.joinToString(", ") + "." + if (restart) " Restart CamDeck to apply the detection, color and photo choices." else ""
+        return " Also restored: " + done.joinToString(", ") + "." + if (restart) " Restart CamDeck to apply the detection, color, photo and video clip choices." else ""
     }
 
     /** Validate before touching current settings; preserve existing calendar mirror IDs on matching events. */

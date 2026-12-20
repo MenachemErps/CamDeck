@@ -98,18 +98,29 @@ object SpotifyPrefs {
 
     @Volatile
     private var loaded = false
+    private var readFailureLogged = false
 
-    /** Loads the saved config once when [Prefs] is ready; malformed data is kept aside before defaults are used. */
+    /** True once the saved settings were read successfully (or found to be absent or corrupt and kept aside). */
+    val isLoaded: Boolean get() = loaded
+
+    /**
+     * Loads the saved config once when [Prefs] is ready; malformed data is kept aside before defaults are used.
+     * [loaded] is set only after the saved text was read without an error. If the read throws, the defaults are shown but
+     * nothing may be saved ([update] refuses) until a later call reads successfully, so a failed read can never replace the
+     * real saved config (approved artists included) with defaults.
+     */
     fun load() {
         if (loaded || !Prefs.ready) return
         synchronized(this) {
             if (loaded) return
-            loaded = true
             val raw = try {
                 Prefs.getCache(KEY)
             } catch (_: Exception) {
-                EventLog.log(LOG_TAG, LOG_FAILURE)
-                null
+                if (!readFailureLogged) {
+                    readFailureLogged = true
+                    EventLog.log(LOG_TAG, LOG_FAILURE)
+                }
+                return
             }
             _config.value = if (raw == null) {
                 SpotifyConfig()
@@ -121,6 +132,7 @@ object SpotifyPrefs {
                     SpotifyConfig()
                 }
             }
+            loaded = true
         }
     }
 

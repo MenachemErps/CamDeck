@@ -405,6 +405,23 @@ object SpotifyRules {
         rows.isNotEmpty() && rows.all { isTrackUri(it.uri) && it.uri == "spotify:track:" + it.id } &&
             rows.map { it.uri }.distinct().size == rows.size
 
+    /**
+     * The id the active device has now, when it carries the saved tablet's name but not the saved id: the Spotify app on the tablet
+     * registered again (reinstall, cleared data) and got a new id. Null when nothing is active, there is no saved id or name, the id is
+     * the saved one, the name differs or the body can't be read. This only reports the change; [judge] still treats that device as
+     * [Verdict.OTHER_DEVICE], and the caller may adopt the new id only when it is the one unique device of that name. Never throws.
+     */
+    fun renamedDeviceId(body: String, deviceId: String, deviceName: String): String? {
+        if (deviceId.isBlank() || deviceName.isBlank() || body.isBlank()) return null
+        return try {
+            val device = JSONObject(body).optJSONObject("device")
+            val id = str(device, "id")
+            if (id.isNotBlank() && id != deviceId && str(device, "name") == deviceName) id else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** A device name alone is safe to resolve only when it identifies exactly one distinct device. */
     fun uniqueDeviceId(devices: List<Pair<String, String>>, name: String): String? =
         devices.filter { name.isNotBlank() && it.second == name && it.first.isNotBlank() }

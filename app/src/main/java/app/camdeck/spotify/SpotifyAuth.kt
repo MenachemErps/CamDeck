@@ -54,6 +54,8 @@ object SpotifyAuth {
     private const val LOG_SIGNED_IN = "Spotify: signed in"
     private const val LOG_SIGNED_OUT = "Spotify: signed out"
     private const val LOG_FAILED = "Spotify: login failed"
+    private const val UNSAVED_RETRY_MS = 30_000L
+    private const val LOG_UNSAVED = "Spotify: couldn't lock the new login to save it, will try again"
 
     private const val MSG_NO_CLIENT_ID = "Enter the Spotify Client ID first."
     private const val MSG_NOT_STARTED = "Couldn't start the sign-in. Try again."
@@ -65,6 +67,9 @@ object SpotifyAuth {
 
     /** The refresh token in plain form, once it was read or received. Memory only. */
     @Volatile private var refreshInMemory: String? = null
+    /** True while [refreshInMemory] is a rotated token the key store could not lock yet: the saved one is the older token. */
+    @Volatile private var refreshUnsaved = false
+    @Volatile private var nextUnsavedTryAt = 0L
 
     @Volatile private var accessTokenValue: String? = null
 
@@ -237,6 +242,11 @@ object SpotifyAuth {
      * every cycle. After a failure it does nothing for a few seconds. Does nothing when nobody is signed in.
      */
     suspend fun refreshAheadIfNeeded() {
+        // A rotated token that could not be locked is tried again here, so the saved (older) one doesn't outlive a restart.
+        if (refreshUnsaved && SystemClock.elapsedRealtime() >= nextUnsavedTryAt) {
+            nextUnsavedTryAt = SystemClock.elapsedRealtime() + UNSAVED_RETRY_MS
+            refreshInMemory?.let { saveRefresh(it) }
+        }
         if (SystemClock.elapsedRealtime() < nextAheadAt) return
         if (!hasLogin()) return
         if (!SpotifyRules.shouldRefreshAhead(accessExpiresAtMs, SystemClock.elapsedRealtime())) return
@@ -253,6 +263,7 @@ object SpotifyAuth {
         init(context)
         loginEpoch++
         refreshInMemory = null
+        refreshUnsaved = false
         accessTokenValue = null
         accessExpiresAtMs = 0L
         nextAheadAt = 0L
@@ -315,6 +326,7 @@ object SpotifyAuth {
     private fun clearLogin() {
         loginEpoch++
         refreshInMemory = null
+        refreshUnsaved = false
         accessTokenValue = null
         accessExpiresAtMs = 0L
         appContext?.getSharedPreferences(FILE, Context.MODE_PRIVATE)?.edit()?.remove(KEY_REFRESH)?.apply()
@@ -353,14 +365,21 @@ object SpotifyAuth {
     }
 
     /**
-     * Saves a new refresh token, locked. When the key store can't lock it the token is kept in memory only (never saved as plain
-     * text), so sign-in still works until the app restarts.
+     * Saves a new refresh token, locked. When the key store can't lock it (after one more try) the token is kept in memory only
+     * (never saved as plain text), so sign-in still works until the app restarts, and it is flagged so the poll loop tries to save it
+     * again ([refreshAheadIfNeeded]). Until then the saved token is the older one.
      */
     private fun saveRefresh(token: String) {
         refreshInMemory = token
         val ctx = appContext ?: return
-        val sealed = Secrets.fields.sealValue(token)
-        if (sealed.isEmpty()) return
+        var sealed = Secrets.fields.sealValue(token)
+        if (sealed.isEmpty()) sealed = Secrets.fields.sealValue(token)
+        if (sealed.isEmpty()) {
+            if (!refreshUnsaved) EventLog.log(LOG_TAG, LOG_UNSAVED)
+            refreshUnsaved = true
+            return
+        }
+        refreshUnsaved = false
         Secrets.fields.release(HELD_KEY)
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY_REFRESH, sealed).apply()
     }

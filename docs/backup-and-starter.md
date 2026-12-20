@@ -21,7 +21,8 @@ A backup file is: `settings` (the main settings and events), `extras` (the newer
 | `unifi` | UniFi detections: on/off, console address, People only, side, keep time, most shown, close time, self-signed certificate, which Protect camera goes with each CamDeck camera. **Never the API key.** | at once (type the key again) |
 | `motion` | for each camera: movement detection on/off, sensitivity, how often, quiet time, zones, line | at once |
 | `zemer` | Zemer on/off, the **approved artists**, when it locks again, "guard everything". **Never the Zemer PIN.** | at once; the PIN stays the one on this tablet |
-| `cache` | What moved (animals and the rest), one picture per visit, one picture per moment, brightness / saturation / text color of the colored parts, the Hebrew-date photo search width, the photo info button | saved at once, applied when CamDeck starts (the restore says to restart) |
+| `spotify` | Spotify on/off, the public client id, the **approved artists**. **Never the chosen tablet device and never a token** | at once; sign in to Spotify and choose this tablet's Spotify again |
+| `cache` | What moved (animals and the rest), one picture per visit, one picture per moment, brightness / saturation / text color of the colored parts, the Hebrew-date photo search width, the photo info button, the UniFi video clips switch and length (`clip_on`, `clip_sec`; never the saved UniFi user and password) | saved at once, applied when CamDeck starts (the restore says to restart) |
 
 `BackupMore` (pure, tested) builds and reads these; `AutoBackup.moreJson` and `applyMore` do the reading and applying. Each piece is built on its own and left out when it can't be read (never replaced by defaults), and each is applied and caught on its own, so one that fails doesn't stop the others. Movement settings and camera links are restored only for cameras that are in the restored settings. An older backup has no `more` and restores exactly as before.
 

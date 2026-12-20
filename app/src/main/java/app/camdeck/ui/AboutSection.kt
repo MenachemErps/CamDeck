@@ -87,7 +87,7 @@ fun AboutContent(activity: MainActivity) {
         Hint("Weather: US National Weather Service, Google Weather API or Open-Meteo (CC BY 4.0).")
         Hint("Jewish calendar and zmanim: Hebcal (CC BY 4.0) and Chabad.org, with an offline sunrise and sunset calculation (US Naval Observatory algorithm) as the fallback.")
         Hint("Photos: your own Immich server. Optional on-device picture and text checks use Google ML Kit.")
-        Hint("Detections and cameras: the local UniFi Protect integration API on your own console.")
+        Hint("Detections and cameras: the local UniFi Protect API on your own console. Video clips (when switched on) use the console's own video export, which isn't in the documented API and may need a local UniFi user.")
         Hint("The full list, with licenses, is in NOTICE.md in the project's repository.")
     }
 

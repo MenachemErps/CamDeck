@@ -959,6 +959,17 @@ object MusicPlayer {
         publish()
     }
 
+    /**
+     * Called on the main thread when a video's sound is switched on: whatever music is playing is paused (the app's own player,
+     * Zemer, or Spotify), because the video does not take audio focus. Nothing is started again when the video is muted.
+     */
+    fun pauseForVideoSound() = safely("pause for video sound") {
+        if (source == Source.ZEMER) ZemerRemote.pause()
+        player?.pause()
+        SpotifyRemote.pauseFromOtherSource()
+        publish()
+    }
+
     fun toggle() = safely("toggle") {
         if (source == Source.ZEMER) {
             zemerAct(ZemerRemote.toggle())
