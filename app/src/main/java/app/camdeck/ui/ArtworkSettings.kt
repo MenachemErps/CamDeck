@@ -113,7 +113,7 @@ internal fun ArtworkSettings(s: AppSettings) {
             SwitchRow("Special Jewish dates", null, a.special) { v -> update { it.copy(special = v) } }
             SwitchRow("Jewish seasons", "Can replace the weekly parsha for several weeks.", a.seasons) { v -> update { it.copy(seasons = v) } }
             SwitchRow("Erev Shabbos, Shabbos and Havdalah", null, a.shabbos) { v -> update { it.copy(shabbos = v) } }
-            SwitchRow("Family occasions", "Matches event titles on the day itself. Artwork still depends on available clock space.", a.family) { v -> update { it.copy(family = v) } }
+            SwitchRow("Personal calendar event artwork", "Off by default. Allow matching weddings, birthdays and other family events to change the illustration on their day.", a.family) { v -> update { it.copy(family = v) } }
             SliderRow("Size", a.size, 50..100, 5, { "$it%" }) { v -> update { it.copy(size = v) } }
             SliderRow("Opacity", a.opacity, 30..100, 5, { "$it%" }) { v -> update { it.copy(opacity = v) } }
         }

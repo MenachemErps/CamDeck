@@ -2,6 +2,7 @@ package app.camdeck.ui
 
 import app.camdeck.data.ArtworkOptions
 import app.camdeck.info.HolidayItem
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
@@ -55,6 +56,25 @@ class ArtworkSelectionTest {
         assertEquals("shabbos_mevorchim", choose(day = saturday, mevorchim = true)?.id)
         val special = HolidayItem(saturday, "Shabbat Zachor", "holiday", false)
         assertEquals("shabbos_zachor", choose(day = saturday, items = listOf(reading, special))?.id)
+    }
+
+    @Test fun personalCalendarArtworkIsOptInWithoutDisablingJewishDates() {
+        val defaults = ArtworkOptions()
+        assertFalse(defaults.family)
+        assertTrue(defaults.holidays)
+        assertTrue(defaults.special)
+        val legacy = ArtworkOptions.fromJson(JSONObject().put("holidays", true).put("special", true))
+        assertFalse(legacy.family)
+        for (options in listOf(defaults, legacy)) {
+            assertEquals("vayechi", choose(options = options, family = listOf("Birthday", "Wedding", "Bris"))?.id)
+            assertEquals("rosh_hashanah", choose(options = options, month = 0, date = 1, family = listOf("Wedding"))?.id)
+            assertEquals("chanukah_night_4", choose(options = options, chanukah = 4, family = listOf("Birthday"))?.id)
+            assertEquals("rosh_chodesh", choose(options = options, date = 1, family = listOf("Anniversary"))?.id)
+            assertNull(choose(options = options, items = emptyList(), family = listOf("Wedding")))
+        }
+        val optedIn = defaults.copy(family = true)
+        assertEquals(optedIn, ArtworkOptions.fromJson(optedIn.toJson()))
+        assertEquals("birthday", choose(options = optedIn, family = listOf("Birthday"))?.id)
     }
 
     @Test fun optionalCategoriesAndFamilyPriority() {
