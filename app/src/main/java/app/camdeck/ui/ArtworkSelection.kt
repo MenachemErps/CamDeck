@@ -75,8 +75,8 @@ internal object ArtworkSelection {
         val saturday = day.dayOfWeek == DayOfWeek.SATURDAY
         fun choice(id: String) = ArtworkChoice(id, day)
         val todays = items.filter { it.date == day }
-        if (options.holidays) festival(month, hebrewDay, israel, saturday)?.let { return choice(it) }
-        if (options.family) {
+        if (options.occasionArtwork && options.holidays) festival(month, hebrewDay, israel, saturday)?.let { return choice(it) }
+        if (options.occasionArtwork && options.family) {
             val names = listOf("yahrtzeit" to Regex("yahr?tzeit|yortzeit", RegexOption.IGNORE_CASE),
                 "bar_mitzvah" to Regex("\\bbar[ -]mitzvah\\b", RegexOption.IGNORE_CASE),
                 "birthday" to Regex("\\bbirthday\\b", RegexOption.IGNORE_CASE),
@@ -85,8 +85,8 @@ internal object ArtworkSelection {
                 "bris" to Regex("\\b(bris|brit milah)\\b", RegexOption.IGNORE_CASE))
             names.firstOrNull { (_, pattern) -> familyTitles.any { pattern.containsMatchIn(it) } }?.let { return choice(it.first) }
         }
-        if (options.holidays && chanukah != null && chanukah in 1..8) return choice("chanukah_night_$chanukah")
-        if (options.special) {
+        if (options.occasionArtwork && options.holidays && chanukah != null && chanukah in 1..8) return choice("chanukah_night_$chanukah")
+        if (options.occasionArtwork && options.special) {
             todays.filter { it.category == "holiday" || it.category == "roshchodesh" }.firstNotNullOfOrNull {
                 specialNames[key(it.hebrew)] ?: specialNames[key(it.title)]
             }?.let { return choice(it) }
@@ -98,12 +98,12 @@ internal object ArtworkSelection {
             if (mevorchim && saturday) return choice("shabbos_mevorchim")
             if (hebrewDay == 30 || (hebrewDay == 1 && month != 0)) return choice("rosh_chodesh")
         }
-        if (options.shabbos) {
+        if (options.occasionArtwork && options.shabbos) {
             if (motzei && civil.dayOfWeek == DayOfWeek.SATURDAY) return choice("motzei_shabbos")
             if (saturday) return choice("shabbos")
             if (day.dayOfWeek == DayOfWeek.FRIDAY) return choice("erev_shabbos")
         }
-        if (options.seasons) {
+        if (options.occasionArtwork && options.seasons) {
             if (todays.any { key(it.title).contains("selichot") || key(it.title).contains("selichos") }) return choice("selichos")
             if (month == 12) return choice("elul")
             if (month == 11 && hebrewDay in 1..9) return choice("nine_days")
