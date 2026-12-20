@@ -194,11 +194,9 @@ private fun SpotifyTracks(artist: SpotifyArtist, album: AlbumRow) {
                 fun play(index: Int) {
                     AppState.touch()
                     val track = rows[index]
-                    // Spotify accepts at most 100 URIs. For long albums, send the page containing the tapped row.
-                    val start = (index / 100) * 100
-                    val page = rows.drop(start).take(100)
+                    // Spotify accepts at most 100 URIs: for a long album SpotifyRemote sends a window of 100 around the tapped row.
                     scope.launch {
-                        message = SpotifyRemote.playTracks(page, index - start,
+                        message = SpotifyRemote.playTracks(rows, index,
                             Pending(track.name, artist.name, album.name, album.art))
                     }
                 }

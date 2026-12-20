@@ -69,6 +69,7 @@ import androidx.media3.ui.PlayerView
 import app.camdeck.AppState
 import app.camdeck.info.ImmichMemories
 import app.camdeck.info.VideoRules
+import app.camdeck.music.MusicPlayer
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.delay
 
@@ -306,7 +307,12 @@ internal fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, 
     }
 
     LaunchedEffect(ended) { activeNow(!ended) }
-    LaunchedEffect(exo, muted) { exo?.volume = if (muted) 0f else 1f }
+    LaunchedEffect(exo, muted) {
+        exo?.volume = if (muted) 0f else 1f
+        // The player takes no audio focus (so a muted clip never stops the music), so when the sound is switched on the music
+        // is paused here instead of playing under the video.
+        if (!muted && exo != null) MusicPlayer.pauseForVideoSound()
+    }
 
     // A video never keeps playing behind another app or with the screen off.
     val owner = remember(context) {

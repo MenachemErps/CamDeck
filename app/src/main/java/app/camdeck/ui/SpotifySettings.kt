@@ -51,7 +51,7 @@ fun SpotifySettings() {
             SpotifySetupGuide()
             ThinDivider()
             SectionHeader("Manage")
-            SwitchRow("Spotify", "Adds a Spotify tab to the music player", cfg.enabled) {
+            SwitchRow("Spotify", "Adds a Spotify tab to the music player. Off: CamDeck doesn't check or pause anything in Spotify.", cfg.enabled) {
                 AppState.touch()
                 SpotifyPrefs.update { old -> old.copy(enabled = it) }
             }

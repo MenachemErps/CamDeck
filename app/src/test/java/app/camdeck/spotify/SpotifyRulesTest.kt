@@ -540,6 +540,36 @@ class SpotifyRulesTest {
         assertNull(SpotifyRules.uniqueDeviceId(devices, ""))
     }
 
+    // ---- The tablet's Spotify registered again with a new id ----------------------------------------------------------------------
+
+    private fun playerOn(id: String, name: String) = """{"is_playing":true,"device":{"id":"$id","name":"$name"}}"""
+
+    @Test fun aNewIdOnTheSavedNameIsReportedButStillJudgedAsAnotherDevice() {
+        val body = playerOn("NEW", "Tablet")
+        assertEquals("NEW", SpotifyRules.renamedDeviceId(body, "OLD", "Tablet"))
+        // The gate itself never trusts a name alone: the verdict is unchanged.
+        assertEquals(Verdict.OTHER_DEVICE, SpotifyRules.judge(body, approvedA, "OLD", "").verdict)
+    }
+
+    @Test fun noRenamedDeviceWhenTheIdMatchesTheNameDiffersOrSomethingIsMissing() {
+        assertNull(SpotifyRules.renamedDeviceId(playerOn("OLD", "Tablet"), "OLD", "Tablet"))
+        assertNull(SpotifyRules.renamedDeviceId(playerOn("NEW", "Someone's phone"), "OLD", "Tablet"))
+        assertNull(SpotifyRules.renamedDeviceId(playerOn("NEW", "Tablet"), "", "Tablet"))
+        assertNull(SpotifyRules.renamedDeviceId(playerOn("NEW", "Tablet"), "OLD", ""))
+        assertNull(SpotifyRules.renamedDeviceId(playerOn("", "Tablet"), "OLD", "Tablet"))
+        assertNull(SpotifyRules.renamedDeviceId("", "OLD", "Tablet"))
+        assertNull(SpotifyRules.renamedDeviceId("not json", "OLD", "Tablet"))
+        assertNull(SpotifyRules.renamedDeviceId("""{"is_playing":true}""", "OLD", "Tablet"))
+        assertNull(SpotifyRules.renamedDeviceId("""{"device":{"id":null,"name":"Tablet"}}""", "OLD", "Tablet"))
+    }
+
+    @Test fun playBodyWindowsAroundASongPastNumberOneHundred() {
+        val uris = (1..250).map { trackUri(it) }
+        val (sent, position) = readPlayBody(SpotifyRules.playBody(uris, 149))
+        assertEquals(100, sent.size)
+        assertEquals(trackUri(150), sent[position])
+    }
+
     // ---- Phase 4: the API client's decisions ------------------------------------------------------------------------------------
 
     /** A valid 22-character track address; [n] makes it different from the others. */

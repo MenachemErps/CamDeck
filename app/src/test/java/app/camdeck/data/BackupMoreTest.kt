@@ -1,5 +1,7 @@
 package app.camdeck.data
 
+import app.camdeck.spotify.SpotifyArtist
+import app.camdeck.spotify.SpotifyConfig
 import app.camdeck.zemer.ZemerArtist
 import app.camdeck.zemer.ZemerConfig
 import org.json.JSONObject
@@ -159,5 +161,55 @@ class BackupMoreTest {
         assertEquals(UnifiBackup.MAX_LINKS, read.size)
         assertFalse(read.containsKey("bad"))
         assertFalse(read.containsKey("cam-long"))
+    }
+
+    // ---- UniFi clips and Spotify
+
+    @Test
+    fun theClipSwitchAndLengthAreBackedUpButNeverTheSavedUnifiLogin() {
+        assertTrue("clip_on" in BackupMore.CACHE_KEYS)
+        assertTrue("clip_sec" in BackupMore.CACHE_KEYS)
+        for (k in listOf("clip_local_login", "spotify_auth", "spotify_cfg", "spotify_cfg_corrupt")) assertFalse(k, k in BackupMore.CACHE_KEYS)
+    }
+
+    private val rockId = "0TnOYISbd1XYRBk9myaseg"
+
+    @Test
+    fun theSpotifyPartHoldsTheSwitchClientIdAndApprovedArtistsButNotTheChosenTablet() {
+        val cfg = SpotifyConfig(
+            enabled = true, clientId = "public-client", approved = listOf(SpotifyArtist(rockId, "Rock", "t")),
+            deviceId = "DEVICE-OF-THIS-TABLET", deviceName = "Kitchen tablet",
+        )
+        val o = BackupMore.spotifyJson(cfg)
+        assertTrue(o.getBoolean("on"))
+        assertEquals("public-client", o.getString("cid"))
+        assertEquals(1, o.getJSONArray("ok").length())
+        assertFalse(o.has("dev"))
+        assertFalse(o.has("devn"))
+        assertFalse(o.toString().contains("DEVICE-OF-THIS-TABLET"))
+    }
+
+    @Test
+    fun restoringSpotifyKeepsThisTabletsDeviceAndTakesTheRest() {
+        val saved = SpotifyConfig(
+            enabled = true, clientId = "c", approved = listOf(SpotifyArtist(rockId, "Rock")),
+            deviceId = "OLD-TABLET", deviceName = "Old",
+        )
+        val here = SpotifyConfig(deviceId = "NEW-TABLET", deviceName = "New")
+        val merged = BackupMore.spotifyMerged(here, BackupMore.spotifyJson(saved))
+        assertTrue(merged.enabled)
+        assertEquals("c", merged.clientId)
+        assertEquals(listOf(rockId), merged.approved.map { it.id })
+        assertEquals("NEW-TABLET", merged.deviceId)
+        assertEquals("New", merged.deviceName)
+    }
+
+    @Test
+    fun aSpotifyPartWithMissingFieldsLeavesThisTabletsValues() {
+        val here = SpotifyConfig(
+            enabled = true, clientId = "mine", approved = listOf(SpotifyArtist(rockId, "Rock")), deviceId = "D", deviceName = "N",
+        )
+        assertEquals(here, BackupMore.spotifyMerged(here, JSONObject()))
+        assertEquals("mine", BackupMore.spotifyMerged(here, JSONObject().put("cid", "  ")).clientId)
     }
 }

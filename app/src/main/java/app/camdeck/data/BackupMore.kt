@@ -1,5 +1,6 @@
 package app.camdeck.data
 
+import app.camdeck.spotify.SpotifyConfig
 import app.camdeck.zemer.ZemerConfig
 import org.json.JSONObject
 
@@ -13,6 +14,8 @@ import org.json.JSONObject
  *  - "unifi": the UniFi detections settings, [UnifiBackup]. Never the API key (the key stays on the tablet it was typed on).
  *  - "motion": each camera's movement detection (on or off, sensitivity, zones, line); written by `MotionJson`.
  *  - "zemer": whether Zemer is on, the approved artists, when it locks again, and "guard everything". **Never the Zemer PIN** ([zemerJson]).
+ *  - "spotify": whether Spotify is on, the public client id and the approved artists ([spotifyJson]). **Never the chosen device** (it belongs to
+ *    the tablet it was chosen on) **and never a login token**: on a new tablet, sign in and choose its Spotify again.
  *  - "cache": the small settings kept as text under [CACHE_KEYS], copied as they are ([cacheJson], [cacheEntries]).
  *
  * Not in a backup, on purpose: every key and password (API keys, the GitHub token, the Settings PIN, the Zemer PIN, camera and Kasa and network
@@ -32,6 +35,8 @@ object BackupMore {
         "tint_tweaks",
         "heb_span", "heb_span_min",
         "photo_labels_on",
+        // UniFi video clips: the switch and the length. Never "clip_local_login" (the saved UniFi user and password).
+        "clip_on", "clip_sec",
     )
 
     /** A value longer than this is not one of these settings (the longest is a few hundred characters) and is left out. */
@@ -61,6 +66,25 @@ object BackupMore {
 
     /** Zemer's settings for the file: the PIN (its salt, hash and length) is blanked, so it is never written. */
     fun zemerJson(c: ZemerConfig): JSONObject = c.copy(pinSalt = "", pinHash = "", pinLength = 0).toJson()
+
+    /** Spotify's settings for the file: on / off, client id and approved artists. The chosen device ("dev", "devn") is left out, and no token is ever in the config. */
+    fun spotifyJson(c: SpotifyConfig): JSONObject = c.toJson().also {
+        it.remove("dev")
+        it.remove("devn")
+    }
+
+    /**
+     * [current] with the settings of a backup's "spotify" part put in. The tablet keeps its own chosen device. A part that is missing
+     * leaves the tablet's own value; a client id that is blank in the file doesn't erase this tablet's.
+     */
+    fun spotifyMerged(current: SpotifyConfig, o: JSONObject): SpotifyConfig {
+        val r = SpotifyConfig.fromJson(o)
+        return current.copy(
+            enabled = if (o.has("on")) r.enabled else current.enabled,
+            clientId = if (o.has("cid") && r.clientId.isNotBlank()) r.clientId else current.clientId,
+            approved = if (o.has("ok")) r.approved else current.approved,
+        )
+    }
 
     /** [current] with the settings of a backup's "zemer" part put in; the PIN stays the one on this tablet. */
     fun zemerMerged(current: ZemerConfig, o: JSONObject): ZemerConfig {

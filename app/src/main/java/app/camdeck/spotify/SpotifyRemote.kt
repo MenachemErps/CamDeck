@@ -42,7 +42,8 @@ data class Pending(val title: String, val artists: String, val album: String, va
 enum class Link { OFF, NEEDS_LOGIN, NEEDS_DEVICE, READY, LOCKED }
 
 /**
- * Controls the chosen tablet and keeps checking its playback even when the Spotify tab is off.
+ * Controls the chosen tablet and keeps checking its playback even when the Spotify tab is not open. When the Spotify switch in
+ * Settings is off, CamDeck leaves Spotify alone: no check, no pause, no request.
  * Only a judged, approved answer can supply playing metadata; requests use filtered library rows.
  * Network errors are handled without logging answers, ids, names or exception messages.
  */
@@ -53,14 +54,20 @@ object SpotifyRemote {
     private const val MSG_FAILED = "Spotify didn't start. Try again."
     private const val MSG_LOGIN = "Connect Spotify in Settings → Music."
     private const val MSG_DEVICE = "Choose this tablet's Spotify in Settings → Music."
+    private const val MSG_DEVICE_CHANGED = "This tablet's Spotify changed. Choose it again in Settings → Music."
+    private const val LOG_DEVICE_CHANGED = "Spotify: this tablet's device id changed"
     private const val MSG_EMPTY = "No songs available."
     private const val READY_WAIT_MS = 1_000L
     private const val SETUP_WAIT_MS = 5_000L
+    /** With the switch off nothing is polled; a change of settings or login wakes the loop at once. */
+    private const val OFF_WAIT_MS = 60_000L
+    private const val MAX_RESOLVE_WAIT_MS = 30_000L
+    /** One slow or dropped answer keeps the display; the display is only cleared after this many checks in a row fail. */
+    private const val SOFT_FAILURES = 3
     private const val MAX_FAILURE_MS = 5_000L
     private const val STALE_WAIT_MS = 350L
     private const val LOCK_POLL_MS = 2_000L
     private const val POSITION_MS = 500L
-    private const val MAX_PLAY_TRACKS = 100
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _state = MutableStateFlow(SpotifyState())
@@ -88,6 +95,9 @@ object SpotifyRemote {
     private var ignoredStale = false
     private var outage = false
     private var failures = 0
+    private var deviceChangedLogged = false
+    private var resolveFailures = 0
+    @Volatile private var resolveNotBefore = 0L
     private var blockedSeen = false
     private var blockedLogged = false
     private var loggedLock: ShabbosGuard.Window? = null
@@ -115,6 +125,7 @@ object SpotifyRemote {
                 synchronized(displayLock) {
                     if (displayConfig != null && displayConfig != SpotifyPrefs.current()) clearDisplay()
                 }
+                resolveNotBefore = 0L
                 wake.trySend(Unit)
             }
         }
@@ -196,8 +207,12 @@ object SpotifyRemote {
     /** Only the poll or the setup test resolves a name; tapping a visible track never requests the device list. */
     private suspend fun resolveDevice(cfg: SpotifyConfig, setupTest: Boolean = false) {
         if (cfg.deviceId.isNotBlank() || cfg.deviceName.isBlank()) return
+        // While the name isn't found (the Spotify app isn't open) the list is asked for less and less often, at most every 30 s.
+        // The setup test always asks.
+        if (!setupTest && SystemClock.elapsedRealtime() < resolveNotBefore) return
         val (code, devices) = SpotifyApi.devicesResult()
         val id = SpotifyRules.uniqueDeviceId(devices, cfg.deviceName)
+        noteResolve(id != null)
         if (setupTest && sameConfig(cfg)) {
             val problem = if (code == 200 && id == null) Problem.NO_DEVICE
                 else SpotifySetup.problemFromCode("devices", code, "")
@@ -206,6 +221,18 @@ object SpotifyRemote {
         if (id == null) return
         SpotifyPrefs.update { old ->
             if (old == cfg) old.copy(deviceId = id) else old
+        }
+    }
+
+    /** Remembers whether the device list gave an answer, so a name that isn't found is looked up less and less often. */
+    private fun noteResolve(found: Boolean) {
+        if (found) {
+            resolveFailures = 0
+            resolveNotBefore = 0L
+        } else {
+            resolveFailures++
+            resolveNotBefore = SystemClock.elapsedRealtime() +
+                (SETUP_WAIT_MS shl (resolveFailures - 1).coerceAtMost(3)).coerceAtMost(MAX_RESOLVE_WAIT_MS)
         }
     }
 
@@ -226,6 +253,11 @@ object SpotifyRemote {
 
     private suspend fun poll(): Long {
         if (!Prefs.ready) return READY_WAIT_MS
+        // The switch in Settings means "CamDeck leaves Spotify alone": no device list, no player check, no pause.
+        if (!SpotifyPrefs.current().enabled) {
+            synchronized(displayLock) { clearDisplay(Link.OFF) }
+            return OFF_WAIT_MS
+        }
         if (!hasLogin()) {
             synchronized(displayLock) { clearDisplay(Link.NEEDS_LOGIN) }
             return SETUP_WAIT_MS
@@ -262,13 +294,18 @@ object SpotifyRemote {
             if (decision == null) return failedCheck(cfg)
             failures = 0
             outage = false
+            if (decision.verdict == Verdict.OTHER_DEVICE) {
+                val renamed = SpotifyRules.renamedDeviceId(body, cfg.deviceId, cfg.deviceName)
+                if (renamed != null) return deviceChanged(cfg, renamed)
+            }
+            deviceChangedLogged = false
             publishDecision(cfg, decision, lock)
             if (loggedLock != lock) loggedLock = null
             if (decision.verdict != Verdict.BLOCKED) blockedLogged = false
             if (SpotifyRules.actionFor(decision, lock != null) == Action.PAUSE && sameConfig(cfg) &&
                 ShabbosGuard.blockedNow() == lock) {
                 val code = SpotifyApi.pause(cfg.deviceId) { sameConfig(cfg) && ShabbosGuard.blockedNow() == lock }
-                if (error(code) == null) {
+                if (pauseError(code) == null) {
                     if (lock != null && loggedLock != lock) {
                         EventLog.log(LOG_TAG, "Spotify: paused for Shabbos / Yom Tov")
                         loggedLock = lock
@@ -285,7 +322,7 @@ object SpotifyRemote {
                     DebugLog.d(DebugArea.SPOTIFY) { "Pause answered, code " + code }
                     synchronized(displayLock) {
                         if (displayConfig == cfg && _state.value.link == Link.READY) {
-                            notice(error(code) ?: MSG_CHECK, SystemClock.elapsedRealtime())
+                            notice(pauseError(code) ?: MSG_CHECK, SystemClock.elapsedRealtime())
                         }
                     }
                 }
@@ -297,6 +334,40 @@ object SpotifyRemote {
 
     private fun sameConfig(cfg: SpotifyConfig): Boolean = SpotifyPrefs.current() == cfg && hasLogin()
 
+    /**
+     * The active device has this tablet's saved name but not its saved id (the Spotify app registered again). It is adopted only
+     * when it is the one unique device of that name in Spotify's device list; otherwise the player asks the person to choose the
+     * tablet again, instead of silently treating everything as "someone else's device". Holds the command lock like a pause does.
+     */
+    private suspend fun deviceChanged(cfg: SpotifyConfig, activeId: String): Long {
+        // The device list is asked for with the same growing wait as a name that isn't found.
+        var found: String? = null
+        if (SystemClock.elapsedRealtime() >= resolveNotBefore) {
+            val (code, devices) = SpotifyApi.devicesResult()
+            found = if (code == 200) SpotifyRules.uniqueDeviceId(devices, cfg.deviceName) else null
+            noteResolve(found != null && found == activeId)
+        }
+        val unique: String? = found
+        if (unique != null && unique == activeId) {
+            val saved = SpotifyPrefs.update { old -> if (old == cfg) old.copy(deviceId = unique) else old }
+            if (saved) {
+                EventLog.log(LOG_TAG, "Spotify: this tablet's device id changed and was found again")
+                return STALE_WAIT_MS
+            }
+        }
+        if (!deviceChangedLogged) {
+            EventLog.log(LOG_TAG, LOG_DEVICE_CHANGED)
+            deviceChangedLogged = true
+        }
+        synchronized(displayLock) {
+            if (sameConfig(cfg)) {
+                clearDisplay(Link.NEEDS_DEVICE)
+                _state.update { it.copy(message = MSG_DEVICE_CHANGED) }
+            }
+        }
+        return SETUP_WAIT_MS
+    }
+
     private fun failedCheck(cfg: SpotifyConfig): Long {
         if (!outage) EventLog.log(LOG_TAG, MSG_CHECK)
         outage = true
@@ -304,6 +375,8 @@ object SpotifyRemote {
         synchronized(displayLock) {
             if (sameConfig(cfg)) {
                 val lock = ShabbosGuard.blockedNow()
+                // One slow or dropped answer must not make Now Playing flicker: keep what is shown for the first few failures.
+                if (failures < SOFT_FAILURES && lock == null && cfg.enabled && displayConfig == cfg) return@synchronized
                 if (displayConfig != cfg) clearDisplay()
                 displayConfig = cfg
                 val link = if (lock != null) Link.LOCKED else if (cfg.enabled) Link.READY else Link.OFF
@@ -352,6 +425,9 @@ object SpotifyRemote {
         else -> MSG_FAILED
     }
 
+    /** Pause answers: a 403 means "already paused" (or no longer playing), which is the state that was asked for. */
+    private fun pauseError(code: Int): String? = if (code == 403) null else error(code)
+
     /** Starts only a queue already approved in memory, with no library or device request on the tap path. */
     suspend fun playTracks(tracks: List<TrackRow>, startIndex: Int, info: Pending): String? =
         playTracks(tracks, startIndex, info, setupTest = false)
@@ -366,7 +442,9 @@ object SpotifyRemote {
                 if (cfg.deviceId.isBlank()) return@withLock MSG_DEVICE
                 val rows = tracks.toList()
                 val (album, artist) = SpotifyLibrary.approvedAlbumForTracks(rows, cfg) ?: return@withLock MSG_EMPTY
-                val uris = rows.map { it.uri }.take(MAX_PLAY_TRACKS)
+                // The whole list goes to SpotifyApi.play: SpotifyRules.playBody cuts a window of at most 100 songs around the chosen one,
+                // so a song past number 100 of a long album is the one that plays.
+                val uris = rows.map { it.uri }
                 val index = startIndex.takeIf { it in uris.indices } ?: 0
                 val row = rows[index]
                 // Never take an unchecked title, artist, album or picture from the caller.
@@ -382,9 +460,6 @@ object SpotifyRemote {
                         _state.update { it.copy(link = Link.READY, pending = safe, notice = "", message = "") }
                     }
                     // Both the setup test and the fast track-tap path use this checked request.
-                    withContext(Dispatchers.Main) {
-                        if (sameConfig(cfg) && ShabbosGuard.blockedNow() == null) MusicPlayer.pauseForOtherSource()
-                    }
                     val code = if (sameConfig(cfg) && ShabbosGuard.blockedNow() == null) {
                         var sent = false
                         SpotifyApi.play(cfg.deviceId, uris, index) {
@@ -399,6 +474,14 @@ object SpotifyRemote {
                     } else SpotifyApi.CODE_FAILED
                     DebugLog.d(DebugArea.SPOTIFY) { "Play answered " + (SystemClock.elapsedRealtime() - tappedAt) + " ms later, code " + code }
                     val message = error(code)
+                    // The local music is paused only once Spotify has accepted the song: after a 404 / 403 it keeps its place and
+                    // can go on playing instead of leaving silence. (A moment of both is possible; the player's own listener also
+                    // pauses Spotify whenever the local player starts.)
+                    if (message == null) {
+                        withContext(Dispatchers.Main) {
+                            if (sameConfig(cfg) && ShabbosGuard.blockedNow() == null) MusicPlayer.pauseForOtherSource()
+                        }
+                    }
                     // A failed refresh may have signed us out with LOGIN_EXPIRED; do not overwrite it with NETWORK.
                     if (setupTest && sameConfig(cfg) && ShabbosGuard.blockedNow() == null) {
                         SpotifyAuth.reportProblem(SpotifySetup.problemFromCode("play", code, ""))
@@ -435,11 +518,16 @@ object SpotifyRemote {
         if (SpotifyPrefs.current().deviceId.isBlank()) return@withContext MSG_DEVICE
         val tracks = SpotifyLibrary.tracks(albumId)
         if (tracks.isEmpty()) return@withContext MSG_EMPTY
-        val index = tracks.indexOfFirst { it.id == startTrackId }.takeIf { it in 0 until MAX_PLAY_TRACKS } ?: 0
+        val index = tracks.indexOfFirst { it.id == startTrackId }.takeIf { it >= 0 } ?: 0
         playTracks(tracks, index, Pending("", "", "", ""), setupTest = true)
     }
 
-    private suspend fun command(requirePlaying: Boolean = false, optimistic: (Playing?) -> Playing?, send: suspend (String, () -> Boolean) -> Int) {
+    private suspend fun command(
+        requirePlaying: Boolean = false,
+        errorOf: (Int) -> String? = { error(it) },
+        optimistic: (Playing?) -> Playing?,
+        send: suspend (String, () -> Boolean) -> Int,
+    ) {
         withContext(Dispatchers.Default) {
             commandMutex.withLock {
                 val cfg = SpotifyPrefs.current()
@@ -468,7 +556,7 @@ object SpotifyRemote {
                     }
                     val allowed = { sameConfig(selected) && ShabbosGuard.blockedNow() == null }
                     val code = if (allowed()) send(selected.deviceId, allowed) else SpotifyApi.CODE_FAILED
-                    error(code)?.let { restore(selected, previous, it) }
+                    errorOf(code)?.let { restore(selected, previous, it) }
                 } catch (e: CancellationException) {
                     restore(selected, previous, null)
                     throw e
@@ -494,12 +582,14 @@ object SpotifyRemote {
     /** Handover from another player; no action when Spotify is disabled or disconnected. */
     fun pauseFromOtherSource() { scope.launch { pause() } }
     /** Pause the selected device and reflect the change immediately. */
-    suspend fun pause() = command(optimistic = { it?.copy(isPlaying = false) }) { device, allowed -> SpotifyApi.pause(device, allowed) }
+    suspend fun pause() = command(errorOf = { pauseError(it) }, optimistic = { it?.copy(isPlaying = false) }) { device, allowed -> SpotifyApi.pause(device, allowed) }
     /** Resume only when the remote has approved playing metadata. */
     suspend fun resume() {
         command(requirePlaying = true, optimistic = { it?.copy(isPlaying = true) }) { device, allowed ->
-            withContext(Dispatchers.Main) { if (allowed()) MusicPlayer.pauseForOtherSource() }
-            SpotifyApi.resume(device, allowed)
+            val code = SpotifyApi.resume(device, allowed)
+            // Local music is paused only after Spotify accepted the resume (see playTracks).
+            if (error(code) == null) withContext(Dispatchers.Main) { if (allowed()) MusicPlayer.pauseForOtherSource() }
+            code
         }
     }
     /** Show an immediate transition without guessing the title of the next song. */

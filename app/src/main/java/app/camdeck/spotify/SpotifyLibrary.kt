@@ -418,7 +418,12 @@ object SpotifyLibrary {
         albumsMem.entries.removeIf { it.value.sig != sig }
         tracksMem.entries.removeIf { it.value.sig != sig }
         albumOwner.entries.removeIf { it.value !in approved }
-        if (!Prefs.ready) return
+        if (!Prefs.ready || !SpotifyPrefs.isLoaded) {
+            // The saved copies can't be read yet: the next call is still the "start" call, so they are reloaded then instead of
+            // being deleted by the first real change.
+            if (previous == null) lastSignature = null
+            return
+        }
         synchronized(indexLock) {
             val saved = SpotifyCopies.decodeIndex(Prefs.getCache(SpotifyCopies.INDEX_KEY))
             val kept = LinkedHashSet<String>()

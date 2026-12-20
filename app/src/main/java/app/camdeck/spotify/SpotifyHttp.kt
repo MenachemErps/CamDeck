@@ -1,8 +1,12 @@
 package app.camdeck.spotify
 
 import app.camdeck.util.CleartextRule
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
@@ -29,12 +33,15 @@ object SpotifyHttp {
     private const val MAX_BODY_BYTES = 512 * 1024
     private const val CONNECT_TIMEOUT_SEC = 10L
     private const val READ_TIMEOUT_SEC = 15L
+    /** The whole call, from connecting to the last byte of the answer: a stalled answer can't hold a command or a load for long. */
+    private const val CALL_TIMEOUT_SEC = 30L
     private const val READ_CHUNK = 8 * 1024
     private val JSON = "application/json".toMediaType()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
         .readTimeout(READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .callTimeout(CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
         .build()
 
     suspend fun get(url: String, bearer: String?): SpotifyResponse = exec(url, bearer) { it.get() }
@@ -56,9 +63,19 @@ object SpotifyHttp {
         val request = build(url, bearer, shape)
         return withContext(Dispatchers.IO) {
             ensureActive()
-            client.newCall(request).execute().use { r ->
-                val retry = r.header("Retry-After")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
-                SpotifyResponse(r.code, readText(r.body), retry)
+            val call = client.newCall(request)
+            // A cancelled coroutine cancels the call at once, so it doesn't wait out the timeout (and a cancelled command
+            // doesn't keep the command lock until then). Same pattern as ProtectClips.
+            coroutineScope {
+                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try { awaitCancellation() } finally { call.cancel() }
+                }
+                try {
+                    call.execute().use { r ->
+                        val retry = r.header("Retry-After")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                        SpotifyResponse(r.code, readText(r.body), retry)
+                    }
+                } finally { watcher.cancel() }
             }
         }
     }

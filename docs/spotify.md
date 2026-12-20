@@ -82,7 +82,8 @@ The optional **Spotify music** area in Settings → Diagnostics → More logging
 
 ## What it can't do
 
-- CamDeck can't lock the Spotify app. Anyone can open it on the tablet; CamDeck tries to pause anything unapproved within about 2 seconds while Spotify is enabled, connected and answering normally; sound can be heard until then. This is a target, not a guaranteed time.
+- CamDeck can't lock the Spotify app. Anyone can open it on the tablet; CamDeck tries to pause anything unapproved within about 2 seconds while Spotify is enabled, connected and answering normally; sound can be heard until then. This is a target, not a guaranteed time. With the Manage switch off, CamDeck doesn't check or pause anything in Spotify.
+- If the Spotify app on the tablet is reinstalled or its data cleared, it gets a new device id. CamDeck then finds the tablet again by its saved name when exactly one device has that name; otherwise the player asks you to choose the tablet's Spotify again in Settings → Music. Until then the gate can't tell that device is this tablet and pauses nothing.
 - The Spotify app's own screen and Android's notification and lock screen can show what it plays. Turn Spotify's notifications off in Android.
 - Titles can contain a name that isn't credited as an artist; CamDeck can only check credited artists.
 - Spotify's app must be running on the tablet for CamDeck to find it. After a restart or after Android closes it, open Spotify once.
