@@ -7,10 +7,9 @@ six family occasions, three Shabbos occasions and eight Chanukah night variants.
 channel, and saved as lossless WebP with 32 alpha levels. The original archives are unchanged.
 
 Settings > Clock & Hebrew date > Illustrations controls the feature, categories, size and opacity.
-Weekly parsha is shown by default. Occasion artwork is off by default, including when upgrading
-from earlier versions: enable it to allow holidays, special dates, seasons, Shabbos or family events
-to replace the weekly illustration. Individual category preferences are retained when the master
-option is off. Nitzavim, Nitzavim-Vayelech and Ha'azinu use the revised illustrations. The clock must be wide enough, dark enough, have its Hebrew date and parsha line enabled,
+Weekly portions, holidays and special Jewish dates are on by default; seasons, Shabbos and
+personal calendar event artwork are opt-in. Personal events never override the illustration unless
+"Personal calendar event artwork" is enabled. Nitzavim, Nitzavim-Vayelech and Ha'azinu use revised illustrations. The clock must be wide enough, dark enough, have its Hebrew date and parsha line enabled,
 and have no update card in the way. Adaptive clock layout (on by default, switch off to restore the
 old split) measures the chosen text sizes and controls first, then widens the blue card to fit artwork
 on event days. The red card reserves its measured day/time and event text (at least 104 dp,
