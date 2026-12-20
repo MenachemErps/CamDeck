@@ -146,6 +146,20 @@ internal fun gridClockEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean
     return Bidi.LRM + prefix + time + Bidi.inLtr(ev.title)
 }
 
+/** The compact card always states the day and time, including all-day events. */
+internal fun gridClockEventWhen(day: LocalDate, ev: CustomEvent, use24h: Boolean, today: LocalDate, full: Boolean = false): String {
+    val label = if (full) day.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())) else when (day) {
+        today -> "Today"
+        today.plusDays(1) -> "Tomorrow"
+        else -> day.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+    }
+    val format = DateTimeFormatter.ofPattern(if (use24h) "HH:mm" else "h:mma", Locale.US)
+    val start = ev.start?.format(format)?.lowercase(Locale.US)
+    val end = if (full && start != null) ev.end?.format(format)?.lowercase(Locale.US) else null
+    val time = if (start == null) "All day" else if (end == null) start else "$start–$end"
+    return Bidi.LRM + label + " · " + time
+}
+
 /**
  * One action button, exactly [size] big (Material's IconButton always reserves a 48 dp touch area, which pushed two
  * stacked buttons apart and against the text). Drawn like the weather icon (owner, Dec 12): a round, soft tint of the

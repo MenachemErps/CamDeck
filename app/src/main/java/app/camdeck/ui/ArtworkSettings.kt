@@ -103,16 +103,17 @@ internal fun rememberArtworkPainter(entry: ArtworkEntry): Painter {
 internal fun ArtworkSettings(s: AppSettings) {
     val a = s.artwork
     fun update(transform: (ArtworkOptions) -> ArtworkOptions) = Prefs.update { it.copy(artwork = transform(it.artwork)) }
-    SectionHeader("Illustrations", "Artwork uses spare space on the wide grid clock. Events and the clock always take priority.")
+    SectionHeader("Illustrations", "Artwork uses spare space on the wide grid clock. Clock text and events always take priority.")
     SettingsCard {
         SwitchRow("Show illustrations", null, a.enabled) { v -> update { it.copy(enabled = v) } }
+        SwitchRow("Adaptive clock layout", "Keep artwork beside the clock on event days when there is room. Compact event lists open to show every event. Turn off to restore the old layout.", a.adaptiveClock) { v -> update { it.copy(adaptiveClock = v) } }
         if (a.enabled) {
             SwitchRow("Weekly parsha", null, a.parsha) { v -> update { it.copy(parsha = v) } }
             SwitchRow("Yomim Tovim and Chanukah", null, a.holidays) { v -> update { it.copy(holidays = v) } }
             SwitchRow("Special Jewish dates", null, a.special) { v -> update { it.copy(special = v) } }
             SwitchRow("Jewish seasons", "Can replace the weekly parsha for several weeks.", a.seasons) { v -> update { it.copy(seasons = v) } }
             SwitchRow("Erev Shabbos, Shabbos and Havdalah", null, a.shabbos) { v -> update { it.copy(shabbos = v) } }
-            SwitchRow("Family occasions", "Matches event titles on the day itself; only if the event card is not displayed.", a.family) { v -> update { it.copy(family = v) } }
+            SwitchRow("Family occasions", "Matches event titles on the day itself. Artwork still depends on available clock space.", a.family) { v -> update { it.copy(family = v) } }
             SliderRow("Size", a.size, 50..100, 5, { "$it%" }) { v -> update { it.copy(size = v) } }
             SliderRow("Opacity", a.opacity, 30..100, 5, { "$it%" }) { v -> update { it.copy(opacity = v) } }
         }
