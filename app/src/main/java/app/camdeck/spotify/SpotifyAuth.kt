@@ -79,6 +79,13 @@ object SpotifyAuth {
     private val _login = MutableStateFlow(Login.SIGNED_OUT)
     val login: StateFlow<Login> = _login
 
+    private val _problem = MutableStateFlow(Problem.NONE)
+    /** The latest setup problem, as a fixed category only; no Spotify answer text is retained. */
+    val problem: StateFlow<Problem> = _problem
+
+    /** Records a setup action's result for the guide, without storing or logging any network data. */
+    fun reportProblem(p: Problem) { _problem.value = p }
+
     /**
      * Remembers the application context (every later call needs it) and, in the background, works out whether a login is saved.
      * Called by every function that gets a context; calling it again does nothing. Reads nothing on the calling thread.
@@ -107,6 +114,7 @@ object SpotifyAuth {
         init(context)
         val clientId = SpotifyPrefs.current().clientId.trim()
         if (clientId.isBlank()) return MSG_NO_CLIENT_ID
+        reportProblem(Problem.NONE)
         val sp = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
         val verifier = SpotifyPkce.newVerifier()
         val state = SpotifyPkce.newState()
@@ -147,8 +155,9 @@ object SpotifyAuth {
             }
             sp.edit().remove(KEY_VERIFIER).remove(KEY_STATE).remove(KEY_PENDING_AT).apply()
             val code = data.getQueryParameter("code").orEmpty()
-            if (data.getQueryParameter("error") != null || code.isBlank()) {
-                loginFailed()
+            val error = data.getQueryParameter("error")
+            if (error != null || code.isBlank()) {
+                loginFailed(if (error == "access_denied") Problem.CANCELLED else Problem.NONE)
                 return
             }
             val epoch = loginEpoch
@@ -158,7 +167,7 @@ object SpotifyAuth {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    loginFailed()
+                    if (epoch == loginEpoch) loginFailed(Problem.NETWORK)
                 }
             }
         } catch (e: CancellationException) {
@@ -180,14 +189,17 @@ object SpotifyAuth {
                 "code_verifier" to verifier,
             ),
         )
+        // An answer from a signed-out session must not replace its setup status either.
+        if (epoch != loginEpoch) return
         val t = if (r.code in 200..299) SpotifyRules.parseTokens(r.body) else null
         val refresh = t?.refresh
-        if (t == null || refresh == null || epoch != loginEpoch) {
-            loginFailed()
+        if (t == null || refresh == null) {
+            loginFailed(SpotifySetup.problemFromCode("token", r.code, r.body))
             return
         }
         saveRefresh(refresh)
         keepAccess(t)
+        reportProblem(Problem.NONE)
         _login.value = Login.SIGNED_IN
         EventLog.log(LOG_TAG, LOG_SIGNED_IN)
     }
@@ -248,6 +260,7 @@ object SpotifyAuth {
             .remove(KEY_REFRESH).remove(KEY_VERIFIER).remove(KEY_STATE).remove(KEY_PENDING_AT)
             .apply()
         Secrets.fields.release(HELD_KEY)
+        reportProblem(Problem.NONE)
         _login.value = Login.SIGNED_OUT
         EventLog.log(LOG_TAG, LOG_SIGNED_OUT)
     }
@@ -281,6 +294,7 @@ object SpotifyAuth {
             }
             if (r.code == 400 && r.body.contains("invalid_grant")) {
                 clearLogin()
+                reportProblem(Problem.LOGIN_EXPIRED)
                 EventLog.log(LOG_TAG, LOG_FAILED)
             }
             return null
@@ -309,7 +323,8 @@ object SpotifyAuth {
     }
 
     /** A sign-in failed. Someone already signed in stays signed in. */
-    private fun loginFailed() {
+    private fun loginFailed(p: Problem = Problem.NONE) {
+        reportProblem(p)
         EventLog.log(LOG_TAG, LOG_FAILED)
         if (_login.value != Login.SIGNED_IN) _login.value = Login.ERROR
     }
