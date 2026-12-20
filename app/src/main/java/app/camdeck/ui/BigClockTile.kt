@@ -34,7 +34,8 @@ internal fun BigClockTile(s: AppSettings, updateReady: Boolean, setupIncomplete:
         val sizes = ExtraPrefs.current.textSizes
         val timeScale = ((sizes["DASHBOARD"] ?: 100) * (sizes["tile:clock"] ?: 100) / 10_000f).coerceIn(0.8f, 1.15f)
         val bigDp = minOf(maxHeight * (if (clock.hasZmanim) 0.29f else 0.36f), maxWidth * (if (s.showSeconds) 0.14f else 0.18f)) * timeScale
-        val big = with(density) { (bigDp * ClockText.TIME.scale(sizes)).toSp() }
+        val boost = if (standardExpressive && maxWidth >= 420.dp && !s.showSeconds) 1.05f else 1f
+        val big = with(density) { (bigDp * ClockText.TIME.scale(sizes) * boost).toSp() }
         val inset = if (maxWidth < 220.dp) 12.dp else 22.dp
         val scroll = rememberScrollState()
         val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize().verticalScroll(scroll).heightIn(min = maxHeight)
@@ -42,7 +43,7 @@ internal fun BigClockTile(s: AppSettings, updateReady: Boolean, setupIncomplete:
         Column(body.padding(start = inset, end = inset, top = 10.dp, bottom = if (updateReady) 38.dp else 10.dp),
             verticalArrangement = Arrangement.Center) {
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(clock.time, color = colors.onSurface, fontSize = big, lineHeight = big, fontWeight = FontWeight.Light,
+                Text(clock.time, color = colors.onSurface, fontSize = big, lineHeight = big, fontWeight = if (standardExpressive) FontWeight.Medium else FontWeight.Light,
                     maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (clock.ampm.isNotEmpty()) Text(clock.ampm, color = colors.onSurfaceVariant, fontSize = (14f * ClockText.TIME.scale(sizes)).sp, maxLines = 1,
                     modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))

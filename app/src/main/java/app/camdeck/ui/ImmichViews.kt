@@ -287,7 +287,7 @@ private fun ImmichViewerContent(startId: String, onDismiss: () -> Unit) {
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val colors = MaterialTheme.colorScheme
-        Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f).trackTouches(), shape = MaterialTheme.shapes.extraLarge,
+        Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f).deckEntry(Unit, .88f).trackTouches(), shape = MaterialTheme.shapes.extraLarge,
             color = colors.surfaceContainerHigh, contentColor = colors.onSurface) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 640.dp

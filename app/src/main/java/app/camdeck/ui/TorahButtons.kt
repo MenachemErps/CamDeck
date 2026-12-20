@@ -32,7 +32,7 @@ import app.camdeck.info.TorahBits
 
 /*
  * The optional Material 3 look for the fact, vort and kids' buttons (Settings \u2192 Zmanim \u2192 "Material 3 style buttons", off by default).
- * Off: the colorful gradient pictures (InviteIcon.kt, KidsIcon) as before. On: a Material 3 tonal icon button, a rounded square in the theme's
+ * Off: the original icons (InviteIcon.kt, KidsIcon) as before. On: a Material 3 tonal icon button, a rounded square in the theme's
  * secondary container with a one-color icon in its on-color, whose corners round off while it is pressed (the Material 3 expressive shape
  * morph). Same sizes as the classic buttons, so the stacked clock layouts fit exactly as before. Only the look changes; what each button opens
  * and the daily limits are untouched.
@@ -43,7 +43,7 @@ import app.camdeck.info.TorahBits
  */
 
 /** True when the Material 3 style is turned on. Reads Compose state, so the buttons redraw as soon as the switch changes. */
-internal fun torahM3Style(): Boolean = ExtraPrefs.current.torahM3Buttons
+internal fun torahM3Style(): Boolean = expressive || ExtraPrefs.current.torahM3Buttons
 
 /** One filled shape (even-odd, so a path inside another cuts a hole in it) as a 24 x 24 icon. */
 private fun filledGlyph(name: String, path: String): ImageVector =

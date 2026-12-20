@@ -65,12 +65,17 @@ fun CardOrderSettings(s: AppSettings) {
 
     SectionHeader("Appearance", "Choose how CamDeck looks on this tablet.")
     SettingsCard {
-        ChoiceRow("Theme", listOf(DeckTheme.DARK to "Dark", DeckTheme.LIGHT to "Light", DeckTheme.SYSTEM to "Follow device"), x.theme) { mode ->
-            ExtraPrefs.update { it.copy(theme = mode) }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            SwitchRow("Wallpaper colors", "Use Material You colors from the tablet wallpaper.", x.wallpaperColors) { v ->
-                ExtraPrefs.update { it.copy(wallpaperColors = v) }
+        ExpressiveSettings()
+        if (x.activePreset != app.camdeck.data.DeckPreset.CURRENT) {
+            Hint("Choose My colors to use your usual theme and wallpaper colors.")
+        } else {
+            ChoiceRow("Theme", listOf(DeckTheme.DARK to "Dark", DeckTheme.LIGHT to "Light", DeckTheme.SYSTEM to "Follow device"), x.theme) { mode ->
+                ExtraPrefs.update { it.copy(theme = mode) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SwitchRow("Wallpaper colors", "Use Material You colors from the tablet wallpaper.", x.wallpaperColors) { v ->
+                    ExtraPrefs.update { it.copy(wallpaperColors = v) }
+                }
             }
         }
     }
@@ -82,7 +87,7 @@ fun CardOrderSettings(s: AppSettings) {
             ExtraPrefs.update { it.copy(homeGrid = v) }
         }
         if (x.homeGrid) {
-            Hint("To move or resize cards and widgets, tap Edit home screen in the bottom corner of the dashboard, or hold an empty spot. Drag a card's corner to resize it, then tap Done.")
+            Hint("To move or resize cards and widgets, tap the pencil on the dashboard, or hold an empty spot. Drag a card's corner to resize it, then tap Done.")
             ThinDivider()
             SwitchRow(
                 "Separate Shabbos layout",

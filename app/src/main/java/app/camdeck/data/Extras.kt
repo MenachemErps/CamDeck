@@ -8,6 +8,21 @@ import org.json.JSONObject
 
 enum class DeckTheme { DARK, LIGHT, SYSTEM }
 
+enum class ExpressiveLayout(val title: String) {
+    AUTO("Automatic"), COMPACT("Compact"), STANDARD("Standard");
+
+    fun compact(widthDp: Int, heightDp: Int, fontScale: Float): Boolean = when (this) {
+        COMPACT -> true
+        STANDARD -> false
+        AUTO -> widthDp < 1200 || heightDp < 840 || fontScale > 1.1f
+    }
+}
+
+enum class DeckPreset(val title: String) {
+    CURRENT("My colors"), PIXEL_DARK("Pixel Dark"), OCEAN("Ocean"), FOREST("Forest"),
+    AMOLED("AMOLED"), WARM("Warm"), PIXEL_LIGHT("Pixel Light")
+}
+
 /** Newer settings, persisted together and included in automatic backups under extras. */
 data class Extras(
     val musicPlacement: Placement = Placement.SIDE,
@@ -18,7 +33,7 @@ data class Extras(
     /** "Shabbos ends": 0 = the zmanim source's own time; otherwise this many minutes after that day's shkiah. */
     val zMotzeiMin: Int = 0,
     val vortTestMode: Boolean = false,
-    /** The fact, vort and kids' buttons drawn as Material 3 tonal buttons with one-color icons (Settings \u2192 Zmanim). Off = the colorful icons. */
+    /** The fact, vort and kids' buttons drawn as Material 3 tonal buttons with one-color icons (Settings \u2192 Zmanim). Expressive also enables this look without changing the saved switch. */
     val torahM3Buttons: Boolean = false,
     val inviteDailyLimit: Int = 0,
     val inviteMonthlyLimit: Int = 0,
@@ -61,7 +76,12 @@ data class Extras(
     val tintSeparate: Boolean = false,
     /** Settings \u2192 Text size: every area on its own instead of one size for all ([SizeLayout]); starts on the same way. */
     val textSeparate: Boolean = false,
+    val expressive: Boolean = false,
+    val expressiveLayout: ExpressiveLayout = ExpressiveLayout.AUTO,
+    val expressivePreset: DeckPreset = DeckPreset.CURRENT,
 ) {
+    val activePreset: DeckPreset get() = if (expressive) expressivePreset else DeckPreset.CURRENT
+
     fun toJson(): JSONObject = JSONObject()
         .put("musicPlacement", musicPlacement.name).put("musicShabbosBlock", musicShabbosBlock)
         .put("musicBlockBeforeMin", musicBlockBeforeMin).put("musicBlockAfterMin", musicBlockAfterMin)
@@ -79,6 +99,9 @@ data class Extras(
         .put("homeTiles", HomeLayout.toJson(homeTiles))
         .put("shabbosLayout", shabbosLayout)
         .put("shabbosTiles", HomeLayout.toJson(shabbosTiles))
+        .put("expressive", expressive)
+        .put("expressiveLayout", expressiveLayout.name)
+        .put("expressivePreset", expressivePreset.name)
         .put("theme", theme.name)
         .put("wallpaperColors", wallpaperColors)
         .put("textSizes", JSONObject(textSizes))
@@ -133,6 +156,9 @@ data class Extras(
                 homeTiles = HomeLayout.fromJson(o.optJSONArray("homeTiles")),
                 shabbosLayout = o.optBoolean("shabbosLayout", d.shabbosLayout),
                 shabbosTiles = HomeLayout.fromJson(o.optJSONArray("shabbosTiles")),
+                expressiveLayout = enumOr(o.optString("expressiveLayout"), d.expressiveLayout),
+                expressive = o.optBoolean("expressive", false),
+                expressivePreset = enumOr(o.optString("expressivePreset"), d.expressivePreset),
                 theme = enumOr(o.optString("theme"), d.theme),
                 wallpaperColors = o.optBoolean("wallpaperColors", d.wallpaperColors),
                 textSizes = sizes,

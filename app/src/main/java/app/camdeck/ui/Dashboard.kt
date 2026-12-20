@@ -465,7 +465,7 @@ fun CameraArea(
     val focused = cams.firstOrNull { it.id == focusedId }
     if (focused != null || cams.size == 1) {
         val cam = focused ?: cams[0]
-        Box(modifier) {
+        Box(if (focused != null) modifier.deckEntry(cam.id, .91f) else modifier) {
             CameraTile(
                 camera = cam,
                 url = cam.url,
@@ -480,9 +480,9 @@ fun CameraArea(
         return
     }
     val cols = if (landscape) (if (cams.size <= 2) cams.size else ceil(Math.sqrt(cams.size.toDouble())).toInt()) else 1
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (standardExpressive) 10.dp else 8.dp)) {
         cams.chunked(cols.coerceAtLeast(1)).forEach { row ->
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (standardExpressive) 10.dp else 8.dp)) {
                 row.forEach { cam ->
                     CameraTile(
                         camera = cam,
@@ -535,7 +535,7 @@ fun CameraTile(
     val playing = status.state == StreamState.PLAYING
     val live = playing && health.live
     val fullBleed = settings.layout == LayoutMode.FULLSCREEN && !ExtraPrefs.current.homeGrid
-    val shape = RoundedCornerShape(if (fullBleed) 0.dp else if (ExtraPrefs.current.homeGrid) 24.dp else 18.dp)
+    val shape = RoundedCornerShape(if (fullBleed) 0.dp else if (expressive) 28.dp else if (ExtraPrefs.current.homeGrid) 24.dp else 18.dp)
 
     Box(modifier.clip(shape).background(Color.Black)) {
         // key(session): a new player gets a new video view. Without it the screen kept showing the
@@ -601,15 +601,15 @@ private fun CameraLabel(name: String, status: StreamStatus, health: VideoHealth,
         }
     }
     Row(
-        modifier
-            .background(if (live) Color(0x99000000) else Color(0xCC000000), RoundedCornerShape(50))
+        modifier.deckEntry(text)
+            .background(if (expressive) Color(0xD911141A) else if (live) Color(0x99000000) else Color(0xCC000000), RoundedCornerShape(50))
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(Modifier.size(9.dp).graphicsLayer { alpha = if (dim) 0.35f else 1f }.background(dot, CircleShape))
         Text(name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-        Text(text, color = if (live) Color(0xCCFFFFFF) else Color(0xFFFF8A80), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = if (expressive && live) Color(0xFFA2F2C7) else if (live) Color(0xCCFFFFFF) else Color(0xFFFF8A80), fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
 }
 

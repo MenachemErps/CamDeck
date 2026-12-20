@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.camdeck.data.DeckPreset
 import app.camdeck.data.DeckTheme
 import app.camdeck.data.ExtraPrefs
 
@@ -130,13 +131,20 @@ fun CamDeckTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val appearance = ExtraPrefs.current
-    val dark = when (appearance.theme) {
-        DeckTheme.DARK -> true
-        DeckTheme.LIGHT -> false
-        DeckTheme.SYSTEM -> isSystemInDarkTheme()
+    val preset = appearance.activePreset
+    val dark = when (preset) {
+        DeckPreset.PIXEL_LIGHT -> false
+        DeckPreset.CURRENT -> when (appearance.theme) {
+            DeckTheme.DARK -> true
+            DeckTheme.LIGHT -> false
+            DeckTheme.SYSTEM -> isSystemInDarkTheme()
+        }
+        else -> true
     }
-    val scheme = remember(context, configuration, dark, appearance.wallpaperColors) {
-        if (appearance.wallpaperColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val scheme = remember(context, configuration, dark, appearance.wallpaperColors, preset) {
+        if (preset != DeckPreset.CURRENT) {
+            presetScheme(preset, if (dark) CamDeckFallbackScheme else CamDeckLightScheme)
+        } else if (appearance.wallpaperColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)).withTealAccent(dark)
         } else if (dark) CamDeckFallbackScheme else CamDeckLightScheme
     }

@@ -248,8 +248,10 @@ fun HomeGrid(
     }
 
     BoxWithConstraints(modifier.fillMaxSize().homeBackdrop()) {
-        val pad = 8.dp
-        val gap = minOf(8.dp, maxWidth / (HomeLayout.COLS * 2), maxHeight / (HomeLayout.ROWS * 2))
+        val standard = standardExpressive
+        val roomy = standard && maxWidth >= 840.dp && maxHeight >= 540.dp
+        val pad = if (roomy) 12.dp else 8.dp
+        val gap = minOf(if (roomy) 10.dp else 8.dp, maxWidth / (HomeLayout.COLS * 2), maxHeight / (HomeLayout.ROWS * 2))
         val colW = ((maxWidth - pad * 2 - gap * (HomeLayout.COLS - 1)) / HomeLayout.COLS).coerceAtLeast(1.dp)
         val rowH = ((maxHeight - pad * 2 - gap * (HomeLayout.ROWS - 1)) / HomeLayout.ROWS).coerceAtLeast(1.dp)
         val screenH = maxHeight
@@ -325,9 +327,9 @@ fun HomeGrid(
             Box(Modifier.fillMaxWidth().height(maxOf(canvasH(fixedRows), if (fixedScrolls) 0.dp else screenH))
                 .then(if (editing) Modifier.gridDots(pad, colW, rowH, gap, fixedRows) else Modifier).then(longPress)) {
                 if (target != null) {
-                    Box(Modifier.offset(px(target.x), py(target.y)).size(pw(target.w), ph(target.h)).clip(RoundedCornerShape(24.dp))
+                    Box(Modifier.offset(px(target.x), py(target.y)).size(pw(target.w), ph(target.h)).clip(RoundedCornerShape(if (expressive) 28.dp else 24.dp))
                         .background(Palette.Accent.copy(alpha = 0.12f)).drawBehind {
-                            drawRoundRect(color = Palette.Accent, cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx()),
+                            drawRoundRect(color = Palette.Accent, cornerRadius = androidx.compose.ui.geometry.CornerRadius((if (expressive) 28.dp else 24.dp).toPx()),
                                 style = Stroke(width = 2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f))))
                         })
                 }
@@ -339,7 +341,7 @@ fun HomeGrid(
                     val gw = pw(st.w) + with(density) { if (drag.mode == DragMode.RESIZE) drag.dx.toDp() else 0.dp }
                     val gh = ph(st.h) + with(density) { if (drag.mode == DragMode.RESIZE) drag.dy.toDp() else 0.dp }
                     Box(Modifier.zIndex(3f).offset(gx, gy).size(gw.coerceAtLeast(colW), gh.coerceAtLeast(rowH))
-                        .border(2.dp, Palette.Accent, RoundedCornerShape(24.dp)).background(Palette.Accent.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
+                        .border(2.dp, Palette.Accent, RoundedCornerShape(if (expressive) 28.dp else 24.dp)).background(Palette.Accent.copy(alpha = 0.10f), RoundedCornerShape(if (expressive) 28.dp else 24.dp)),
                         contentAlignment = Alignment.Center) {
                         drag.target()?.let { tt ->
                             Text("${tt.w} \u00D7 ${tt.h}", color = Palette.Text, style = MaterialTheme.typography.titleSmall,
@@ -355,10 +357,13 @@ fun HomeGrid(
         }
         // The settings gear always sits in the top-right corner of the screen, over whichever tile is there (the weather tile in
         // the usual layout). It is drawn above the tiles, so it needs no room in the clock tile.
-        if (!editing) {
+        if (!editing && standard) {
+            HomeTools(setupIncomplete, onOpenSettings, { requestEdit() },
+                Modifier.align(Alignment.TopEnd).padding(6.dp).zIndex(4f))
+        } else if (!editing) {
             GearButton(setupIncomplete, onOpenSettings, Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).zIndex(4f).alpha(0.75f))
         }
-        if (!editing) {
+        if (!editing && !standard) {
             val colors = MaterialTheme.colorScheme
             // 48 dp touch area; the round button inside it is the 36 dp it was.
             Box(Modifier.align(Alignment.BottomEnd).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Edit the home screen") { requestEdit() },
@@ -472,7 +477,7 @@ private fun NoteTile(title: String, text: String, modifier: Modifier) {
 @Composable
 private fun EditOverlay(title: String, lifted: Boolean, onMoveStart: () -> Unit, onResizeStart: () -> Unit,
     onDrag: (Offset) -> Unit, onDrop: () -> Unit, onCancel: () -> Unit, onRemove: () -> Unit) {
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(if (expressive) 28.dp else 24.dp)
     val colors = MaterialTheme.colorScheme
     val moveStart by rememberUpdatedState(onMoveStart)
     val resizeStart by rememberUpdatedState(onResizeStart)

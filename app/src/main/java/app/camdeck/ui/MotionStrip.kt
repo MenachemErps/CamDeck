@@ -257,10 +257,12 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
                     .padding(top = STRIP_TOP, bottom = 12.dp, start = 10.dp, end = 10.dp)
                     .width(w)
                     .verticalScroll(scroll),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (standardExpressive) 10.dp else 8.dp)
             ) {
                 items.forEach { d ->
-                    DetectionThumb(d, use24h, manyCameras, if (ai.crop) DetectionFocus.of(d.id) else null) { open = if (open == d.id) null else d.id }
+                    androidx.compose.runtime.key(d.id) {
+                        DetectionThumb(d, use24h, manyCameras, if (ai.crop) DetectionFocus.of(d.id) else null) { open = if (open == d.id) null else d.id }
+                    }
                 }
             }
             val shown = items.firstOrNull { it.id == open }
@@ -310,14 +312,14 @@ private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int, fo
 /** The time and the label on a thumbnail are 11 sp (they were 10 and 9); the label is cut short with an ellipsis before the time ever is. */
 @Composable
 private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, focus: Focus?, onTap: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(if (standardExpressive) 16.dp else 10.dp)
     val time = remember(d.at, use24h) { timeText(d.at, use24h) }
     Box(
-        Modifier
+        Modifier.deckEntry(d.id, .86f)
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(shape)
-            .border(1.dp, Color.White.copy(alpha = 0.6f), shape)
+            .border(1.dp, Color.White.copy(alpha = if (expressive) .25f else .6f), shape)
             .clickable(onClickLabel = "Show the ${d.label.lowercase()} detection at $time") { onTap() }
     ) {
         DetectionPicture(d, Modifier.fillMaxSize(), 20, focus)
@@ -330,17 +332,18 @@ private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, f
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            if (expressive) DetectionMark(d.label, d.person)
             Text(time, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-            Text(if (showCamera) d.cameraName else d.label, color = Color(0xDDFFFFFF), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!expressive || showCamera || detectionKind(d.label, d.person) == null) Text(if (showCamera) d.cameraName else d.label, color = Color(0xDDFFFFFF), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
 private fun DetectionLarge(d: Detection, use24h: Boolean, modifier: Modifier, onClose: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(if (expressive) 28.dp else 16.dp)
     Column(
-        modifier
+        modifier.deckEntry(d.id, .85f)
             .clip(shape)
             .background(Color(0xE6101418))
             .border(1.dp, Color.White.copy(alpha = 0.5f), shape)
