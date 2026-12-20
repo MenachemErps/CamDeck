@@ -68,6 +68,8 @@
         <!-- The music player uses the installed Zemer app as a source. Without this entry Android
              would hide the app from CamDeck and report it as not installed. -->
         <package android:name="com.jtech.zemer" />
+        <!-- The Spotify app makes the sound for the Spotify tab; CamDeck only controls it. -->
+        <package android:name="com.spotify.music" />
     </queries>
 
     <!-- Backups leave out the Shabbos-lighting file (it holds the encrypted Kasa password). -->
@@ -113,6 +115,13 @@
             <meta-data
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/usb_device_filter" />
+            <!-- The browser comes back here after the Spotify sign-in. Exact scheme and host only. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="camdeck-spotify" android:host="callback" />
+            </intent-filter>
         </activity>
 
         <!-- Kept for sharing files with other apps (cache/capture only). -->

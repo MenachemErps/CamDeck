@@ -8,12 +8,14 @@
         <exclude domain="sharedpref" path="camdeck.xml" />
         <exclude domain="sharedpref" path="camdeck_cache.xml" />
         <exclude domain="sharedpref" path="camdeck_lights.xml" />
+        <exclude domain="sharedpref" path="spotify_auth.xml" />
         <exclude domain="sharedpref" path="protect_events.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="camdeck.xml" />
         <exclude domain="sharedpref" path="camdeck_cache.xml" />
         <exclude domain="sharedpref" path="camdeck_lights.xml" />
+        <exclude domain="sharedpref" path="spotify_auth.xml" />
         <exclude domain="sharedpref" path="protect_events.xml" />
     </device-transfer>
 </data-extraction-rules>
