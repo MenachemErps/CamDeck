@@ -1,5 +1,6 @@
 package app.camdeck.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -9,6 +10,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.IntrinsicMeasurable
 import androidx.compose.ui.layout.IntrinsicMeasureScope
@@ -19,6 +22,7 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,6 +30,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.camdeck.R
 import app.camdeck.data.AppSettings
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.info.WeatherRepository
@@ -75,6 +80,12 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             // Extra rows below the blocks (narrow layout, zmanim) use the space instead, so the blocks stay as they are.
             val extraRows = clock.hasZmanim || (narrow && (s.showHebrewDate || clock.events.isNotEmpty()))
             val rowMin = if (constraints.hasBoundedHeight && !extraRows) (maxHeight - 12.dp).coerceIn(0.dp, 120.dp * font) else 0.dp
+            // Use only spare space on a wide, event-free clock; never enlarge the row for the sketch.
+            val sketch = maxWidth >= 480.dp * font && rowMin >= 58.dp && !updateReady &&
+                timeColors.fill.compositeOver(colors.surfaceContainer).luminance() <= 0.18f &&
+                ParshaSketchTrial.visible(clock.today, clock.rolled, clock.events.isNotEmpty(), s.showHebrewDate && s.clockShowParsha)
+            val sketchWidth = minOf(maxWidth * 0.27f, 188.dp)
+            val sketchHeight = minOf(rowMin - 8.dp, 82.dp).coerceAtLeast(0.dp)
             // No scrolling (owner, Dec 12): the content is centered in the tile both ways.
             val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
             val timeSize = size(if (short || narrow || inlineEvent) 28 else if (standardExpressive) 38 else 34, ClockText.TIME)
@@ -118,6 +129,11 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                         }
                                     }
                                 }
+                                if (sketch) Image(
+                                    painterResource(R.drawable.parsha_vayechi_sketch),
+                                    contentDescription = "Vayechi: Yaakov blessing Ephraim and Menashe",
+                                    modifier = Modifier.width(sketchWidth).height(sketchHeight)
+                                )
                                 if (s.showHebrewDate) ShrinkToFit { GridClockTorahAction(clock, stacked = true) }
                             }
                         }
