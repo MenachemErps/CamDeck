@@ -9,7 +9,14 @@ channel, and saved as lossless WebP with 32 alpha levels. The original archives 
 Settings > Clock & Hebrew date > Illustrations controls the feature, categories, size and opacity.
 Weekly portions, holidays and special dates are on by default; seasons, Shabbos and family events
 are opt-in. The clock must be wide enough, dark enough, have its Hebrew date and parsha line enabled,
-and have no event or update card in the way. No change to the classic or narrow clock.
+and have no update card in the way. Adaptive clock layout (on by default, switch off to restore the
+old split) measures the chosen text sizes and controls first, then widens the blue card to fit artwork
+on event days while reserving at least 150 dp (scaled for the event text and system font) for the event
+card. If there is no room for a meaningful illustration, the original split is used instead. It never
+changes the tile height or camera size. One event has its day/time above the title, and multiple events
+are compressed to short rows, as many as fit (at most four), with an accurate hidden count. Tapping
+the red card opens the entire scrollable event list, including long titles and locations. The narrow
+grid clock gets a tappable event summary; classic layout is unchanged.
 
 The selector uses the displayed Hebrew day, including the existing rollover preference. Major
 holidays are based on the local ICU Hebrew date and Israel/diaspora setting inferred from location.
@@ -17,7 +24,7 @@ Chanukah uses the clock's already-computed day number. Special Shabbos and parsh
 the existing Hebcal calendar data (Hebrew first, English aliases second); they work offline when
 the relevant month is cached. When data is missing, no guessed reading is shown. Havdalah requires
 a known Shabbos end time. Family occasions match common English event-title phrases for the current
-civil day, and are shown only if the event card does not occupy the clock. Selichos uses the calendar
+civil day, subject to the same artwork space safeguards. Selichos uses the calendar
 entry when available. Generic season images may override the weekly parsha only when enabled.
 
 Preview or replace artwork lets the user select a subject, import a transparent PNG or WebP

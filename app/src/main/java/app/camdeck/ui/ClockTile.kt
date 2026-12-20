@@ -1,6 +1,9 @@
 package app.camdeck.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +25,8 @@ import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -77,22 +82,56 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             // Extra rows below the blocks (narrow layout, zmanim) use the space instead, so the blocks stay as they are.
             val extraRows = clock.hasZmanim || (narrow && (s.showHebrewDate || clock.events.isNotEmpty()))
             val rowMin = if (constraints.hasBoundedHeight && !extraRows) (maxHeight - 12.dp).coerceIn(0.dp, 120.dp * font) else 0.dp
-            // Use only spare space on a wide, event-free clock; never enlarge the row for the sketch.
-            val sketch = maxWidth >= 480.dp * font && rowMin >= 58.dp && !updateReady &&
+            // Use spare space only. Keep the previous color, height, update and Hebrew-date guards.
+            val artworkEligible = maxWidth >= 480.dp * font && rowMin >= 58.dp && !updateReady &&
                 timeColors.fill.compositeOver(colors.surfaceContainer).luminance() <= 0.18f &&
-                clock.artwork != null && clock.events.isEmpty() && s.showHebrewDate && s.clockShowParsha
-            val sketchWidth = minOf(maxWidth * 0.27f, 188.dp) * (s.artwork.size / 100f)
-            val sketchHeight = minOf(rowMin - 8.dp, 82.dp).coerceAtLeast(0.dp) * (s.artwork.size / 100f)
-            // No scrolling (owner, Dec 12): the content is centered in the tile both ways.
+                clock.artwork != null && s.showHebrewDate && s.clockShowParsha
             val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
             val timeSize = size(if (short || narrow || inlineEvent) 28 else if (standardExpressive) 38 else 34, ClockText.TIME)
             val dateSize = size(13, ClockText.DATE)
             val hebSize = size(14, ClockText.HEBREW)
+            val chipSize = ((if (inlineEvent) 11f else 12f) * ClockText.PARSHA.scale(x.textSizes)).sp
+            val lineSize = (13f * ClockText.PARSHA.scale(x.textSizes)).sp
+            val sketchHeight = minOf(rowMin - 8.dp, 82.dp).coerceAtLeast(0.dp) * (s.artwork.size / 100f)
+            val defaultArtWidth = minOf(maxWidth * 0.27f, 188.dp) * (s.artwork.size / 100f)
+            val sketchWidthLimit = minOf(defaultArtWidth, sketchHeight * 2.4f)
+            // Include measured date/time at their chosen font sizes (including system font scale),
+            // the widest Torah button, 4 gaps, divider and the clock's padding. Only then allocate art.
+            val density = LocalDensity.current
+            val textMeasurer = rememberTextMeasurer()
+            val textStyle = LocalTextStyle.current
+            fun width(text: String, fontSize: TextUnit, bold: Boolean = false): Float {
+                if (text.isEmpty()) return 0f
+                val result = textMeasurer.measure(AnnotatedString(text), style = textStyle.copy(
+                    fontSize = fontSize, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal),
+                    maxLines = 1, softWrap = false)
+                return result.size.width / density.density
+            }
+            val adaptive = if (s.artwork.adaptiveClock && inlineEvent && artworkEligible) {
+                val timeWidth = width(clock.time, timeSize, true) +
+                    if (clock.ampm.isNotEmpty()) width(clock.ampm, size(12, ClockText.TIME)) + 4f else 0f
+                val infoWidths = infoTexts.map { width(it, if (infoTexts.size == 1) lineSize else chipSize) +
+                    if (infoTexts.size > 1) 16f else 0f }
+                // A short clock has no room for another chip row. Reserve the complete row in that case.
+                val infoWidth = if (infoWidths.size > 1 && rowMin < 96.dp * font)
+                    infoWidths.sum() + (infoWidths.size - 1) * 5f else infoWidths.maxOrNull() ?: 0f
+                val dateWidth = maxOf(width(clock.date, dateSize), width(hebrewLine, hebSize, true), infoWidth)
+                val chrome = timeWidth + dateWidth + TorahSingleIcon.value + 24f + 40f + 1f + 8f // rounding / font margin
+                AdaptiveClockPlan.choose((maxWidth - 22.dp).value, chrome, sketchWidthLimit.value,
+                    150f * font * ClockText.EVENTS.scale(x.textSizes))
+            } else null
+            val sketch = artworkEligible && (clock.events.isEmpty() || adaptive != null)
+            val sketchWidth = adaptive?.artworkWidth?.dp ?: defaultArtWidth
+            val compactEvents = s.artwork.adaptiveClock
+            var showEvents by remember { mutableStateOf(false) }
+            LaunchedEffect(clock.events.isEmpty(), compactEvents) {
+                if (clock.events.isEmpty() || !compactEvents) showEvents = false
+            }
             Column(body.padding(horizontal = 8.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = rowMin).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
-                    Surface(Modifier.weight(1f).fillMaxHeight(), shape = MaterialTheme.shapes.large,
+                    Surface(Modifier.weight(adaptive?.clockWidth ?: 1f).fillMaxHeight(), shape = MaterialTheme.shapes.large,
                         color = timeColors.fill, contentColor = timeColors.ink) {
                         if (narrow) {
                             Row(Modifier.fillMaxHeight().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -117,10 +156,6 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                             Text(hebrewLine, fontSize = hebSize, lineHeight = hebSize * 1.15f, fontWeight = FontWeight.SemiBold,
                                                 style = Bidi.style(hebrewLine), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (infoTexts.isNotEmpty()) {
-                                                val chipSize = ((if (inlineEvent) 11f else 12f) * ClockText.PARSHA.scale(x.textSizes)).sp
-                                                // A lone item is drawn like the English date (same size at the default setting), so it
-                                                // still follows the "Parsha and holidays" text size.
-                                                val lineSize = (13f * ClockText.PARSHA.scale(x.textSizes)).sp
                                                 DateColumn(infoTexts, timeColors.ink, chipSize, lineSize)
                                             }
                                         }
@@ -143,7 +178,11 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                             }
                         }
                     }
-                    if (inlineEvent) ClockEventBlock(s, clock, Modifier.weight(0.85f).fillMaxHeight())
+                    if (inlineEvent) {
+                        val eventModifier = Modifier.weight(adaptive?.eventWidth ?: 0.85f).fillMaxHeight()
+                        if (compactEvents) CompactClockEventBlock(s, clock, eventModifier) { showEvents = true }
+                        else ClockEventBlock(s, clock, eventModifier)
+                    }
                     if (!weatherOnGrid && !narrow && !s.showHebrewDate) weather?.let { w ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             WeatherGlyph(w.code, w.isDay, Modifier.size(20.dp), colors.primary)
@@ -157,15 +196,33 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                 }
                 if (s.showHebrewDate && narrow) ClockInfoBlock(clock, infoTexts, Modifier.fillMaxWidth())
                 if (narrow) clock.events.firstOrNull()?.let { (day, ev) ->
-                    val more = if (clock.events.size > 1) "  +${clock.events.size - 1}" else ""
-                    Surface(shape = MaterialTheme.shapes.small, color = eventColors.fill, contentColor = eventColors.ink) {
-                        Text(gridClockEventLine(day, ev, s.use24h, clock.today) + more, fontSize = size(13, ClockText.EVENTS),
-                            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                    val hidden = clock.events.size - 1
+                    if (compactEvents) {
+                        Surface(Modifier.fillMaxWidth().clickable(onClickLabel = "Show all events") { showEvents = true },
+                            shape = MaterialTheme.shapes.small, color = eventColors.fill, contentColor = eventColors.ink) {
+                            Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(gridClockEventWhen(day, ev, s.use24h, clock.today), fontSize = size(11, ClockText.EVENTS),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(Bidi.ltrLine(ev.title), fontSize = size(12, ClockText.EVENTS),
+                                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (hidden > 0) Text("+$hidden", fontSize = size(11, ClockText.EVENTS), maxLines = 1)
+                            }
+                        }
+                    } else {
+                        val more = if (hidden > 0) "  +$hidden" else ""
+                        Surface(shape = MaterialTheme.shapes.small, color = eventColors.fill, contentColor = eventColors.ink) {
+                            Text(gridClockEventLine(day, ev, s.use24h, clock.today) + more, fontSize = size(13, ClockText.EVENTS),
+                                fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                        }
                     }
                 }
                 if (clock.hasZmanim) ClockLineTextSize(ClockText.ZMANIM) { ZmanimClockItems(s, Modifier.fillMaxWidth()) }
             }
+            if (showEvents && clock.events.isNotEmpty()) ClockEventsDialog(s, clock) { showEvents = false }
         }
     }
 }
@@ -226,6 +283,86 @@ internal fun ShrinkToFit(modifier: Modifier = Modifier, center: Boolean = false,
             }
         }
     }
+}
+
+/** Compact cards keep the day/time separate from the title, and open the full list with a tap. */
+@Composable
+private fun CompactClockEventBlock(s: AppSettings, clock: GridClockContent, modifier: Modifier, onOpen: () -> Unit) {
+    val tint = blockColors(TintSlot.EVENT)
+    val factor = ClockText.EVENTS.scale(ExtraPrefs.current.textSizes)
+    val events = clock.events
+    val count = minOf(events.size, CompactClockEvents.MAX_PREVIEW)
+    val multiple = events.size > 1
+    Surface(modifier.clickable(onClickLabel = "Show all events", onClick = onOpen),
+        shape = MaterialTheme.shapes.large, color = tint.fill, contentColor = tint.ink) {
+        Box(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), contentAlignment = Alignment.CenterStart) {
+            Layout(content = {
+                events.take(count).forEach { (day, ev) ->
+                    Column {
+                        Text(gridClockEventWhen(day, ev, s.use24h, clock.today),
+                            fontSize = (11f * factor).sp, lineHeight = (12f * factor).sp,
+                            color = tint.ink.copy(alpha = 0.84f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(Bidi.ltrLine(ev.title), fontSize = ((if (multiple) 12f else 14f) * factor).sp,
+                            lineHeight = ((if (multiple) 14f else 16f) * factor).sp,
+                            fontWeight = FontWeight.SemiBold, maxLines = if (multiple) 1 else 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                // One possible count for each number of shown rows. At most four candidates are composed.
+                for (shown in 1..count) Text("+${events.size - shown} more", fontSize = (11f * factor).sp,
+                    lineHeight = (12f * factor).sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            }, measurePolicy = CompactEventListPolicy(count, events.size))
+        }
+    }
+}
+
+private class CompactEventListPolicy(private val count: Int, private val totalEvents: Int) : MeasurePolicy {
+    private val gapDp = 3.dp
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val gap = gapDp.roundToPx()
+        val child = Constraints(maxWidth = constraints.maxWidth)
+        val rows = measurables.take(count).map { it.measure(child) }
+        val counts = measurables.drop(count).map { it.measure(child) }
+        val visible = CompactClockEvents.visibleCount(rows.map { it.height }, constraints.maxHeight, gap,
+            counts.maxOfOrNull { it.height } ?: 0, totalEvents)
+        val all = rows.take(visible) + if (visible in 1 until totalEvents) listOf(counts[visible - 1]) else emptyList()
+        val total = all.sumOf { it.height } + gap * (all.size - 1).coerceAtLeast(0)
+        val scale = if (total > constraints.maxHeight && total > 0) constraints.maxHeight.toFloat() / total else 1f
+        val w = ((all.maxOfOrNull { it.width } ?: 0) * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
+        val h = (total * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+        return layout(w, h) {
+            var y = 0f
+            all.forEach { p ->
+                p.placeWithLayer(0, y.roundToInt()) { scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, 0f) }
+                y += (p.height + gap) * scale
+            }
+        }
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int =
+        (measurables.firstOrNull()?.minIntrinsicHeight(width) ?: 0) +
+            (if (totalEvents > 1) gapDp.roundToPx() + (measurables.getOrNull(count)?.minIntrinsicHeight(width) ?: 0) else 0)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int =
+        (measurables.firstOrNull()?.maxIntrinsicHeight(width) ?: 0) +
+            (if (totalEvents > 1) gapDp.roundToPx() + (measurables.getOrNull(count)?.maxIntrinsicHeight(width) ?: 0) else 0)
+
+}
+
+@Composable
+private fun ClockEventsDialog(s: AppSettings, clock: GridClockContent, onClose: () -> Unit) {
+    AlertDialog(onDismissRequest = onClose, title = { Text("Upcoming events") },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(clock.events) { (day, ev) ->
+                    Column {
+                        Text(gridClockEventWhen(day, ev, s.use24h, clock.today, full = true),
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Bidi.ltrLine(ev.title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                        if (ev.location.isNotBlank()) Text(Bidi.ltrLine(ev.location), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = onClose) { Text("Close") } })
 }
 
 /**
