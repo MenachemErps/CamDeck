@@ -130,14 +130,9 @@ internal fun gridClockEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean
  * stacked buttons apart and against the text). Drawn like the weather icon (owner, Dec 12): a round, soft tint of the
  * block's own text color behind the picture, with no frame or shadow, so it sits in the block as part of it. The tint
  * deepens and the button shrinks a little while pressed. It follows the block colors from Settings \u2192 Colors.
- * With "Material 3 style buttons" on (Settings \u2192 Zmanim) it is a [TorahM3Button] of the same size instead.
  */
 @Composable
-private fun TorahActionButton(size: Dp, description: String, kind: TorahBits.Kind, onClick: () -> Unit, icon: @Composable (Dp) -> Unit) {
-    if (torahM3Style()) {
-        TorahM3Button(size, kind, description, onClick)
-        return
-    }
+private fun TorahActionButton(size: Dp, description: String, onClick: () -> Unit, icon: @Composable (Dp) -> Unit) {
     val ink = LocalContentColor.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -181,17 +176,17 @@ internal fun GridClockTorahAction(clock: GridClockContent, stacked: Boolean = fa
     val count = 1 + (if (showVort) 1 else 0) + (if (showKids) 1 else 0)
     val size = if (!stacked) 36.dp else when (count) { 1 -> TorahSingleIcon; 2 -> TorahPairIcon; else -> TorahTrioIcon }
     val fact: @Composable () -> Unit = {
-        TorahActionButton(size, "Fact about this Hebrew date", TorahBits.Kind.FACT, { open(TorahBits.Kind.FACT) }) {
+        TorahActionButton(size, "Fact about this Hebrew date", { open(TorahBits.Kind.FACT) }) {
             FactIcon(it, description = "Fact about this Hebrew date")
         }
     }
     val vort: @Composable () -> Unit = {
-        TorahActionButton(size, "Friday vort", TorahBits.Kind.VORT, { open(TorahBits.Kind.VORT) }) {
+        TorahActionButton(size, "Friday vort", { open(TorahBits.Kind.VORT) }) {
             VortIcon(it, description = "Friday vort")
         }
     }
     val kids: @Composable () -> Unit = {
-        TorahActionButton(size, "Fact for the children", TorahBits.Kind.KIDS, { open(TorahBits.Kind.KIDS) }) {
+        TorahActionButton(size, "Fact for the children", { open(TorahBits.Kind.KIDS) }) {
             KidsIcon(it, description = "Fact for the children")
         }
     }

@@ -43,7 +43,9 @@ Do each and note the result:
 - [ ] **Immich video length:** In the viewer, play 60-, 61-, 90-, 180- and 300-second clips under the single-file size cap; a 301-second clip shows the duration reason. Try a slow download longer than the home-return delay (progress should keep the viewer open), cancel and retry, and check that an oversized video or full video cache shows the separate size reason rather than a duration refusal.
 
 ### Material 3 Expressive
-- Upgrade with a custom theme, tile tints and both layouts saved. Confirm the mode starts off. Search for Expressive and toggle it on. Check all six presets, My colors and the preview. Restart with a preset on, then turn it off and check the previous theme, wallpaper preference, text sizes, Torah button option and both grids.
+- Upgrade with a custom theme, tile tints and both layouts saved. Confirm the mode starts off. Search for Expressive and toggle it on. Check all six presets, My colors and the preview. Restart with a preset on, then turn it off and check the previous theme, wallpaper preference, text sizes and both grids.
 - On a small tablet, confirm Automatic indicates Compact. Verify the separate gear and pencil, unchanged clock and event space, thumbnail spacing and lack of entry animations. Resize the window and check both manual overrides survive restarting and toggling Expressive.
 - In Standard grid mode, verify the toolbar dims, wakes and respects Settings and editing PINs. Check grid drag targets, clock with seconds, Hebrew text, and next zman override on narrow and wide tiles. In classic mode check the existing gear and camera layout.
 - Focus and return from a camera. Check live, frozen and reconnecting labels. Check person, animal, vehicle and doorbell thumbnails, 12/24-hour times, motion details and calendar, weather, music and photo openings, including with system animations disabled.
+
+- In both appearance modes, verify the monochrome calendar and scroll icons retain their familiar shape on the clock and in the fact and vort dialogs. Old backups with the retired icon switch enabled must show the same icons. The kids' star and invitation scan remain unchanged.
