@@ -78,14 +78,14 @@ import kotlinx.coroutines.withContext
 fun SpotifyBrowser(modifier: Modifier) {
     val cfg by SpotifyPrefs.config.collectAsState()
     val link by remember { SpotifyRemote.state.map { it.link }.distinctUntilChanged() }
-        .collectAsState(SpotifyRemote.state.value.link)
+        .collectAsState(Link.OFF)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (link) {
             Link.OFF, Link.NEEDS_LOGIN, Link.NEEDS_DEVICE ->
                 Text("Spotify isn't set up yet. Open Settings → Music → Spotify.")
             Link.LOCKED -> {
                 val message by remember { SpotifyRemote.state.map { it.message }.distinctUntilChanged() }
-                    .collectAsState(SpotifyRemote.state.value.message)
+                    .collectAsState("")
                 Text(message)
             }
             Link.READY -> {
