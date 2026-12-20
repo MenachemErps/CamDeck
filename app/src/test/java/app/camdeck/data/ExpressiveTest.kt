@@ -12,6 +12,15 @@ class ExpressiveTest {
         assertEquals(DeckPreset.CURRENT, Extras.fromJson(bad).activePreset)
     }
 
+    @Test fun retiredIconPreferenceIsIgnoredInOldBackups() {
+        for (enabled in listOf(false, true)) {
+            val old = JSONObject().put("expressive", enabled).put("torahM3Buttons", true)
+            val restored = Extras.fromJson(old)
+            assertEquals(enabled, restored.expressive)
+            assertFalse(restored.toJson().has("torahM3Buttons"))
+        }
+    }
+
     @Test fun automaticUsesAvailableSpaceAndTextScale() {
         val auto = ExpressiveLayout.AUTO
         assertEquals(auto, Extras.fromJson(JSONObject()).expressiveLayout)
@@ -34,7 +43,7 @@ class ExpressiveTest {
     @Test fun disablingRestoresTheOriginalSettingsAcrossRestarts() {
         val original = Extras(theme = DeckTheme.SYSTEM, wallpaperColors = true,
             tintColors = mapOf("time" to -12345), textSizes = mapOf("DASHBOARD" to 110),
-            torahM3Buttons = false, homeGrid = true, homeTiles = listOf(HomeTile("clock", 0, 0, 6, 4)))
+            homeGrid = true, homeTiles = listOf(HomeTile("clock", 0, 0, 6, 4)))
         for (preset in DeckPreset.entries) {
             val on = original.copy(expressive = true, expressivePreset = preset)
             val loaded = Extras.fromJson(JSONObject(on.toJson().toString()))

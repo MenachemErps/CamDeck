@@ -188,7 +188,6 @@ object SettingsIndex {
         e(SettingsPage.ZMANIM, "Kids button", "fact children"),
         e(SettingsPage.ZMANIM, "Fact of the day", "torah ai"),
         e(SettingsPage.ZMANIM, "Friday vort", "parsha dvar torah"),
-        e(SettingsPage.ZMANIM, "Material 3 style buttons", "fact vort kids lightbulb scroll star icons tonal round"),
         e(SettingsPage.WEATHER, "Weather source", "national weather service google open-meteo key"),
         e(SettingsPage.WEATHER, "Weather card", "placement forecast"),
         e(SettingsPage.WEATHER, "Units", "fahrenheit celsius mph kmh inches"),
