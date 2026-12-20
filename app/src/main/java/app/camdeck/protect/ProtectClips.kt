@@ -2,12 +2,16 @@ package app.camdeck.protect
 
 import android.content.Context
 import app.camdeck.data.Prefs
+import app.camdeck.data.Secrets
 import app.camdeck.util.DebugArea
 import app.camdeck.util.DebugLog
 import app.camdeck.util.EventLog
+import app.camdeck.util.Opened
+import app.camdeck.util.SecretCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -20,11 +24,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 enum class ClipPhase { IDLE, WAITING, LOADING, READY, FAILED }
 
@@ -37,6 +47,20 @@ data class ClipState(
     val bytes: Long = 0L,
 )
 
+/** Not a data class: never put passwords in generated toString output. */
+internal class ClipLogin(val origin: String, val trustSelfSigned: Boolean, val user: String, val password: String) {
+    fun matches(cfg: ProtectConfig): Boolean =
+        trustSelfSigned == cfg.trustSelfSigned && runCatching { clipOrigin(cfg.host) == origin }.getOrDefault(false)
+}
+
+/** Canonical, HTTPS-only origin. Reject userinfo, query strings and malformed console addresses. */
+internal fun clipOrigin(host: String): String {
+    val url = ProtectParse.base(host).toHttpUrlOrNull() ?: error("Invalid console address")
+    require(url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&
+        url.query == null && url.fragment == null && url.encodedPath == ProtectParse.API_PATH)
+    return url.newBuilder().encodedPath("/").build().toString().removeSuffix("/")
+}
+
 /**
  * Switches for the video clips (Settings \u2192 Cameras \u2192 Detections \u2192 Video clips). Saved in the app's small settings cache like
  * [DetectionGroupPrefs], so nothing here is part of the UniFi preferences file or can disturb it. Off by default.
@@ -44,19 +68,42 @@ data class ClipState(
 object ClipPrefs {
     private const val ON_KEY = "clip_on"
     private const val SEC_KEY = "clip_sec"
+    private const val LOGIN_KEY = "clip_local_login"
+    private const val HELD_PASS_KEY = "protect:clipLogin"
     private val _on = MutableStateFlow(false)
     private val _seconds = MutableStateFlow(ClipRules.DEFAULT_SECONDS)
+    private val _login = MutableStateFlow<ClipLogin?>(null)
+    private val _passHeld = MutableStateFlow(false)
     val on: StateFlow<Boolean> = _on
     val seconds: StateFlow<Int> = _seconds
+    internal val login: StateFlow<ClipLogin?> = _login
+    val passHeld: StateFlow<Boolean> = _passHeld
     @Volatile private var loaded = false
 
+    @Synchronized
     fun load() {
         if (loaded || !Prefs.ready) return
-        loaded = true
         try {
             _on.value = Prefs.getCache(ON_KEY) == "1"
             _seconds.value = ClipRules.clampSeconds(Prefs.getCache(SEC_KEY)?.toIntOrNull() ?: ClipRules.DEFAULT_SECONDS)
+            val stored = Prefs.getCache(LOGIN_KEY).orEmpty()
+            if (stored.isNotEmpty()) {
+                val opened = Secrets.fields.openValue(stored)
+                val login = if (opened is Opened.Value && SecretCodec.isSealed(stored)) {
+                    runCatching {
+                        val o = JSONObject(opened.text)
+                        ClipLogin(o.getString("origin"), o.getBoolean("trustSelfSigned"),
+                            o.getString("user"), o.getString("password"))
+                    }.getOrNull()?.takeIf { it.user.isNotBlank() && it.password.isNotEmpty() }
+                } else null
+                _login.value = login
+                _passHeld.value = login == null
+                if (login == null) Secrets.fields.hold(HELD_PASS_KEY, stored)
+                else Secrets.fields.release(HELD_PASS_KEY)
+            }
+            loaded = true
         } catch (_: Exception) {
+            // A failed read must never replace the existing saved secret with defaults.
         }
     }
 
@@ -80,6 +127,42 @@ object ClipPrefs {
         } catch (_: Exception) {
         }
     }
+
+    /** Commit the complete credential tuple together, only after the Keystore has encrypted it. */
+    @Synchronized
+    internal fun setLocalCredentials(cfg: ProtectConfig, user: String, password: String): Boolean {
+        load()
+        if (!loaded || !Prefs.ready || user.isBlank() || password.isEmpty()) return false
+        return try {
+            val origin = clipOrigin(cfg.host)
+            val next = ClipLogin(origin, cfg.trustSelfSigned, user.trim(), password)
+            val sealed = Secrets.fields.sealValue(JSONObject()
+                .put("origin", origin).put("trustSelfSigned", cfg.trustSelfSigned)
+                .put("user", next.user).put("password", password).toString())
+            if (!SecretCodec.isSealed(sealed)) return false
+            Prefs.putCache(LOGIN_KEY, sealed)
+            _login.value = next
+            _passHeld.value = false
+            Secrets.fields.release(HELD_PASS_KEY)
+            ProtectClips.credentialsChanged()
+            true
+        } catch (_: Exception) { false }
+    }
+
+    @Synchronized
+    fun clearLocalCredentials(): Boolean {
+        load()
+        if (!loaded || !Prefs.ready) return false
+        return try {
+            Prefs.removeCache(LOGIN_KEY)
+            _login.value = null
+            _passHeld.value = false
+            Secrets.fields.release(HELD_PASS_KEY)
+            ProtectClips.credentialsChanged()
+            true
+        } catch (_: Exception) { false }
+    }
+
 }
 
 /**
@@ -100,12 +183,10 @@ object ClipPrefs {
 object ProtectClips {
     private const val TAG = "UniFi"
     private const val BUFFER = 64 * 1024
-    private const val SPACE_CHECK_EVERY = 4L * 1024 * 1024
     private const val PROGRESS_EVERY = 512L * 1024
 
     private val handler = CoroutineExceptionHandler { _, e ->
         EventLog.log(TAG, "A video clip stopped: ${e.javaClass.simpleName}")
-        failNow("", ClipRules.Failure.OTHER)
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + handler)
 
@@ -117,12 +198,30 @@ object ProtectClips {
     @Volatile private var folder: File? = null
     @Volatile private var writing: String? = null
 
-    /** Refusals of the API key in a row, and whether any clip has ever come. See [ClipRules.stopAsking]. */
-    private val authFails = AtomicInteger(0)
-    @Volatile private var everWorked = false
+    private class LocalSession(val login: ClipLogin, val cookie: String, val csrfToken: String)
+    private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val serial = Mutex()
+    private var generation = 0L
+    private var authFails = 0
+    private var authConnection = ""
+    private var authLogin: ClipLogin? = null
+    private var session: LocalSession? = null
 
-    fun forgetRefusals() {
-        authFails.set(0)
+    fun forgetRefusals() = synchronized(lock) { authFails = 0 }
+
+    internal fun credentialsChanged() {
+        synchronized(lock) {
+            generation++
+            job?.cancel()
+            job = null
+            val id = _state.value.id
+            if (id.isNotEmpty()) runCatching { folder?.let { File(it, ClipRules.fileName(id)).delete() } }
+            _state.value = ClipState()
+            session = null
+            authFails = 0
+            authConnection = ""
+            authLogin = null
+        }
     }
 
     private fun dir(app: Context): File {
@@ -135,17 +234,33 @@ object ProtectClips {
     fun request(context: Context, id: String, cameraId: String, at: Long) {
         try {
             val app = context.applicationContext
+            ClipPrefs.load()
             synchronized(lock) {
+                if (!ClipPrefs.on.value) return
                 val cur = _state.value
                 if (cur.id == id && (cur.phase == ClipPhase.WAITING || cur.phase == ClipPhase.LOADING || cur.phase == ClipPhase.READY)) return
+                generation++
+                val token = generation
                 job?.cancel()
-                if (cur.id.isNotEmpty() && cur.id != id) deleteFiles(app, cur.id)
-                if (ClipRules.stopAsking(authFails.get(), everWorked)) {
-                    _state.value = ClipState(id, ClipPhase.FAILED, message = ClipRules.message(ClipRules.Failure.AUTH))
+                if (cur.id.isNotEmpty()) deleteFiles(app, cur.id)
+                val cfg = ProtectPrefs.config.value
+                val login = ClipPrefs.login.value
+                if (authConnection != cfg.connectionKey || authLogin !== login) {
+                    authConnection = cfg.connectionKey
+                    authLogin = login
+                    authFails = 0
+                    session = null
+                }
+                if (ClipRules.stopAsking(authFails)) {
+                    _state.value = ClipState(id, ClipPhase.FAILED, message = ClipRules.message(ClipRules.Failure.AUTH, login != null))
                     return
                 }
                 _state.value = ClipState(id, ClipPhase.WAITING)
-                job = scope.launch { run(app, id, cameraId, at) }
+                job = scope.launch {
+                    try { serial.withLock { run(app, id, cameraId, at, cfg, login, token) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { put(token, ClipState(id, ClipPhase.FAILED, message = ClipRules.message(ClipRules.Failure.OTHER))) }
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -160,6 +275,7 @@ object ProtectClips {
             val app = context.applicationContext
             synchronized(lock) {
                 if (_state.value.id != id) return
+                generation++
                 job?.cancel()
                 job = null
                 deleteFiles(app, id)
@@ -175,11 +291,13 @@ object ProtectClips {
     fun wipe(context: Context) {
         try {
             synchronized(lock) {
+                generation++
                 job?.cancel()
                 job = null
+                session = null
                 _state.value = ClipState()
+                sweep(context.applicationContext, wipeAll = true)
             }
-            sweep(context.applicationContext, wipeAll = true)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -198,6 +316,7 @@ object ProtectClips {
      * the half-written and the surplus, never the one on screen or the one being written. Never throws.
      */
     fun sweep(context: Context, wipeAll: Boolean = false) {
+        synchronized(lock) {
         try {
             val d = dir(context.applicationContext)
             val cur = _state.value
@@ -210,6 +329,7 @@ object ProtectClips {
                 }
             }
         } catch (_: Throwable) {
+        }
         }
     }
 
@@ -226,8 +346,8 @@ object ProtectClips {
      * Sets the state only while it is still about [s]'s detection, so a download that was cancelled or replaced a moment ago can't
      * overwrite what the new one shows. Returns false when it was not set.
      */
-    private fun put(s: ClipState): Boolean = synchronized(lock) {
-        if (_state.value.id != s.id) {
+    private fun put(token: Long, s: ClipState): Boolean = synchronized(lock) {
+        if (generation != token || _state.value.id != s.id) {
             false
         } else {
             _state.value = s
@@ -243,32 +363,42 @@ object ProtectClips {
     private class HttpError(val code: Int) : Exception("HTTP $code")
     private class Refused(val why: ClipRules.Failure) : Exception(why.name)
 
-    private suspend fun run(app: Context, id: String, cameraId: String, at: Long) {
+    private suspend fun run(app: Context, id: String, cameraId: String, at: Long, cfg: ProtectConfig, login: ClipLogin?, token: Long) {
         val d = dir(app)
         val finalFile = File(d, ClipRules.fileName(id))
         val part = File(d, ClipRules.partName(id))
         try {
-            val cfg = ProtectPrefs.config.value
+            currentCoroutineContext().ensureActive()
+            if (ClipPrefs.passHeld.value) throw Refused(ClipRules.Failure.LOCKED)
+            if (login != null && !login.matches(cfg)) throw Refused(ClipRules.Failure.CONSOLE_CHANGED)
             if (!cfg.ready) throw Refused(ClipRules.Failure.OTHER)
             val w = ClipRules.window(at, ClipPrefs.seconds.value)
             // The recording is only complete a little after the stretch ends; wait for that instead of asking too early.
             val wait = ClipRules.waitMs(w, System.currentTimeMillis())
             if (wait > 0) {
-                put(ClipState(id, ClipPhase.WAITING))
+                put(token, ClipState(id, ClipPhase.WAITING))
                 delay(wait)
             }
-            sweep(app)
-            deleteFiles(app, id)
-            if (!ClipRules.fitsFreeSpace(0L, d.usableSpace)) throw Refused(ClipRules.Failure.NO_ROOM)
-            put(ClipState(id, ClipPhase.LOADING))
-            writing = part.name
-            download(cfg, w, cameraId, part, id, d)
+            currentCoroutineContext().ensureActive()
+            synchronized(lock) {
+                if (generation != token) return
+                sweep(app)
+                deleteFiles(app, id)
+                if (!ClipRules.fitsFreeSpace(0L, d.usableSpace)) throw Refused(ClipRules.Failure.NO_ROOM)
+                if (!put(token, ClipState(id, ClipPhase.LOADING))) return
+                writing = part.name
+            }
+            download(cfg, login, w, cameraId, part, id, d, token)
+            currentCoroutineContext().ensureActive()
             if (part.length() <= 0L) throw Refused(ClipRules.Failure.EMPTY)
-            if (!part.renameTo(finalFile)) throw IOException("rename failed")
-            writing = null
-            authFails.set(0)
-            everWorked = true
-            if (!put(ClipState(id, ClipPhase.READY, file = finalFile, bytes = finalFile.length()))) finalFile.delete()
+            synchronized(lock) {
+                if (generation != token) return
+                if (ProtectPrefs.config.value.connectionKey != cfg.connectionKey) throw Refused(ClipRules.Failure.CONSOLE_CHANGED)
+                if (!part.renameTo(finalFile)) throw IOException("rename failed")
+                writing = null
+                authFails = 0
+                put(token, ClipState(id, ClipPhase.READY, file = finalFile, bytes = finalFile.length()))
+            }
             DebugLog.d(DebugArea.STRIP) { "A video clip is ready: " + ClipRules.sizeText(finalFile.length()) }
         } catch (e: CancellationException) {
             throw e
@@ -281,9 +411,11 @@ object ProtectClips {
                 is IOException -> ClipRules.Failure.NETWORK
                 else -> ClipRules.Failure.OTHER
             }
-            if (f == ClipRules.Failure.AUTH) authFails.incrementAndGet() else authFails.set(0)
+            synchronized(lock) {
+                if (generation == token) authFails = if (f == ClipRules.Failure.AUTH) authFails + 1 else 0
+            }
             EventLog.log(TAG, "A video clip couldn't be loaded: " + (if (e is HttpError) "HTTP ${e.code}" else f.name))
-            put(ClipState(id, ClipPhase.FAILED, message = ClipRules.message(f)))
+            put(token, ClipState(id, ClipPhase.FAILED, message = ClipRules.message(f, login != null)))
         } finally {
             if (writing == part.name) writing = null
             // A half-written file never stays behind, whether the try failed, was cancelled or finished.
@@ -292,71 +424,158 @@ object ProtectClips {
     }
 
     /** Copies the console's answer into [part]. Blocking reads, so it runs in its own context and is cancelled with the call. */
-    private suspend fun download(cfg: ProtectConfig, w: ClipRules.Window, cameraId: String, part: File, id: String, d: File) = withContext(Dispatchers.IO) {
+    private suspend fun download(cfg: ProtectConfig, login: ClipLogin?, w: ClipRules.Window, cameraId: String, part: File, id: String, d: File, token: Long) = withContext(Dispatchers.IO) {
         val base = ProtectEvents.client(cfg)
         // This client is only for this download: a long read is allowed (the console may make the file as it sends it), and no pings.
         val client = base.newBuilder()
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(150, TimeUnit.SECONDS)
             .pingInterval(0, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
             .build()
         try {
-            val url = ProtectParse.base(cfg.host).removeSuffix(ProtectParse.API_PATH) + ClipRules.EXPORT_PATH + "?" + ClipRules.query(cameraId, w)
-            val req = Request.Builder().url(url).header("X-API-Key", cfg.apiKey.trim()).header("Accept", "video/mp4, */*").build()
-            val call = client.newCall(req)
-            coroutineScope {
-                // When this download is cancelled (the picture was closed), the blocked read is cancelled with it.
-                val watcher = launch {
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        call.cancel()
-                    }
-                }
-                try {
-                    call.execute().use { r ->
-                        if (!r.isSuccessful) throw HttpError(r.code)
-                        val body = r.body ?: throw Refused(ClipRules.Failure.EMPTY)
-                        if (!ClipRules.looksLikeVideo(r.header("Content-Type"))) throw Refused(ClipRules.Failure.NOT_VIDEO)
-                        val announced = body.contentLength()
-                        val used = d.listFiles().orEmpty().filter { it.isFile && it.name != part.name }.sumOf { it.length() }
-                        when (ClipRules.verdict(announced, used)) {
-                            ClipRules.Verdict.TOO_BIG -> throw Refused(ClipRules.Failure.TOO_BIG)
-                            ClipRules.Verdict.NO_ROOM -> throw Refused(ClipRules.Failure.NO_ROOM)
-                            ClipRules.Verdict.OK -> {}
+            val baseUrl = clipOrigin(cfg.host)
+            val url = baseUrl + ClipRules.EXPORT_PATH + "?" + ClipRules.query(cameraId, w)
+            var retriedAuth = false
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                if (ProtectPrefs.config.value.connectionKey != cfg.connectionKey) throw Refused(ClipRules.Failure.CONSOLE_CHANGED)
+                val cached = synchronized(lock) { session?.takeIf { generation == token && it.login === login } }
+                val activeSession = if (login != null) {
+                    cached ?: cancellableLogin(client, login).also { fresh ->
+                        synchronized(lock) {
+                            if (generation == token && ClipPrefs.login.value === login &&
+                                ProtectPrefs.config.value.connectionKey == cfg.connectionKey) session = fresh
                         }
-                        if (announced > 0 && !ClipRules.fitsFreeSpace(announced, d.usableSpace)) throw Refused(ClipRules.Failure.NO_ROOM)
-                        var total = 0L
-                        var lastSpace = 0L
-                        var lastShown = 0L
-                        val buf = ByteArray(BUFFER)
-                        body.byteStream().use { input ->
-                            part.outputStream().use { out ->
-                                while (true) {
-                                    ensureActive()
-                                    val n = input.read(buf)
-                                    if (n < 0) break
-                                    total += n
-                                    if (total > ClipRules.MAX_BYTES) throw Refused(ClipRules.Failure.TOO_BIG)
-                                    if (total - lastSpace >= SPACE_CHECK_EVERY) {
-                                        lastSpace = total
-                                        if (!ClipRules.fitsFreeSpace(SPACE_CHECK_EVERY, d.usableSpace)) throw Refused(ClipRules.Failure.NO_ROOM)
-                                    }
-                                    out.write(buf, 0, n)
-                                    if (total - lastShown >= PROGRESS_EVERY) {
-                                        lastShown = total
-                                        put(ClipState(id, ClipPhase.LOADING, bytes = total))
+                    }
+                } else null
+                currentCoroutineContext().ensureActive()
+                if (ProtectPrefs.config.value.connectionKey != cfg.connectionKey) throw Refused(ClipRules.Failure.CONSOLE_CHANGED)
+                val reqBuilder = Request.Builder().url(url).header("Accept", "video/mp4, */*")
+                if (activeSession != null) {
+                    reqBuilder.header("Cookie", activeSession.cookie)
+                    if (activeSession.csrfToken.isNotEmpty()) reqBuilder.header("X-CSRF-Token", activeSession.csrfToken)
+                } else {
+                    reqBuilder.header("X-API-Key", cfg.apiKey.trim())
+                }
+                val call = client.newCall(reqBuilder.build())
+                var retryWithFreshLogin = false
+                coroutineScope {
+                    // When this download is cancelled (the picture was closed), the blocked read is cancelled with it.
+                    val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            call.cancel()
+                        }
+                    }
+                    try {
+                        call.execute().use { r ->
+                            if ((r.code == 401 || r.code == 403) && cached != null && !retriedAuth) {
+                                // Session may have expired on the console; drop it and log in once more.
+                                synchronized(lock) { if (session === cached) session = null }
+                                retriedAuth = true
+                                retryWithFreshLogin = true
+                                return@use
+                            }
+                            if (!r.isSuccessful) {
+                                if (r.code == 401 || r.code == 403) synchronized(lock) { if (session === activeSession) session = null }
+                                throw HttpError(r.code)
+                            }
+                            val body = r.body ?: throw Refused(ClipRules.Failure.EMPTY)
+                            if (!ClipRules.looksLikeVideo(r.header("Content-Type"))) throw Refused(ClipRules.Failure.NOT_VIDEO)
+                            val announced = body.contentLength()
+                            val used = d.listFiles().orEmpty().filter { it.isFile && it.name != part.name }.sumOf { it.length() }
+                            when (ClipRules.verdict(announced, used)) {
+                                ClipRules.Verdict.TOO_BIG -> throw Refused(ClipRules.Failure.TOO_BIG)
+                                ClipRules.Verdict.NO_ROOM -> throw Refused(ClipRules.Failure.NO_ROOM)
+                                ClipRules.Verdict.OK -> {}
+                            }
+                            if (announced > 0 && !ClipRules.fitsFreeSpace(announced, d.usableSpace)) throw Refused(ClipRules.Failure.NO_ROOM)
+                            var total = 0L
+                            var lastShown = 0L
+                            val buf = ByteArray(BUFFER)
+                            body.byteStream().use { input ->
+                                part.outputStream().use { out ->
+                                    while (true) {
+                                        ensureActive()
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        total += n
+                                        if (total > ClipRules.MAX_BYTES) throw Refused(ClipRules.Failure.TOO_BIG)
+                                        if (ClipRules.verdict(total, used) == ClipRules.Verdict.NO_ROOM ||
+                                            !ClipRules.fitsFreeSpace(n.toLong(), d.usableSpace)) throw Refused(ClipRules.Failure.NO_ROOM)
+                                        out.write(buf, 0, n)
+                                        if (total - lastShown >= PROGRESS_EVERY) {
+                                            lastShown = total
+                                            put(token, ClipState(id, ClipPhase.LOADING, bytes = total))
+                                        }
                                     }
                                 }
                             }
                         }
+                    } finally {
+                        watcher.cancel()
                     }
-                } finally {
-                    watcher.cancel()
                 }
+                if (!retryWithFreshLogin) break
             }
         } finally {
             ProtectEvents.release(client)
         }
+    }
+
+    /** Cancel the HTTP call even while a blocking login read is in progress. */
+    private suspend fun cancellableLogin(client: OkHttpClient, login: ClipLogin): LocalSession {
+        val payload = JSONObject()
+            .put("username", login.user)
+            .put("password", login.password)
+            .put("rememberMe", false)
+            .toString()
+        val req = Request.Builder().url(login.origin + ClipRules.LOGIN_PATH)
+            .post(payload.toRequestBody(JSON_TYPE))
+            .header("Accept", "application/json").build()
+        val call = client.newCall(req)
+        return coroutineScope {
+            val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { call.cancel() }
+            }
+            try {
+                ensureActive()
+                call.execute().use { r ->
+                    if (!r.isSuccessful) throw HttpError(r.code)
+                    val cookie = ClipRules.cookieHeader(r.headers("Set-Cookie"), login.origin)
+                    if (cookie.isEmpty()) throw Refused(ClipRules.Failure.AUTH)
+                    LocalSession(login, cookie, r.header("X-CSRF-Token").orEmpty().trim())
+                }
+            } finally { watcher.cancel() }
+        }
+    }
+
+    /** Tests exactly the supplied credentials without installing a session or changing the clip state. */
+    suspend fun testLocalLogin(cfg: ProtectConfig, user: String, password: String): String = withContext(Dispatchers.IO) {
+        if (cfg.host.isBlank()) return@withContext "Enter the UniFi console address first."
+        if (user.isBlank() || password.isEmpty()) return@withContext "Enter both username and password."
+        val origin = runCatching { clipOrigin(cfg.host) }.getOrNull()
+            ?: return@withContext "Invalid console address."
+        val client = ProtectEvents.client(cfg).newBuilder()
+            .readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS)
+            .pingInterval(0, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).build()
+        try {
+            cancellableLogin(client, ClipLogin(origin, cfg.trustSelfSigned, user.trim(), password))
+            "Login worked. Video export permissions are not tested."
+        } catch (e: CancellationException) { throw e }
+        catch (e: HttpError) {
+            if (e.code == 401 || e.code == 403) "UniFi rejected that login (HTTP ${e.code})."
+            else "UniFi answered HTTP ${e.code}."
+        } catch (e: Refused) { "UniFi didn't return a session cookie." }
+        catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            "Couldn't reach the UniFi console (${e.javaClass.simpleName})."
+        } catch (e: Exception) { "Login failed (${e.javaClass.simpleName})." }
+        finally { ProtectEvents.release(client) }
     }
 }
