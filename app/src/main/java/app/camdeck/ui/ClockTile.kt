@@ -21,7 +21,6 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,7 +28,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.camdeck.R
 import app.camdeck.data.AppSettings
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.info.WeatherRepository
@@ -82,9 +80,9 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             // Use only spare space on a wide, event-free clock; never enlarge the row for the sketch.
             val sketch = maxWidth >= 480.dp * font && rowMin >= 58.dp && !updateReady &&
                 timeColors.fill.compositeOver(colors.surfaceContainer).luminance() <= 0.18f &&
-                ParshaSketchTrial.visible(clock.today, clock.rolled, clock.events.isNotEmpty(), s.showHebrewDate && s.clockShowParsha)
-            val sketchWidth = minOf(maxWidth * 0.27f, 188.dp)
-            val sketchHeight = minOf(rowMin - 8.dp, 82.dp).coerceAtLeast(0.dp)
+                clock.artwork != null && clock.events.isEmpty() && s.showHebrewDate && s.clockShowParsha
+            val sketchWidth = minOf(maxWidth * 0.27f, 188.dp) * (s.artwork.size / 100f)
+            val sketchHeight = minOf(rowMin - 8.dp, 82.dp).coerceAtLeast(0.dp) * (s.artwork.size / 100f)
             // No scrolling (owner, Dec 12): the content is centered in the tile both ways.
             val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
             val timeSize = size(if (short || narrow || inlineEvent) 28 else if (standardExpressive) 38 else 34, ClockText.TIME)
@@ -128,13 +126,19 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                         }
                                     }
                                 }
-                                if (sketch) ParshaArtwork(
-                                    painter = painterResource(R.drawable.parsha_vayechi_sketch),
-                                    parsha = ParshaSketchTrial.PARSHA,
-                                    readingDate = ParshaSketchTrial.readingDate,
-                                    description = "Vayechi: Yaakov blessing Ephraim and Menashe",
-                                    modifier = Modifier.width(sketchWidth).height(sketchHeight)
-                                )
+                                if (sketch) clock.artwork?.let { choice ->
+                                    ArtworkCatalog.byId[choice.id]?.let { entry ->
+                                        ParshaArtwork(
+                                            painter = rememberArtworkPainter(entry),
+                                            parsha = entry.name,
+                                            readingDate = choice.date,
+                                            description = entry.name,
+                                            modifier = Modifier.width(sketchWidth).height(sketchHeight),
+                                            opacity = s.artwork.opacity / 100f,
+                                            isParsha = entry.category == "parsha" || entry.category == "combined_parsha"
+                                        )
+                                    }
+                                }
                                 if (s.showHebrewDate) ShrinkToFit { GridClockTorahAction(clock, stacked = true) }
                             }
                         }

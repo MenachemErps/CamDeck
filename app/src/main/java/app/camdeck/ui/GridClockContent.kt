@@ -24,6 +24,7 @@ import app.camdeck.info.DailyZmanim
 import app.camdeck.info.EventStore
 import app.camdeck.info.HebcalMonth
 import app.camdeck.info.HebrewDate
+import app.camdeck.info.inIsrael
 import app.camdeck.info.TorahBits
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -48,6 +49,7 @@ internal data class GridClockContent(
     val rolled: Boolean,
     /** The same entries as [extras], each with what it is (the clock draws chips from these). */
     val extraItems: List<ClockExtras.Item> = emptyList(),
+    val artwork: ArtworkChoice? = null,
 )
 
 /** The day of Chanukah (1-8) whose daytime is the civil date [day], or null outside Chanukah. Offline (ICU Hebrew calendar). */
@@ -105,6 +107,25 @@ internal fun rememberGridClockContent(s: AppSettings, datePattern: String): Grid
             }
         }
     }
+    val artwork = remember(minute, rolled, months, s.artwork, s.customEvents, s.weatherLat, s.weatherLon, zst) {
+        if (!s.artwork.enabled) null else {
+            val ym = YearMonth.from(hebrewDay)
+            val items = months[ym.toString()].orEmpty() + months[ym.plusMonths(1).toString()].orEmpty()
+            val p = HebrewDate.partsOf(hebrewDay)
+            val nextMonth = (1L..7L).any { offset ->
+                val next = HebrewDate.partsOf(hebrewDay.plusDays(offset))
+                next.day == 1 && next.month != 0 && next.month != p.month
+            }
+            val end = shabbosEndsPick(months, local)
+            val motzei = end != null && !end.inProgress && !end.yomTov &&
+                end.time.toLocalDate() == today && !local.isBefore(end.time)
+            ArtworkSelection.choose(s.artwork, today, rolled, p.month, p.day,
+                s.weatherLat?.let { lat -> s.weatherLon?.let { lon -> inIsrael(lat, lon) } } ?: false,
+                chanukahDay(hebrewDay), items,
+                s.customEvents.filter { it.occursOn(today) && !EventStore.isOver(today, it, local) }.map { it.title },
+                motzei, nextMonth)
+        }
+    }
     val pattern = (if (s.use24h) "HH:mm" else "h:mm") + if (s.showSeconds) ":ss" else ""
     val locale = Locale.getDefault()
     val timeFmt = remember(pattern, locale) { SimpleDateFormat(pattern, locale) }
@@ -112,7 +133,7 @@ internal fun rememberGridClockContent(s: AppSettings, datePattern: String): Grid
     val ampmFmt = remember { SimpleDateFormat("a", Locale.US) }
     val instant = Date(now)
     return GridClockContent(timeFmt.format(instant), if (s.use24h) "" else ampmFmt.format(instant).lowercase(Locale.US),
-        dateFmt.format(instant), hebrew, extraItems.map { it.text }, events, hasZmanim, today, rolled, extraItems)
+        dateFmt.format(instant), hebrew, extraItems.map { it.text }, events, hasZmanim, today, rolled, extraItems, artwork)
 }
 
 internal fun gridClockEventLine(day: LocalDate, ev: CustomEvent, use24h: Boolean, today: LocalDate): String {

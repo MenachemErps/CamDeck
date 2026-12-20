@@ -475,6 +475,7 @@ private fun ClockSection(s: AppSettings) {
             SwitchRow("This week's parsha and today's holiday", "Shown after the Hebrew date.", s.clockShowParsha) { v -> Prefs.update { it.copy(clockShowParsha = v) } }
         }
     }
+    if (grid) ArtworkSettings(s)
     Hint("To add zmanim or events to the clock, see Zmanim or Calendar & events. To change the colors of the blocks, see Colors.")
 }
 
