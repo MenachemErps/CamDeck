@@ -12,11 +12,12 @@ The keys listed below are saved as `enc1:` text, locked with an AES-256 key that
 | Camera passwords | the settings document, inside each camera |
 | Backup AI keys | `camdeck_cache` (`ai_backups`) |
 | UniFi Protect API key | `protect_events` file |
+| Spotify refresh token | `spotify_auth` file |
 
 Code: `util/SecretBox.kt` (the text form, pure), `util/KeystoreCipher.kt` (the Keystore key), `data/Secrets.kt` (which fields are secret, locking and unlocking them, and the held keys below). `Prefs` locks on save and unlocks on load, so the rest of the app still sees plain values in memory.
 
 - An older plain-text key is locked the first time the new version starts.
-- If the Keystore can't lock a key, it is saved as before (a key is never lost to a Keystore problem) and the Diagnostics log says so.
+- If the Keystore can't lock a key, it is saved as before (a key is never lost to a Keystore problem) and the Diagnostics log says so. **Spotify is the exception:** an unlocked refresh token is kept in memory only, never saved in plain text.
 
 ### A key that can't be unlocked is kept, not blanked
 
@@ -40,7 +41,7 @@ Not changed: the Settings PIN (compared as typed), the stream addresses (a UniFi
 Settings → Backup → API key backup. You choose a passphrase (8+ characters); CamDeck writes the keys into one file, locked with that passphrase (PBKDF2-HMAC-SHA256, 200,000 rounds, then AES-256-GCM), wherever you choose to save it (the Android file picker: Downloads, Drive, a USB stick). To restore, type the same passphrase and pick the file.
 
 - CamDeck can't recover a forgotten passphrase.
-- The file holds: the keys in the table above except camera passwords (those are in the normal settings backup).
+- The file holds: the keys in the table above except camera passwords (those are in the normal settings backup) and the Spotify refresh token. Spotify auth is excluded from Android cloud and device-transfer backups as well; sign in again after reinstalling. The access token is only in memory.
 - `data/KeyVaultCrypto.kt` (file format, pure), `data/KeyVault.kt` (what goes in it: one `KeySource` per kind of key; another module can add its own), `ui/KeyVaultSettings.kt` (the card).
 
 Not verified on a tablet yet: the real Keystore (including the first-start migration of existing plain keys), the file picker in kiosk (pinned) mode, and how long the passphrase step takes on the tablet.
