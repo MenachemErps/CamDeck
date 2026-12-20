@@ -1,8 +1,6 @@
 package app.camdeck.ui
 
 import android.content.ContextWrapper
-import android.net.Uri
-import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -59,16 +57,18 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import app.camdeck.AppState
 import app.camdeck.info.ImmichMemories
 import app.camdeck.info.VideoRules
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.delay
-import java.io.File
 
 private const val IDLE = 0
 private const val LOADING = 1
@@ -92,14 +92,15 @@ private val VolumeOffIcon: ImageVector by lazy {
 }
 
 /**
- * One video page of the photo viewer. It shows the still picture ([still]) with a play button. Tapping play saves the video on the
- * tablet when it isn't there yet ([ImmichMemories.ensureVideo], with progress and a Cancel button) and then plays it, muted, with
- * play / pause, a seek bar, the time and a mute / unmute button. Nothing is fetched or played until play is tapped.
+ * One video page of the photo viewer. It shows the still picture ([still]) with a play button. Tapping play checks that Immich will
+ * play the video ([ImmichMemories.openVideoStream], with a Cancel button) and then streams it, muted, with play / pause, a seek
+ * bar, the time and a mute / unmute button. The video is never downloaded or saved: the player reads it from Immich as it plays, so
+ * a long or large video starts in a few seconds. Nothing is fetched or played until play is tapped.
  *
  * Only one video plays at a time because only the current page has a player: swiping to another page (or closing the viewer)
- * cancels a running download and releases the player. A video that can't be played (a format this tablet can't decode, a failed
- * download) goes back to its still with a one-line reason; the viewer never crashes or closes because of it.
- * [onBusy] tells the viewer (id, true) while this page is downloading or playing, so the slideshow doesn't move on in the middle.
+ * cancels a running check and releases the player, which closes the connection. A video that can't be played (a format this
+ * tablet can't decode, Immich not reachable) goes back to its still with a one-line reason; the viewer never crashes or closes
+ * because of it. [onBusy] tells the viewer (id, true) while this page is opening or playing, so the slideshow doesn't move on in the middle.
  */
 @Composable
 internal fun VideoPage(
@@ -109,13 +110,9 @@ internal fun VideoPage(
     onBusy: (String, Boolean) -> Unit,
     still: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val tooLong = !VideoRules.lengthOk(p.durSec)
     var phase by remember(p.id) { mutableIntStateOf(IDLE) }
-    var file by remember(p.id) { mutableStateOf<File?>(null) }
+    var stream by remember(p.id) { mutableStateOf<ImmichMemories.VideoStream?>(null) }
     var note by remember(p.id) { mutableStateOf(ImmichMemories.videoNote(p.id)) }
-    var written by remember(p.id) { mutableLongStateOf(0L) }
-    var total by remember(p.id) { mutableLongStateOf(0L) }
     // False once the video has played to its end, so the slideshow may go on.
     var active by remember(p.id) { mutableStateOf(true) }
     val busyNow by rememberUpdatedState(onBusy)
@@ -123,33 +120,20 @@ internal fun VideoPage(
     LaunchedEffect(current) {
         if (!current) {
             phase = IDLE
-            file = null
+            stream = null
         }
     }
     LaunchedEffect(phase, active) { busyNow(p.id, phase == LOADING || (phase == PLAYING && active)) }
     DisposableEffect(p.id) { onDispose { busyNow(p.id, false) } }
 
+    // Cancel (phase back to IDLE) or swiping away cancels this effect, so a late answer is never used.
     LaunchedEffect(phase, current) {
         if (phase != LOADING || !current) return@LaunchedEffect
-        written = 0L
-        total = 0L
-        var lastUpdate = 0L
-        val r = ImmichMemories.ensureVideo(context, p.id) { w, t ->
-            // Actual download progress counts as activity; a slow five-minute clip must not close the viewer.
-            // Throttle UI writes to avoid recomposing on each chunk. A stalled download still times out or can be cancelled.
-            val now = SystemClock.elapsedRealtime()
-            if (lastUpdate == 0L || now - lastUpdate >= 250L || (t > 0L && w >= t)) {
-                written = w
-                total = t
-                AppState.touch()
-                lastUpdate = now
-            }
-        }
-        val f = r.file
-        if (f != null) {
+        val r = ImmichMemories.openVideoStream(p.id)
+        if (r.uri != null) {
             note = ""
             active = true
-            file = f
+            stream = r
             phase = PLAYING
         } else {
             note = r.note
@@ -158,16 +142,16 @@ internal fun VideoPage(
     }
 
     Box(Modifier.fillMaxSize()) {
-        val f = file
-        if (phase == PLAYING && f != null) {
+        val st = stream
+        if (phase == PLAYING && st != null) {
             VideoPlayer(
-                file = f,
+                stream = st,
                 onTap = onTap,
                 onActive = { active = it },
-                onProblem = { msg ->
-                    ImmichMemories.noteVideoProblem(p.id, msg)
+                onProblem = { msg, permanent ->
+                    if (permanent) ImmichMemories.noteVideoProblem(p.id, msg)
                     note = msg
-                    file = null
+                    stream = null
                     phase = IDLE
                 },
             )
@@ -189,17 +173,14 @@ internal fun VideoPage(
                     Modifier.align(Alignment.Center).background(DIM, RoundedCornerShape(16.dp)).padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (total > 0L) CircularProgressIndicator(
-                        progress = { (written.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                        color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(40.dp),
-                    ) else CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(40.dp))
                     Text(
-                        if (total > 0L) "Getting the video\u2026 ${written / (1024 * 1024)} of ${total / (1024 * 1024)} MB" else "Getting the video\u2026",
+                        "Opening the video\u2026",
                         color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp),
                     )
                     TextButton(onClick = { phase = IDLE; AppState.touch() }) { Text("Cancel", color = Color.White) }
                 }
-            } else if (!tooLong) {
+            } else {
                 Box(
                     Modifier.align(Alignment.Center).size(72.dp).background(DIM, CircleShape)
                         .clickable(onClickLabel = "Play video", role = Role.Button) {
@@ -210,7 +191,7 @@ internal fun VideoPage(
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Filled.PlayArrow, "Play video", Modifier.size(44.dp), tint = Color.White) }
             }
-            val msg = if (tooLong) ImmichMemories.videoTooLong() else note
+            val msg = note
             if (msg.isNotBlank() && phase != LOADING) {
                 Text(
                     msg, color = Color.White, style = MaterialTheme.typography.bodySmall,
@@ -223,30 +204,41 @@ internal fun VideoPage(
 }
 
 /**
- * The player for one saved video: Media3 ExoPlayer, created when this appears and released when it leaves (and the video's
- * own file is read from the tablet, so playing needs no network). Muted until the speaker button is tapped. The player is
- * paused when the app is stopped, so a video never keeps running behind another app. Any playback error goes to [onProblem].
+ * The player for one streamed video: Media3 ExoPlayer, created when this appears and released when it leaves (which also closes the
+ * connection to Immich). It reads the video over HTTP with the API key header and plays while it loads; seeking uses range
+ * requests, so nothing is saved on the tablet. The buffer is small (about 15 s, at most 24 MB) so a big video can't use up memory or
+ * the network the cameras need. Muted until the speaker button is tapped. The player is paused when the app is stopped, so a video
+ * never keeps running behind another app. Any playback error goes to [onProblem] (the reason, and whether it will be the same next time).
  */
 @OptIn(UnstableApi::class)
 @Composable
-private fun VideoPlayer(file: File, onTap: () -> Unit, onActive: (Boolean) -> Unit, onProblem: (String) -> Unit) {
+private fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, onActive: (Boolean) -> Unit, onProblem: (String, Boolean) -> Unit) {
     val context = LocalContext.current
     val tapNow by rememberUpdatedState(onTap)
     val activeNow by rememberUpdatedState(onActive)
     val problemNow by rememberUpdatedState(onProblem)
-    var exo by remember(file.path) { mutableStateOf<ExoPlayer?>(null) }
-    var surface by remember(file.path) { mutableStateOf<PlayerView?>(null) }
-    var wantPlay by remember(file.path) { mutableStateOf(true) }
-    var ended by remember(file.path) { mutableStateOf(false) }
-    var muted by remember(file.path) { mutableStateOf(true) }
-    var pos by remember(file.path) { mutableLongStateOf(0L) }
-    var dur by remember(file.path) { mutableLongStateOf(0L) }
-    var drag by remember(file.path) { mutableStateOf<Float?>(null) }
+    val key = stream.uri.orEmpty()
+    var exo by remember(key) { mutableStateOf<ExoPlayer?>(null) }
+    var surface by remember(key) { mutableStateOf<PlayerView?>(null) }
+    var wantPlay by remember(key) { mutableStateOf(true) }
+    var ended by remember(key) { mutableStateOf(false) }
+    var buffering by remember(key) { mutableStateOf(true) }
+    var muted by remember(key) { mutableStateOf(true) }
+    var pos by remember(key) { mutableLongStateOf(0L) }
+    var dur by remember(key) { mutableLongStateOf(0L) }
+    var drag by remember(key) { mutableStateOf<Float?>(null) }
 
-    DisposableEffect(file.path) {
+    DisposableEffect(key) {
         val pl = try {
             ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
-                .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(2_000, 8_000, 500, 1_000).build())
+                // About 15 s ahead and never more than 24 MB, however high the video's bit rate is (a long 4K video must not fill the tablet's memory).
+                .setLoadControl(
+                    DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(3_000, 15_000, 1_000, 2_000)
+                        .setTargetBufferBytes(24 * 1024 * 1024)
+                        .setPrioritizeTimeOverSizeThresholds(false)
+                        .build()
+                )
                 // No audio focus: starting a muted clip must not pause the music (Zemer) that may be playing.
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), false)
                 .build()
@@ -254,7 +246,7 @@ private fun VideoPlayer(file: File, onTap: () -> Unit, onActive: (Boolean) -> Un
             null
         }
         if (pl == null) {
-            problemNow("This tablet couldn't start its video player, so only the picture is shown.")
+            problemNow("This tablet couldn't start its video player, so only the picture is shown.", true)
             return@DisposableEffect onDispose { }
         }
         pl.volume = 0f
@@ -266,19 +258,30 @@ private fun VideoPlayer(file: File, onTap: () -> Unit, onActive: (Boolean) -> Un
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 ended = playbackState == Player.STATE_ENDED
+                buffering = playbackState == Player.STATE_BUFFERING
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // Only the error's name is logged: the address and key are never written to the log.
                 EventLog.log("Photos", "A video couldn't be played: " + error.errorCodeName)
-                problemNow("This tablet couldn't play this video (" + error.errorCodeName + "), so only its picture is shown.")
+                val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                val network = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                val problem = VideoRules.problem(code, network, error.errorCodeName)
+                problemNow(problem.note, problem.remember)
             }
         })
         try {
-            pl.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            val http = DefaultHttpDataSource.Factory()
+                .setDefaultRequestProperties(stream.headers)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(20_000)
+            pl.setMediaSource(ProgressiveMediaSource.Factory(http).createMediaSource(MediaItem.fromUri(key)))
             pl.prepare()
             pl.playWhenReady = true
         } catch (e: Exception) {
-            problemNow("This video couldn't be opened, so only its picture is shown.")
+            problemNow("This video couldn't be opened, so only its picture is shown.", false)
         }
         // The picture view is made here too, so it is detached from the player before the player is released (as the camera player does).
         val view = PlayerView(context).apply {
@@ -319,7 +322,8 @@ private fun VideoPlayer(file: File, onTap: () -> Unit, onActive: (Boolean) -> Un
                 if (drag == null) pos = pl.currentPosition.coerceAtLeast(0L)
                 val d = pl.duration
                 dur = if (d == C.TIME_UNSET || d < 0L) 0L else d
-                if (pl.isPlaying) AppState.touch()
+                // Opening a slow connection counts as use too, so the viewer isn't closed for being idle while the video loads.
+                if (pl.isPlaying || pl.playbackState == Player.STATE_BUFFERING) AppState.touch()
             } catch (_: Exception) {
             }
             delay(250)
@@ -329,6 +333,9 @@ private fun VideoPlayer(file: File, onTap: () -> Unit, onActive: (Boolean) -> Un
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         val v = surface
         if (v != null) AndroidView(factory = { v }, modifier = Modifier.fillMaxSize())
+        if (buffering && !ended) {
+            CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.align(Alignment.Center).size(40.dp))
+        }
         // A tap on the picture shows or hides the thumbnail strip, like on a photo.
         Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { tapNow() }) })
         Column(
