@@ -130,9 +130,9 @@ class ClipRulesTest {
         assertEquals(ClipRules.Failure.SERVER, ClipRules.failureOfHttp(500))
         assertEquals(ClipRules.Failure.SERVER, ClipRules.failureOfHttp(429))
         for (f in ClipRules.Failure.values()) assertTrue(ClipRules.message(f).isNotBlank())
-        assertFalse(ClipRules.stopAsking(2, false))
-        assertTrue(ClipRules.stopAsking(3, false))
-        assertFalse(ClipRules.stopAsking(5, true))
+        assertFalse(ClipRules.stopAsking(2))
+        assertTrue(ClipRules.stopAsking(3))
+        assertTrue(ClipRules.stopAsking(5))
     }
 
     @Test
@@ -140,5 +140,46 @@ class ClipRulesTest {
         assertEquals("0 KB", ClipRules.sizeText(-5L))
         assertEquals("340 KB", ClipRules.sizeText(340L * 1024))
         assertEquals("12 MB", ClipRules.sizeText(12L * 1024 * 1024 + 5))
+    }
+
+    @Test
+    fun cookieHeaderExtractsNameValuePairsAndAuthMessageReflectsLocalUser() {
+        val header = ClipRules.cookieHeader(
+            listOf(
+                "TOKEN=; Path=/; Max-Age=0",
+                "TOKEN=abc123; Path=/; HttpOnly; Secure",
+                "other=xyz; Path=/; SameSite=Lax",
+                "wrongPath=ignore; Path=/api/auth",
+                "wrongDomain=ignore; Domain=other.example; Path=/",
+                "expired=ignore; Max-Age=0; Path=/",
+                "TOKEN=new456; Path=/",
+                "dropme=; Path=/",
+                "noequals",
+            ),
+            "https" + "://" + "console.example"
+        )
+        assertEquals("TOKEN=new456; other=xyz", header)
+        assertTrue(ClipRules.message(ClipRules.Failure.AUTH, usingLocalUser = false).contains("API key"))
+        assertTrue(ClipRules.message(ClipRules.Failure.AUTH, usingLocalUser = true).contains("local user login"))
+    }
+    @Test
+    fun localLoginIsBoundToCanonicalConsoleAndCertificateChoice() {
+        val cfg = ProtectConfig(host = "Console.Example:443", trustSelfSigned = true)
+        val login = ClipLogin(clipOrigin(cfg.host), cfg.trustSelfSigned, "viewer", "pass")
+        assertTrue(login.matches(cfg.copy(host = "console.example")))
+        assertFalse(login.matches(cfg.copy(host = "other.example")))
+        assertFalse(login.matches(cfg.copy(host = "console.example:8443")))
+        assertFalse(login.matches(cfg.copy(trustSelfSigned = false)))
+        for (bad in listOf("user@console.example", "console.example?redirect=other", "console.example#bad")) {
+            assertTrue(runCatching { clipOrigin(bad) }.isFailure)
+        }
+    }
+
+    @Test
+    fun cookieDeletionOverridesEarlierCookieAndNonHttpsNeverReturnsCookies() {
+        val host = "console.example"
+        val cookies = listOf("TOKEN=abc; Path=/; Secure", "TOKEN=gone; Path=/; Max-Age=0")
+        assertEquals("", ClipRules.cookieHeader(cookies, "https" + "://" + host))
+        assertEquals("", ClipRules.cookieHeader(listOf("TOKEN=abc; Path=/"), "http" + "://" + host))
     }
 }

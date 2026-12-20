@@ -1,6 +1,8 @@
 package app.camdeck.protect
 
 import java.net.URLEncoder
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * The pure rules for playing a UniFi detection's video: which stretch of recording is asked for, how long to wait for the console to
@@ -39,11 +41,14 @@ object ClipRules {
     /** A clip older than this is deleted whatever else is true (the one being watched is the only exception). */
     const val MAX_AGE_MS = 10L * 60_000L
 
-    /** After this many refusals of the key in a row, with none ever accepted, the console isn't asked again until Clips is switched off and on. */
+    /** After this many consecutive refusals, stop until credentials change or Clips is switched off and on. */
     const val AUTH_FAIL_LIMIT = 3
 
     /** The path of the console's video export (not part of the documented API; see docs/clips.md). */
     const val EXPORT_PATH = "/proxy/protect/api/video/export"
+
+    /** UniFi OS local user login endpoint used to obtain a session cookie and CSRF token for video export. */
+    const val LOGIN_PATH = "/api/auth/login"
 
     const val FILE_PREFIX = "clip_"
     const val FILE_SUFFIX = ".mp4"
@@ -134,7 +139,7 @@ object ClipRules {
     }
 
     /** Why a try failed, in the few kinds that need different words. */
-    enum class Failure { AUTH, NOT_FOUND, SERVER, NETWORK, TOO_BIG, NO_ROOM, NOT_VIDEO, EMPTY, OTHER }
+    enum class Failure { AUTH, LOCKED, CONSOLE_CHANGED, NOT_FOUND, SERVER, NETWORK, TOO_BIG, NO_ROOM, NOT_VIDEO, EMPTY, OTHER }
 
     fun failureOfHttp(code: Int): Failure = when {
         code == 401 || code == 403 -> Failure.AUTH
@@ -142,9 +147,33 @@ object ClipRules {
         else -> Failure.SERVER
     }
 
+    /** Only unexpired cookies applicable to the same HTTPS export URL may be sent. Honor path/domain and deletion. */
+    fun cookieHeader(setCookies: List<String>, origin: String): String {
+        val login = (origin + LOGIN_PATH).toHttpUrlOrNull() ?: return ""
+        val export = (origin + EXPORT_PATH).toHttpUrlOrNull() ?: return ""
+        if (!login.isHttps || !export.isHttps) return ""
+        val byScope = LinkedHashMap<Triple<String, String, String>, Cookie>()
+        for (raw in setCookies) {
+            val cookie = Cookie.parse(login, raw) ?: continue
+            val key = Triple(cookie.name, cookie.domain, cookie.path)
+            if (cookie.value.isEmpty() || cookie.expiresAt <= System.currentTimeMillis()) byScope.remove(key)
+            else byScope[key] = cookie
+        }
+        return byScope.values.filter { it.matches(export) }.sortedByDescending { it.path.length }
+            .joinToString("; ") { "${it.name}=${it.value}" }
+    }
+
     /** What the person reads when a clip couldn't be had. The picture stays; these are plain words, with no codes. */
-    fun message(f: Failure): String = when (f) {
-        Failure.AUTH -> "UniFi didn't allow the video with this API key. Video clips may need a UniFi local user, which CamDeck doesn't support yet."
+    fun message(f: Failure): String = message(f, usingLocalUser = false)
+
+    fun message(f: Failure, usingLocalUser: Boolean): String = when (f) {
+        Failure.AUTH -> if (usingLocalUser) {
+            "UniFi refused the local user login or video export. Check the password and Protect recording permissions in Settings."
+        } else {
+            "UniFi didn't allow the video with this API key. Add a UniFi local user under Settings \u2192 Cameras \u2192 Detections \u2192 Video clips."
+        }
+        Failure.LOCKED -> "The saved local password could not be unlocked. Re-enter or remove it in Video clips settings."
+        Failure.CONSOLE_CHANGED -> "The console address or certificate setting changed. Save the local user for this console again."
         Failure.NOT_FOUND -> "UniFi has no recording of that moment (it may be too old, or the camera isn't recording)."
         Failure.SERVER -> "The UniFi console couldn't give the video right now."
         Failure.NETWORK -> "Couldn't reach the UniFi console to get the video."
@@ -155,8 +184,8 @@ object ClipRules {
         Failure.OTHER -> "The video couldn't be loaded."
     }
 
-    /** True once the key has been refused [AUTH_FAIL_LIMIT] times in a row and has never been accepted: stop asking. */
-    fun stopAsking(authFailsInARow: Int, everWorked: Boolean): Boolean = !everWorked && authFailsInARow >= AUTH_FAIL_LIMIT
+    /** Bound repeated authentication failures even after a previously successful clip. */
+    fun stopAsking(authFailsInARow: Int): Boolean = authFailsInARow >= AUTH_FAIL_LIMIT
 
     /** "12 MB" / "340 KB" for the progress text. */
     fun sizeText(bytes: Long): String {

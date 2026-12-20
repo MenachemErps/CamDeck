@@ -2,13 +2,13 @@
 
 Dec 20. The owner asked: when a UniFi detection is shown, can the person watch the video of it, pulled from UniFi, without risking anything else in the app and without leaving old clips on the tablet. Code: `protect/ClipRules.kt` (pure rules, `ClipRulesTest`), `protect/ProtectClips.kt` (the download, `ClipPrefs`), `ui/MotionStrip.kt` (the button and the overlay in `DetectionLarge`), `ui/ClipSettings.kt` (the settings card), and the photo viewer's `VideoPlayer` in `ui/ImmichVideoPage.kt` (made `internal`, and taught to read a `file:` address from the tablet, which is how a saved clip is played; anything else is streamed over HTTP as before).
 
-**Not tried against a real console or a tablet yet.** The rules are unit tested and were compiled and run outside Android; the download and the screen were only read through.
+**Not tried against a real console or a tablet yet.** The rules have JVM tests; the new local login flow still needs a live console test.
 
 ## What UniFi offers (what was found out, and what is not known)
 
 - Protect's *documented* integration API (the one the API key is for) has cameras, stream addresses, snapshots and the event feed. No call for a recorded clip was found in it.
 - The web app and the unofficial libraries get a clip from `/proxy/protect/api/video/export?camera=<id>&channel=0&start=<ms>&end=<ms>`, which answers with an MP4. Start and end are epoch milliseconds; the times are approximate, a few seconds either way. Those libraries log in with a local user (a session cookie plus a CSRF token) for it; Home Assistant's documentation says the same: features the public API doesn't have need a local user.
-- **Not known: whether the console accepts the API key (`X-API-Key`) for that call.** CamDeck tries it. If the console answers 401 or 403, the picture says UniFi didn't allow it, and after three refusals in a row (with none ever accepted) CamDeck stops asking until Video clips is switched off and on. If that is what happens on the owner's console, the next step is a local-user login (cookie and CSRF token), which needs a second saved secret and is not built.
+- **Local user login supported.** When a UniFi local user is configured in Settings → Cameras → Detections → Video clips, CamDeck logs in via `POST /api/auth/login` (keeping the session cookie and `X-CSRF-Token` in memory only, retrying once only if a previously cached session is refused) and sends those headers on `/proxy/protect/api/video/export`. The complete login tuple is encrypted with the Android Keystore via `Secrets.fields` and saved together. An unreadable login is preserved; a failed encryption or changed console cannot silently reuse it. If no local user is set, CamDeck still falls back to `X-API-Key`. No redirects are followed for either flow. The existing self-signed certificate option disables certificate validation; the local user settings explicitly warn about this. Prefer a trusted certificate and a dedicated account with minimum recording permissions. Test login checks authentication, not export permission.
 - Not known: how fast the console makes an export (one note found says it can run at about real-time speed), and which Protect versions keep this path.
 
 ## What it does
@@ -30,7 +30,7 @@ The big picture's usual close timer (**Close the big picture after**) is paused 
 - Its own coroutine scope and error handler, and its own HTTP client made for each download and let go afterwards. The camera players, `CameraSession` and the detection feed's connection are not touched; nothing waits for this.
 - **One download at a time.** A new request replaces the old one, closing the picture cancels it (the blocked read is cancelled with it).
 - **Nothing is read into memory.** The answer is copied in 64 KB pieces. It is refused before it starts if the console says it is over 80 MB, stopped if it grows past that, and refused if it isn't a video (an error page).
-- **Free space:** nothing is written unless 256 MB stay free (the same reserve as photo videos), checked before, once the size is known, and every 4 MB.
+- **Free space:** nothing is written unless 256 MB stay free (the same reserve as photo videos), checked before, once the size is known, and before each write (including the aggregate clip budget).
 - **Playback** uses one ExoPlayer made when the clip is ready and released when the picture closes; it pauses when the app is stopped.
 - Every failure becomes one plain sentence under the picture; the still picture stays. Nothing leaves `ProtectClips` as an exception.
 
@@ -54,7 +54,7 @@ A download writes to `clip_<id>.mp4.part` and renames it when it is complete, so
 | Saved clips | 3 and 160 MB together |
 | Age | 10 minutes |
 | Wait for the recording | at most 70 s |
-| Refusals of the key | 3 in a row, with none ever accepted, then no more asking |
+| Refusals of the key | 3 in a row, even after a prior successful clip; reset when credentials/console change or clips are toggled |
 
 ## Tried-and-untried checklist for the first real test
 
