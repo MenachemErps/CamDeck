@@ -193,9 +193,16 @@ object SpotifyRemote {
     }
 
     /** Only the poll or the setup test resolves a name; tapping a visible track never requests the device list. */
-    private suspend fun resolveDevice(cfg: SpotifyConfig) {
+    private suspend fun resolveDevice(cfg: SpotifyConfig, setupTest: Boolean = false) {
         if (cfg.deviceId.isNotBlank() || cfg.deviceName.isBlank()) return
-        val id = SpotifyRules.uniqueDeviceId(SpotifyApi.devicesResult().second, cfg.deviceName) ?: return
+        val (code, devices) = SpotifyApi.devicesResult()
+        val id = SpotifyRules.uniqueDeviceId(devices, cfg.deviceName)
+        if (setupTest && sameConfig(cfg)) {
+            val problem = if (code == 200 && id == null) Problem.NO_DEVICE
+                else SpotifySetup.problemFromCode("devices", code, "")
+            SpotifyAuth.reportProblem(problem)
+        }
+        if (id == null) return
         SpotifyPrefs.update { old ->
             if (old == cfg) old.copy(deviceId = id) else old
         }
@@ -345,7 +352,10 @@ object SpotifyRemote {
     }
 
     /** Starts only a queue already approved in memory, with no library or device request on the tap path. */
-    suspend fun playTracks(tracks: List<TrackRow>, startIndex: Int, info: Pending): String? {
+    suspend fun playTracks(tracks: List<TrackRow>, startIndex: Int, info: Pending): String? =
+        playTracks(tracks, startIndex, info, setupTest = false)
+
+    private suspend fun playTracks(tracks: List<TrackRow>, startIndex: Int, info: Pending, setupTest: Boolean): String? {
         val tappedAt = SystemClock.elapsedRealtime()
         DebugLog.d(DebugArea.SPOTIFY) { "Play asked" }
         return withContext(Dispatchers.Default) {
@@ -384,6 +394,10 @@ object SpotifyRemote {
                     } else SpotifyApi.CODE_FAILED
                     DebugLog.d(DebugArea.SPOTIFY) { "Play answered " + (SystemClock.elapsedRealtime() - tappedAt) + " ms later, code " + code }
                     val message = error(code)
+                    // A failed refresh may have signed us out with LOGIN_EXPIRED; do not overwrite it with NETWORK.
+                    if (setupTest && sameConfig(cfg) && ShabbosGuard.blockedNow() == null) {
+                        SpotifyAuth.reportProblem(SpotifySetup.problemFromCode("play", code, ""))
+                    }
                     if (message != null) failPending(cfg, message)
                     message
                 } catch (e: CancellationException) {
@@ -406,12 +420,18 @@ object SpotifyRemote {
 
     /** The setup test loads the album first; ordinary track taps use playTracks instead. */
     suspend fun playAlbum(albumId: String, startTrackId: String?): String? = withContext(Dispatchers.Default) {
-        readyError(SpotifyPrefs.current())?.let { return@withContext it }
-        resolveDevice(SpotifyPrefs.current())
+        val cfg = SpotifyPrefs.current()
+        readyError(cfg)?.let {
+            if (it == MSG_DEVICE) SpotifyAuth.reportProblem(Problem.NO_DEVICE)
+            return@withContext it
+        }
+        SpotifyAuth.reportProblem(Problem.NONE)
+        resolveDevice(cfg, setupTest = true)
+        if (SpotifyPrefs.current().deviceId.isBlank()) return@withContext MSG_DEVICE
         val tracks = SpotifyLibrary.tracks(albumId)
         if (tracks.isEmpty()) return@withContext MSG_EMPTY
         val index = tracks.indexOfFirst { it.id == startTrackId }.takeIf { it in 0 until MAX_PLAY_TRACKS } ?: 0
-        playTracks(tracks, index, Pending("", "", "", ""))
+        playTracks(tracks, index, Pending("", "", "", ""), setupTest = true)
     }
 
     private suspend fun command(requirePlaying: Boolean = false, optimistic: (Playing?) -> Playing?, send: suspend (String, () -> Boolean) -> Int) {
