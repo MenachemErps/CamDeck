@@ -108,15 +108,48 @@ object SpotifyLibrary {
         return try {
             val approved = SpotifyPrefs.current().approvedIds
             val sig = SpotifyCopies.signature(approved)
+            val owner = albumOwner[albumId] ?: return null
+            if (owner !in approved || approvedAlbum(albumId, owner, sig) == null) return null
             val mem = tracksMem[albumId]
             if (mem != null && mem.sig == sig) return mem.rows
             tracksMem.remove(albumId)
-            val owner = albumOwner[albumId] ?: return null
-            if (owner !in approved || !loadSaved(owner, sig)) return null
+            if (!loadSaved(owner, sig)) return null
             tracksMem[albumId]?.takeIf { it.sig == sig }?.rows
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Proves that all the supplied songs belong to one currently approved album, without a network or disk read.
+     * Returns the trusted album and its approved browsing artist for the pending display, never caller-supplied metadata.
+     */
+    internal fun approvedAlbumForTracks(rows: List<TrackRow>, config: SpotifyConfig): Pair<AlbumRow, SpotifyArtist>? {
+        if (rows.isEmpty() || !SpotifyRules.areLibraryRows(rows)) return null
+        val sig = SpotifyCopies.signature(config.approvedIds)
+        for ((albumId, saved) in tracksMem) {
+            if (saved.sig != sig || !saved.rows.containsAll(rows)) continue
+            val owner = config.approved.firstOrNull { it.id == albumOwner[albumId] } ?: continue
+            val album = approvedAlbum(albumId, owner.id, sig) ?: continue
+            return album to owner
+        }
+        return null
+    }
+
+    private fun approvedAlbum(albumId: String, owner: String, sig: String): AlbumRow? =
+        albumsMem[owner]?.takeIf { it.sig == sig }?.rows?.firstOrNull { it.id == albumId }
+
+    private fun findApprovedAlbum(albumId: String, approved: Set<String>, sig: String): String? {
+        val owner = albumOwner[albumId]
+        if (owner != null && owner in approved && approvedAlbum(albumId, owner, sig) != null) return owner
+        for (artistId in approved) {
+            cachedAlbums(artistId)
+            if (approvedAlbum(albumId, artistId, sig) != null) {
+                albumOwner[albumId] = artistId
+                return artistId
+            }
+        }
+        return null
     }
 
     // ---- Loading ---------------------------------------------------------------------------------------------------------
@@ -172,6 +205,8 @@ object SpotifyLibrary {
                 val approved = SpotifyPrefs.current().approvedIds
                 if (approved.isEmpty() || !SpotifyRules.isValidId(albumId)) return@withContext LibraryResult(emptyList())
                 val sig = SpotifyCopies.signature(approved)
+                // Tracks alone cannot prove that all the album's artists were approved.
+                if (findApprovedAlbum(albumId, approved, sig) == null) return@withContext LibraryResult(emptyList())
                 val saved = cachedTracks(albumId)
                 if (saved != null && !refresh) {
                     if (SpotifyRules.copyIsOld(tracksMem[albumId]?.at ?: 0L, System.currentTimeMillis())) {
@@ -200,7 +235,13 @@ object SpotifyLibrary {
      */
     fun prefetchTracks(albumIds: List<String>) {
         ensureStarted()
-        val ids = albumIds.filter { SpotifyRules.isValidId(it) }.distinct().take(PREFETCH_ALBUMS).filter { cachedTracks(it) == null }
+        val approved = SpotifyPrefs.current().approvedIds
+        val sig = SpotifyCopies.signature(approved)
+        val ids = albumIds.filter { id ->
+            val owner = albumOwner[id]
+            SpotifyRules.isValidId(id) && owner != null && owner in approved && approvedAlbum(id, owner, sig) != null
+        }
+            .distinct().take(PREFETCH_ALBUMS).filter { cachedTracks(it) == null }
         if (ids.isEmpty()) return
         prefetchJob?.cancel()
         prefetchJob = scope.launch {
@@ -273,6 +314,8 @@ object SpotifyLibrary {
     private fun storeTracks(albumId: String, sig: String, rows: List<TrackRow>): Boolean {
         val approved = SpotifyPrefs.current().approvedIds
         if (sig != SpotifyCopies.signature(approved)) return false
+        val owner = albumOwner[albumId] ?: return false
+        if (owner !in approved || approvedAlbum(albumId, owner, sig) == null) return false
         val old = tracksMem[albumId]
         tracksMem[albumId] = Mem(sig, System.currentTimeMillis(), rows)
         albumOwner[albumId]?.let { owner -> if (owner in approved) save(owner) }

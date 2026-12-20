@@ -11,6 +11,7 @@ import app.camdeck.kiosk.Notifications
 import app.camdeck.kiosk.Watchdog
 import app.camdeck.lights.LightSync
 import app.camdeck.music.ZemerNasCopy
+import app.camdeck.spotify.SpotifyRemote
 import app.camdeck.player.VlcEngine
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetworkMonitor
@@ -35,6 +36,7 @@ class CamDeckApp : Application() {
         startSafely("Lights") { LightSync.start(this) }
         // Zemer downloads to the NAS: every 6 hours, only while switched on in Settings \u2192 Music (off by default).
         startSafely("Zemer to NAS") { ZemerNasCopy.start(this) }
+        startSafely("Spotify") { SpotifyRemote.start(this) }
         startSafely("Video warm-up") { warmUpVideo() }
         EventLog.log("App", "Process started (v${BuildConfig.VERSION_NAME})")
     }

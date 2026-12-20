@@ -52,6 +52,9 @@ data class Tokens(val access: String, val refresh: String?, val expiresInSec: In
 /** What the poll loop does about one [Decision]. */
 enum class Action { NONE, PAUSE }
 
+/** How an optimistic play request ends (or stays pending) when the next check arrives. */
+enum class PendingResult { WAIT, STARTED, BLOCKED, TIMED_OUT }
+
 /**
  * Every decision about Spotify that doesn't need Android, so every one of them can be tested on a computer. The approval is by
  * Spotify artist id, never by name. Anything unclear (a missing id, an ad, a podcast, a local file, a parse error) is not
@@ -385,6 +388,27 @@ object SpotifyRules {
      * answer could pause the song the person just asked for, because the answer still describes the song before the command.
      */
     fun isStale(epochBefore: Int, epochAfter: Int, commandsInFlight: Int): Boolean = epochBefore != epochAfter || commandsInFlight > 0
+
+    /** The optimistic display and stopped notice each last at most eight seconds. */
+    const val NOTICE_MS = 8_000L
+
+    /** An old approved song (or the requested song still paused) is not confirmation of a new play. Never throws. */
+    fun pendingResult(trackId: String, tappedAtMs: Long, nowMs: Long, decision: Decision?): PendingResult = when {
+        decision?.verdict == Verdict.BLOCKED -> PendingResult.BLOCKED
+        decision?.verdict == Verdict.ALLOWED && decision.playing?.let { it.trackId == trackId && it.isPlaying } == true -> PendingResult.STARTED
+        nowMs - tappedAtMs >= NOTICE_MS -> PendingResult.TIMED_OUT
+        else -> PendingResult.WAIT
+    }
+
+    /** Refuse a guessed, malformed or duplicate queue row rather than silently changing the requested position. */
+    fun areLibraryRows(rows: List<TrackRow>): Boolean =
+        rows.isNotEmpty() && rows.all { isTrackUri(it.uri) && it.uri == "spotify:track:" + it.id } &&
+            rows.map { it.uri }.distinct().size == rows.size
+
+    /** A device name alone is safe to resolve only when it identifies exactly one distinct device. */
+    fun uniqueDeviceId(devices: List<Pair<String, String>>, name: String): String? =
+        devices.filter { name.isNotBlank() && it.second == name && it.first.isNotBlank() }
+            .map { it.first }.distinct().singleOrNull()
 
     /** True for a playable track address exactly ("spotify:track:" and a 22-character id). Episodes, artists, local files and anything else are refused. Never throws. */
     fun isTrackUri(uri: String?): Boolean = uri != null && TRACK_URI.matches(uri)

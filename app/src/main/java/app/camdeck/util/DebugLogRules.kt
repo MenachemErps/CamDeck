@@ -30,6 +30,10 @@ enum class DebugArea(val key: String, val title: String, val hint: String) {
     ZEMER(
         "zemer", "Zemer music",
         "When a song is asked for and how long it takes to start, when the song list is read from Zemer or left alone as fresh, what makes a read wait for music, and when an album read is refused."
+    ),
+    SPOTIFY(
+        "spotify", "Spotify music",
+        "How long a song takes to start after it was asked for, how long each check of what is playing takes, and when an answer was thrown away. Numbers only, never names."
     );
 
     companion object {

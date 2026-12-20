@@ -491,6 +491,55 @@ class SpotifyRulesTest {
         assertEquals(Action.NONE, SpotifyRules.actionFor(Decision(Verdict.IDLE), locked = false))
     }
 
+    @Test fun pendingWaitsForTheRequestedTrackAndTimesOutAtEightSeconds() {
+        val same = Decision(Verdict.ALLOWED, playingNow(true))
+        val paused = Decision(Verdict.ALLOWED, playingNow(false))
+        val other = Decision(Verdict.ALLOWED, playingNow(true).copy(trackId = "T2"))
+        val blocked = Decision(Verdict.BLOCKED, mustPause = true)
+        val cases = listOf(
+            Triple(1_500L, other, PendingResult.WAIT),
+            Triple(7_999L, paused, PendingResult.WAIT),
+            Triple(7_999L, null, PendingResult.WAIT),
+            Triple(7_999L, Decision(Verdict.OTHER_DEVICE), PendingResult.WAIT),
+            Triple(2_000L, same, PendingResult.STARTED),
+            Triple(2_000L, blocked, PendingResult.BLOCKED),
+            Triple(8_000L, null, PendingResult.TIMED_OUT),
+            Triple(8_001L, other, PendingResult.TIMED_OUT),
+        )
+        for ((elapsed, decision, expected) in cases) {
+            assertEquals(expected, SpotifyRules.pendingResult("T1", 100L, 100L + elapsed, decision))
+        }
+    }
+
+    @Test fun queueRowsMustHaveMatchingValidIdsAndDistinctTrackUris() {
+        val first = TrackRow(A_ID, "First", "spotify:track:" + A_ID, 1, 1, 1000L)
+        val second = TrackRow(B_ID, "Second", "spotify:track:" + B_ID, 2, 1, 1000L)
+        val cases = listOf(
+            listOf(first, second) to true,
+            emptyList<TrackRow>() to false,
+            listOf(first, first) to false,
+            listOf(first.copy(uri = second.uri)) to false,
+            listOf(first.copy(uri = "spotify:episode:" + A_ID)) to false,
+            listOf(first.copy(id = "bad", uri = "spotify:track:bad")) to false,
+        )
+        for ((rows, expected) in cases) assertEquals(expected, SpotifyRules.areLibraryRows(rows))
+    }
+
+    @Test fun aResolvedDeviceIdExcludesAnotherDeviceWithTheSameName() {
+        val decision = judge(player(devId = "another", devName = "Tablet"), deviceId = DEV, deviceName = "")
+        assertEquals(Verdict.OTHER_DEVICE, decision.verdict)
+        assertEquals(Action.NONE, SpotifyRules.actionFor(decision, locked = true))
+    }
+
+    @Test fun aDeviceNameMustResolveUnambiguouslyBeforeItCanBeSaved() {
+        val devices = listOf("tablet" to "Tablet", "phone" to "Phone")
+        assertEquals("tablet", SpotifyRules.uniqueDeviceId(devices, "Tablet"))
+        assertEquals("tablet", SpotifyRules.uniqueDeviceId(devices + devices.first(), "Tablet"))
+        assertNull(SpotifyRules.uniqueDeviceId(devices + ("second" to "Tablet"), "Tablet"))
+        assertNull(SpotifyRules.uniqueDeviceId(devices, "Unknown"))
+        assertNull(SpotifyRules.uniqueDeviceId(devices, ""))
+    }
+
     // ---- Phase 4: the API client's decisions ------------------------------------------------------------------------------------
 
     /** A valid 22-character track address; [n] makes it different from the others. */
