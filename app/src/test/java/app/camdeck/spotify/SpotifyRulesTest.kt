@@ -490,4 +490,146 @@ class SpotifyRulesTest {
         assertEquals(Action.NONE, SpotifyRules.actionFor(Decision(Verdict.OTHER_DEVICE), locked = true))
         assertEquals(Action.NONE, SpotifyRules.actionFor(Decision(Verdict.IDLE), locked = false))
     }
+
+    // ---- Phase 4: the API client's decisions ------------------------------------------------------------------------------------
+
+    /** A valid 22-character track address; [n] makes it different from the others. */
+    private fun trackUri(n: Int): String = "spotify:track:" + "t" + n.toString().padStart(21, '0')
+
+    @Test fun isTrackUriAcceptsOnlyATrackAddressWithAValidId() {
+        assertTrue(SpotifyRules.isTrackUri("spotify:track:" + A_ID))
+        assertFalse(SpotifyRules.isTrackUri(null))
+        assertFalse(SpotifyRules.isTrackUri(""))
+        assertFalse(SpotifyRules.isTrackUri("spotify:episode:" + A_ID))
+        assertFalse(SpotifyRules.isTrackUri("spotify:artist:" + A_ID))
+        assertFalse(SpotifyRules.isTrackUri("spotify:local:Artist::Album::Song::200"))
+        assertFalse(SpotifyRules.isTrackUri("spotify:track:short"))
+        assertFalse(SpotifyRules.isTrackUri("spotify:track:" + A_ID + "x"))
+        assertFalse(SpotifyRules.isTrackUri("xspotify:track:" + A_ID))
+        assertFalse(SpotifyRules.isTrackUri("spotify:track:" + A_ID + "\n"))
+    }
+
+    @Test fun withQueryLeavesOutBlankValuesAndEncodesTheRest() {
+        assertEquals("/me/player/pause", SpotifyRules.withQuery("/me/player/pause", emptyList()))
+        assertEquals("/me/player/pause", SpotifyRules.withQuery("/me/player/pause", listOf("device_id" to "")))
+        assertEquals("/me/player/pause", SpotifyRules.withQuery("/me/player/pause", listOf("device_id" to "   ")))
+        assertEquals("/me/player/pause?device_id=abc", SpotifyRules.withQuery("/me/player/pause", listOf("device_id" to "abc")))
+        assertEquals(
+            "/me/player/shuffle?state=true&device_id=a%20b%26c",
+            SpotifyRules.withQuery("/me/player/shuffle", listOf("state" to "true", "device_id" to "a b&c")),
+        )
+        assertEquals(
+            "/me/player/shuffle?state=false",
+            SpotifyRules.withQuery("/me/player/shuffle", listOf("state" to "false", "device_id" to "")),
+        )
+        assertEquals("/search?q=Caf%C3%A9&limit=10", SpotifyRules.withQuery("/search", listOf("q" to "Café", "limit" to "10")))
+    }
+
+    /** Reads a play body back as (the addresses, the position). */
+    private fun readPlayBody(body: String?): Pair<List<String>, Int> {
+        val o = org.json.JSONObject(body ?: error("no body"))
+        val arr = o.getJSONArray("uris")
+        return (0 until arr.length()).map { arr.getString(it) } to o.getJSONObject("offset").getInt("position")
+    }
+
+    @Test fun playBodyKeepsTheListAndThePosition() {
+        val uris = listOf(trackUri(1), trackUri(2), trackUri(3))
+        assertEquals(uris to 0, readPlayBody(SpotifyRules.playBody(uris, 0)))
+        assertEquals(uris to 2, readPlayBody(SpotifyRules.playBody(uris, 2)))
+    }
+
+    @Test fun playBodyPutsAPositionOutsideTheListAtTheNearestEnd() {
+        val uris = listOf(trackUri(1), trackUri(2), trackUri(3))
+        assertEquals(uris to 2, readPlayBody(SpotifyRules.playBody(uris, 99)))
+        assertEquals(uris to 0, readPlayBody(SpotifyRules.playBody(uris, -4)))
+    }
+
+    @Test fun playBodyNeverSendsAnythingButATrackAndKeepsThePositionOnTheSameSong() {
+        val episode = "spotify:episode:" + A_ID
+        val uris = listOf(episode, trackUri(1), "spotify:local:a::b::c::1", trackUri(2), trackUri(3))
+        // Position 3 is trackUri(2); with the two refused entries gone it is song number 1 of 3.
+        assertEquals(listOf(trackUri(1), trackUri(2), trackUri(3)) to 1, readPlayBody(SpotifyRules.playBody(uris, 3)))
+        // Position 0 is the refused episode: playing starts at the first good song after it.
+        assertEquals(listOf(trackUri(1), trackUri(2), trackUri(3)) to 0, readPlayBody(SpotifyRules.playBody(uris, 0)))
+    }
+
+    @Test fun playBodyIsNullWhenNoValidTrackIsLeft() {
+        assertNull(SpotifyRules.playBody(emptyList(), 0))
+        assertNull(SpotifyRules.playBody(listOf("spotify:episode:" + A_ID, "garbage"), 0))
+    }
+
+    @Test fun playBodyCutsALongListToAWindowAroundTheChosenSong() {
+        val uris = (0 until 250).map { trackUri(it) }
+        // Near the start: the first 100 songs, position unchanged.
+        val start = readPlayBody(SpotifyRules.playBody(uris, 5))
+        assertEquals(uris.subList(0, 100), start.first)
+        assertEquals(5, start.second)
+        // In the middle: the window starts 10 songs before the chosen one.
+        val middle = readPlayBody(SpotifyRules.playBody(uris, 120))
+        assertEquals(uris.subList(110, 210), middle.first)
+        assertEquals(10, middle.second)
+        assertEquals(uris[120], middle.first[middle.second])
+        // At the end: the last 100 songs, and the chosen song is still the right one.
+        val end = readPlayBody(SpotifyRules.playBody(uris, 249))
+        assertEquals(uris.subList(150, 250), end.first)
+        assertEquals(99, end.second)
+        assertEquals(uris[249], end.first[end.second])
+    }
+
+    @Test fun parseDevicesListsTheDevicesThatHaveAnIdAndAName() {
+        val body = """{"devices":[
+            {"id":"d1","name":"Tablet","is_active":true,"type":"Tablet"},
+            {"id":null,"name":"Restricted","is_active":false},
+            {"id":"d3","name":"","is_active":false},
+            {"name":"No id"},
+            {"id":"d5","name":"Phone"}]}"""
+        assertEquals(listOf("d1" to "Tablet", "d5" to "Phone"), SpotifyRules.parseDevices(body))
+    }
+
+    @Test fun parseDevicesGivesNothingForBadOrEmptyAnswers() {
+        assertEquals(emptyList<Pair<String, String>>(), SpotifyRules.parseDevices(""))
+        assertEquals(emptyList<Pair<String, String>>(), SpotifyRules.parseDevices("not json"))
+        assertEquals(emptyList<Pair<String, String>>(), SpotifyRules.parseDevices("{}"))
+        assertEquals(emptyList<Pair<String, String>>(), SpotifyRules.parseDevices("""{"devices":[]}"""))
+        assertEquals(emptyList<Pair<String, String>>(), SpotifyRules.parseDevices("""{"devices":["x",1,null]}"""))
+    }
+
+    @Test fun rateLimitWaitIsAtLeastASecondAndNeverMoreThanThirty() {
+        assertEquals(1_000L, SpotifyRules.rateLimitWaitMs(0))
+        assertEquals(1_000L, SpotifyRules.rateLimitWaitMs(-5))
+        assertEquals(1_000L, SpotifyRules.rateLimitWaitMs(1))
+        assertEquals(3_000L, SpotifyRules.rateLimitWaitMs(3))
+        assertEquals(30_000L, SpotifyRules.rateLimitWaitMs(30))
+        assertNull(SpotifyRules.rateLimitWaitMs(31))
+        assertNull(SpotifyRules.rateLimitWaitMs(3_600))
+    }
+
+    @Test fun copyIsOldAfterTwentyFourHoursOrWhenDatedInTheFuture() {
+        val day = 24L * 60L * 60L * 1000L
+        assertFalse(SpotifyRules.copyIsOld(fetchedAtMs = 1_000L, nowMs = 1_000L))
+        assertFalse(SpotifyRules.copyIsOld(fetchedAtMs = 1_000L, nowMs = 1_000L + day))
+        assertTrue(SpotifyRules.copyIsOld(fetchedAtMs = 1_000L, nowMs = 1_001L + day))
+        assertTrue(SpotifyRules.copyIsOld(fetchedAtMs = 5_000L, nowMs = 4_999L))
+        assertTrue(SpotifyRules.copyIsOld(fetchedAtMs = 0L, nowMs = 1_700_000_000_000L))
+    }
+
+    @Test fun mergeAlbumsKeepsTheFirstOfAnIdOrNameAcrossPages() {
+        val page1 = listOf(AlbumRow(A_ID, "First", "a"), AlbumRow(B_ID, "Second", "b"))
+        val page2 = listOf(AlbumRow(A_ID, "Other name, same id", "x"), AlbumRow(C_ID, " second ", "y"), AlbumRow("4aBcDeFgHiJkLmNoPqRsTu", "Third", "z"))
+        assertEquals(
+            listOf(AlbumRow(A_ID, "First", "a"), AlbumRow(B_ID, "Second", "b"), AlbumRow("4aBcDeFgHiJkLmNoPqRsTu", "Third", "z")),
+            SpotifyRules.mergeAlbums(listOf(page1, page2)),
+        )
+        assertEquals(emptyList<AlbumRow>(), SpotifyRules.mergeAlbums(emptyList()))
+        assertEquals(emptyList<AlbumRow>(), SpotifyRules.mergeAlbums(listOf(emptyList(), emptyList())))
+    }
+
+    @Test fun nextPageOffsetStopsWhenThereIsNoNextPageOrTheLimitIsReached() {
+        assertEquals(50, SpotifyRules.nextPageOffset(offset = 0, pageSize = 50, hasNext = true, limit = 200))
+        assertEquals(150, SpotifyRules.nextPageOffset(offset = 100, pageSize = 50, hasNext = true, limit = 200))
+        assertNull(SpotifyRules.nextPageOffset(offset = 150, pageSize = 50, hasNext = true, limit = 200))
+        assertNull(SpotifyRules.nextPageOffset(offset = 0, pageSize = 50, hasNext = false, limit = 200))
+        assertEquals(250, SpotifyRules.nextPageOffset(offset = 200, pageSize = 50, hasNext = true, limit = 300))
+        assertNull(SpotifyRules.nextPageOffset(offset = 250, pageSize = 50, hasNext = true, limit = 300))
+    }
 }

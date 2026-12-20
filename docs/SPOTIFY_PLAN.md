@@ -478,6 +478,15 @@ object SpotifyLibrary {
 
 **Add tests** `SpotifyRulesTest` additions only if you changed `SpotifyRules`; `SpotifyApi` and `SpotifyLibrary` talk to the network and have no tests. Keep their logic thin: all decisions are already in `SpotifyRules`.
 
+**As built in Phase 4 (read this before Phases 5 to 7; where it differs from the text above, this is what exists):**
+
+- `SpotifyApi` also has `albumsPage(artistId, offset)` and `tracksPage(albumId, offset)` (they return Spotify's unparsed text, or null) so that `SpotifyLibrary` never builds an address. `SpotifyApi.CODE_FAILED` is the `-1`.
+- A 429 is waited out only when `Retry-After` is 30 seconds or less (`SpotifyRules.rateLimitWaitMs`); a longer one returns the 429 at once.
+- `SpotifyAuth.refreshAfterRejected(rejectedToken)` is new: the 401 handling needs a refresh that works even while the old token still looks fresh.
+- `SpotifyLibrary` has `albumsResult` / `tracksResult` (they return `LibraryResult(rows, failed)`) next to the plain `albums` / `tracks`. **Use these in the screens** to tell "nothing here" from "couldn't load" (the error state with the Try again button). `SpotifyLibrary.revision` is a `StateFlow<Int>` that goes up when a quiet refresh changed a list: a screen that shows `cachedAlbums` / `cachedTracks` collects it and reads again.
+- A saved copy is trusted only while the approved list is exactly the one it was made with (`SpotifyCopies.signature`). Any change of the approved list deletes every saved entry (stricter than "delete the removed artist's entry": an album shared with a removed artist must not stay in another artist's copy). `SpotifyCopies.kt` is the pure saved-copy format, with `SpotifyCopiesTest`.
+- New pure helpers in `SpotifyRules` (all tested): `isTrackUri`, `withQuery`, `playBody` (only track addresses, at most 100, window around the chosen song), `parseDevices`, `rateLimitWaitMs`, `copyIsOld`, `mergeAlbums`, `nextPageOffset`.
+
 **Checklist Phase 4:** no `awaitQuiet` in `SpotifyApi.kt` (it is allowed only in `SpotifyLibrary.prefetchTracks` and `SpotifyArt`). One shared `OkHttpClient` for the whole app's Spotify code. Saved copies contain only approved rows. No function can throw. Branch `feature/spotify-4-api`.
 
 ---

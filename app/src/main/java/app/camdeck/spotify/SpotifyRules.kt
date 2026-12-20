@@ -89,6 +89,21 @@ object SpotifyRules {
     private const val BACKOFF_MAX_MS = 30_000L
     private const val BACKOFF_MAX_SHIFT = 4
 
+    /** A track address exactly: the prefix and a 22-character id. */
+    private val TRACK_URI = Regex("^spotify:track:[0-9A-Za-z]{22}$")
+
+    /** A play request holds at most this many songs (Spotify's limit). When the list is longer, a window around the chosen song is sent. */
+    private const val MAX_PLAY_URIS = 100
+
+    /** When the list is longer than the limit, the window starts this many songs before the chosen one, so "previous" still has something to go back to. */
+    private const val PLAY_LOOKBEHIND = 10
+
+    /** A 429 is waited out only when Spotify asks for this many seconds or fewer (a longer wait would freeze a button for nothing). */
+    private const val MAX_RATE_WAIT_SEC = 30
+
+    /** A saved list is quietly loaded again when it is older than this (24 hours). */
+    private const val COPY_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+
     /** True for a Spotify id: exactly 22 letters and digits. Never throws. */
     fun isValidId(id: String?): Boolean = id != null && ID.matches(id)
 
@@ -370,6 +385,104 @@ object SpotifyRules {
      * answer could pause the song the person just asked for, because the answer still describes the song before the command.
      */
     fun isStale(epochBefore: Int, epochAfter: Int, commandsInFlight: Int): Boolean = epochBefore != epochAfter || commandsInFlight > 0
+
+    /** True for a playable track address exactly ("spotify:track:" and a 22-character id). Episodes, artists, local files and anything else are refused. Never throws. */
+    fun isTrackUri(uri: String?): Boolean = uri != null && TRACK_URI.matches(uri)
+
+    /**
+     * [path] with [params] as its query string. A parameter whose value is blank is left out (so a blank device id is never sent), values
+     * are encoded with [enc] and the names are used as given (they are our own fixed words). Without any parameter left, [path] is returned as it was.
+     */
+    fun withQuery(path: String, params: List<Pair<String, String>>): String {
+        val parts = params.filter { it.second.isNotBlank() }.map { it.first + "=" + enc(it.second) }
+        return if (parts.isEmpty()) path else path + "?" + parts.joinToString("&")
+    }
+
+    /**
+     * The JSON body of a play request: `{"uris":[...],"offset":{"position":N}}`. Only valid track addresses are kept (an episode or a
+     * local file never gets sent), and [position] counts in [uris] (a position outside the list counts as the nearest end). At most 100
+     * songs are sent: a longer list is cut to a window that starts 10 songs before the chosen one. Null when no valid address is left.
+     * Never throws.
+     */
+    fun playBody(uris: List<String>, position: Int): String? {
+        if (uris.isEmpty()) return null
+        val at = position.coerceIn(0, uris.size - 1)
+        val valid = ArrayList<String>(uris.size)
+        var before = 0
+        for ((i, u) in uris.withIndex()) {
+            if (!isTrackUri(u)) continue
+            if (i < at) before++
+            valid.add(u)
+        }
+        if (valid.isEmpty()) return null
+        val chosen = before.coerceAtMost(valid.size - 1)
+        val from = if (valid.size <= MAX_PLAY_URIS) 0 else (chosen - PLAY_LOOKBEHIND).coerceIn(0, valid.size - MAX_PLAY_URIS)
+        val window = valid.subList(from, minOf(valid.size, from + MAX_PLAY_URIS))
+        return try {
+            JSONObject().put("uris", JSONArray(window)).put("offset", JSONObject().put("position", chosen - from)).toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** The devices of "GET /me/player/devices" as (id, name). A device without an id or a name is skipped (Spotify lists some without an id). Never throws. */
+    fun parseDevices(body: String): List<Pair<String, String>> {
+        return try {
+            val items = JSONObject(body).optJSONArray("devices") ?: return emptyList()
+            val out = ArrayList<Pair<String, String>>()
+            for (i in 0 until items.length()) {
+                val d = items.optJSONObject(i) ?: continue
+                val id = str(d, "id")
+                val name = str(d, "name")
+                if (id.isBlank() || name.isBlank()) continue
+                out.add(id to name)
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * How long to wait after a 429 whose `Retry-After` was [retryAfterSec] seconds: at least one second (the header can be missing,
+     * which counts as 0), and null when Spotify asks for more than 30 seconds (then nobody waits; the caller shows "busy").
+     */
+    fun rateLimitWaitMs(retryAfterSec: Int): Long? =
+        if (retryAfterSec > MAX_RATE_WAIT_SEC) null else maxOf(retryAfterSec, 1) * 1000L
+
+    /** True when a saved list read at [fetchedAtMs] is due to be loaded again: older than 24 hours, or dated in the future (the clock was moved back). */
+    fun copyIsOld(fetchedAtMs: Long, nowMs: Long): Boolean {
+        val age = nowMs - fetchedAtMs
+        return age < 0L || age > COPY_MAX_AGE_MS
+    }
+
+    /**
+     * Albums from several pages as one list. An album id or an album name (trimmed, any case) that was already listed is dropped, so the
+     * first one wins across pages the same way [parseAlbums] does inside one page.
+     */
+    fun mergeAlbums(pages: List<List<AlbumRow>>): List<AlbumRow> {
+        val ids = HashSet<String>()
+        val names = HashSet<String>()
+        val out = ArrayList<AlbumRow>()
+        for (page in pages) {
+            for (a in page) {
+                if (a.id in ids || a.name.trim().lowercase() in names) continue
+                ids.add(a.id)
+                names.add(a.name.trim().lowercase())
+                out.add(a)
+            }
+        }
+        return out
+    }
+
+    /**
+     * The offset of the next page to ask for, or null when there is no next page: the answer said there is none ([hasNext] false), or
+     * asking again would pass [limit] items.
+     */
+    fun nextPageOffset(offset: Int, pageSize: Int, hasNext: Boolean, limit: Int): Int? {
+        val next = offset + pageSize
+        return if (hasNext && next < limit) next else null
+    }
 
     /** The text of a field, or "" when it is missing, JSON null or o itself is null. Checks isNull first (see [judge], step 3). */
     private fun str(o: JSONObject?, key: String): String = if (o == null || o.isNull(key)) "" else o.optString(key, "")
