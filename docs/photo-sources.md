@@ -36,7 +36,7 @@ Chosen with Android's folder picker; CamDeck keeps only the permission to read t
 - Reads jpg, png and webp. Not HEIC, GIF or video.
 - A file over 30 MB is not listed. A picture that can't be decoded (damaged, or the tablet is short of memory) is skipped; nothing else is affected.
 - One picture is made at a time (a lock), with a single decode in memory, so memory use stays small; a decode that runs out of memory skips that picture.
-- Each copy is written to a temporary file and then renamed, so a half-written picture is never shown. Copies older than the current list are deleted when the list changes, and the cache folder is held under 300 MB (shared with Immich's pictures).
+- Each copy is written to a temporary file and then renamed, so a half-written picture is never shown. Copies older than the current list are deleted when the list changes, and the still-picture cache is held under 300 MiB (shared with Immich's pictures; Immich videos use a separate budget).
 - If the folder or share can't be reached, the last saved list and its copies keep showing, with a line saying what is wrong.
 - The Photo check, Picture labels and Hide (Settings → Photos) work on these pictures exactly as on Immich's. The Photo check reads every picture of a new set when it is made, which reads all of them at once; leave it off if that is too much for a big network folder.
 - The Immich settings (server, key, Hebrew date, private album) are not used and not shown while another source is chosen. Nothing in the folder sources uses the Hebrew-date search: pictures are chosen at random, not by date.
