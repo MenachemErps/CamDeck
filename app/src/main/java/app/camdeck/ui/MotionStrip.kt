@@ -24,8 +24,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,6 +54,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camdeck.AppState
+import app.camdeck.info.ImmichMemories
 import app.camdeck.motion.LocalMotion
 import app.camdeck.motion.LocalMotionPrefs
 import app.camdeck.motion.MotionAiPrefs
@@ -59,7 +63,11 @@ import app.camdeck.protect.Detection
 import app.camdeck.protect.DetectionCrossMerge
 import app.camdeck.protect.DetectionCrossPrefs
 import app.camdeck.protect.DetectionFocus
+import app.camdeck.protect.ClipPhase
+import app.camdeck.protect.ClipPrefs
+import app.camdeck.protect.ClipRules
 import app.camdeck.protect.DetectionGroupPrefs
+import app.camdeck.protect.ProtectClips
 import app.camdeck.protect.DetectionLimits
 import app.camdeck.protect.DetectionStore
 import app.camdeck.protect.Focus
@@ -100,6 +108,8 @@ fun ProtectEventsRunner() {
     val motion by LocalMotionPrefs.config.collectAsState()
     val started by AppState.activityStarted.collectAsState()
     val keepOn = cfg.enabled || motion.values.any { it.enabled }
+    // Video clips are never kept across a start: whatever an earlier run left behind (a crash, a kill) is deleted now.
+    LaunchedEffect(Unit) { ProtectClips.sweepAtStart(context.applicationContext) }
     LaunchedEffect(keepOn) {
         try {
             if (keepOn) DetectionStore.start(context.applicationContext) else DetectionStore.discard(context.applicationContext)
@@ -137,6 +147,7 @@ fun ProtectEventsRunner() {
         while (cfg.ready) {
             delay(60_000)
             ProtectEvents.prune()
+            ProtectClips.sweep(context.applicationContext)
         }
     }
 }
@@ -205,7 +216,7 @@ private fun ScrollBackToTop(scroll: ScrollState, afterMs: Long) {
 @Composable
 fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    remember { LocalMotionPrefs.init(context); MotionAiPrefs.load(); DetectionGroupPrefs.load(); DetectionCrossPrefs.load(); true }
+    remember { LocalMotionPrefs.init(context); MotionAiPrefs.load(); DetectionGroupPrefs.load(); DetectionCrossPrefs.load(); ClipPrefs.load(); true }
     val cfg by ProtectPrefs.config.collectAsState()
     val all by ProtectEvents.detections.collectAsState()
     val local by LocalMotion.detections.collectAsState()
@@ -217,6 +228,9 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
     val crossSec by DetectionCrossPrefs.windowSec.collectAsState()
     val crossPick by DetectionCrossPrefs.pick.collectAsState()
     val protectCams by ProtectEvents.cameras.collectAsState()
+    val clipsOn by ClipPrefs.on.collectAsState()
+    // True while a video clip is being waited for, loaded or played, so the big picture is not closed by its timer meanwhile.
+    var clipBusy by remember { mutableStateOf(false) }
     val motionOn = motion[cameraId]?.enabled == true
     DisposableEffect(cameraId, motionOn) {
         val stop = if (motionOn) MotionEngine.attach(context.applicationContext, cameraId) else null
@@ -267,12 +281,18 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
             }
             val shown = items.firstOrNull { it.id == open }
             if (shown != null) {
-                // Closes by itself so a picture left open never keeps covering the camera.
-                LaunchedEffect(shown.id, closeAfterMs) {
-                    delay(closeAfterMs)
-                    open = null
+                // Closes by itself so a picture left open never keeps covering the camera, except while a video clip is loading or playing.
+                LaunchedEffect(shown.id, closeAfterMs, clipBusy) {
+                    if (!clipBusy) {
+                        delay(closeAfterMs)
+                        open = null
+                    }
                 }
-                DetectionLarge(shown, use24h, Modifier.align(Alignment.Center).fillMaxWidth(0.6f)) { open = null }
+                // A clip's download and file go away with the big picture, however it closes (tap, timer, or the detection leaving the strip).
+                DisposableEffect(shown.id) { onDispose { ProtectClips.release(context, shown.id) } }
+                // Only UniFi's own detections have a recording to play (the tablet's own and merged ones keep their picture).
+                val canPlay = clipsOn && cfg.ready && all.any { it.id == shown.id }
+                DetectionLarge(shown, use24h, canPlay, { clipBusy = it }, Modifier.align(Alignment.Center).fillMaxWidth(0.6f)) { open = null }
             }
         }
     }
@@ -340,8 +360,19 @@ private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, f
 }
 
 @Composable
-private fun DetectionLarge(d: Detection, use24h: Boolean, modifier: Modifier, onClose: () -> Unit) {
+private fun DetectionLarge(d: Detection, use24h: Boolean, canPlay: Boolean, onBusy: (Boolean) -> Unit, modifier: Modifier, onClose: () -> Unit) {
+    val context = LocalContext.current
     val shape = RoundedCornerShape(if (expressive) 28.dp else 16.dp)
+    val clip by ProtectClips.state.collectAsState()
+    val mine = if (canPlay && clip.id == d.id) clip else null
+    var problem by remember(d.id) { mutableStateOf<String?>(null) }
+    var playing by remember(d.id) { mutableStateOf(true) }
+    val busy = mine != null && (
+        mine.phase == ClipPhase.WAITING || mine.phase == ClipPhase.LOADING ||
+            (mine.phase == ClipPhase.READY && problem == null && playing)
+        )
+    LaunchedEffect(busy) { onBusy(busy) }
+    DisposableEffect(Unit) { onDispose { onBusy(false) } }
     Column(
         modifier.deckEntry(d.id, .85f)
             .clip(shape)
@@ -351,11 +382,53 @@ private fun DetectionLarge(d: Detection, use24h: Boolean, modifier: Modifier, on
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        DetectionPicture(d, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)), 40)
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))) {
+            val file = mine?.file
+            if (mine != null && mine.phase == ClipPhase.READY && file != null && problem == null) {
+                // The clip is a saved file, so playing it needs no network and nothing from the camera players.
+                VideoPlayer(ImmichMemories.VideoStream(android.net.Uri.fromFile(file).toString()), onTap = {}, onActive = { playing = it }, onProblem = { note, _ -> problem = note })
+            } else {
+                DetectionPicture(d, Modifier.fillMaxSize(), 40)
+                if (canPlay) ClipOverlay(mine, problem == null) { ProtectClips.request(context, d.id, d.cameraId, d.at) }
+            }
+        }
+        val note = problem ?: if (mine != null && mine.phase == ClipPhase.FAILED) mine.message else null
+        if (note != null) {
+            Text(note, color = Color(0xFFFFD6D6), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+        }
         Text(
             listOf(d.label, d.cameraName, timeText(d.at, use24h)).joinToString(" \u00B7 "),
             color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
+    }
+}
+
+/** What is drawn over the still picture while a video clip is wanted: the Watch video button, or what the download is doing, or why it failed. */
+@Composable
+private fun ClipOverlay(state: app.camdeck.protect.ClipState?, offerRetry: Boolean, onWatch: () -> Unit) {
+    val context = LocalContext.current
+    val phase = state?.phase ?: ClipPhase.IDLE
+    Box(Modifier.fillMaxSize()) {
+        when (phase) {
+            ClipPhase.WAITING, ClipPhase.LOADING -> Column(
+                Modifier.align(Alignment.Center).background(Color(0xB3000000), RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(22.dp))
+                Text(
+                    if (phase == ClipPhase.WAITING) "Waiting for UniFi to finish the recording\u2026" else "Loading the video\u2026 " + ClipRules.sizeText(state?.bytes ?: 0L),
+                    color = Color.White, fontSize = 13.sp
+                )
+                TextButton(onClick = { ProtectClips.release(context, state?.id.orEmpty()) }) { Text("Cancel", color = Color.White) }
+            }
+            else -> if (offerRetry) {
+                FilledTonalButton(onClick = onWatch, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(if (phase == ClipPhase.FAILED) "Try again" else "Watch video", modifier = Modifier.padding(start = 4.dp))
+                }
+            }
+        }
     }
 }

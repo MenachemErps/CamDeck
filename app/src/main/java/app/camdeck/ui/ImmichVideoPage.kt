@@ -57,7 +57,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -212,7 +214,7 @@ internal fun VideoPage(
  */
 @OptIn(UnstableApi::class)
 @Composable
-private fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, onActive: (Boolean) -> Unit, onProblem: (String, Boolean) -> Unit) {
+internal fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, onActive: (Boolean) -> Unit, onProblem: (String, Boolean) -> Unit) {
     val context = LocalContext.current
     val tapNow by rememberUpdatedState(onTap)
     val activeNow by rememberUpdatedState(onActive)
@@ -273,11 +275,16 @@ private fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, o
             }
         })
         try {
-            val http = DefaultHttpDataSource.Factory()
-                .setDefaultRequestProperties(stream.headers)
-                .setConnectTimeoutMs(10_000)
-                .setReadTimeoutMs(20_000)
-            pl.setMediaSource(ProgressiveMediaSource.Factory(http).createMediaSource(MediaItem.fromUri(key)))
+            // A file: address is a saved UniFi video clip (see docs/clips.md), read from the tablet; anything else is streamed over HTTP.
+            val source: DataSource.Factory = if (key.startsWith("file:")) {
+                FileDataSource.Factory()
+            } else {
+                DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(stream.headers)
+                    .setConnectTimeoutMs(10_000)
+                    .setReadTimeoutMs(20_000)
+            }
+            pl.setMediaSource(ProgressiveMediaSource.Factory(source).createMediaSource(MediaItem.fromUri(key)))
             pl.prepare()
             pl.playWhenReady = true
         } catch (e: Exception) {
