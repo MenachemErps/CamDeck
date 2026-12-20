@@ -13,3 +13,29 @@ A green APK build does not verify the Samsung launcher providers, live camera, o
 - [ ] **Zmanim card (Dec 9):** With 4, 5 and 6 times (and with the Shabbos times on), the chips form a balanced grid, are centered, and the card does not scroll when everything fits. At the largest text size nothing is cut off; it scrolls only if it truly cannot fit.
 - [ ] **Colors (Dec 9):** Settings → Colors: change each part (clock blocks, calendar background and holiday days, Zmanim card, boxes and next-time box) to a preset and to a hex code, and move strength from 100% down to 10% in Light and Dark. Text stays readable, the weekday band and Shabbos days follow the calendar color, Reset all colors restores the theme, and Zmanim next to the clock or under the camera are unchanged.
 - [ ] **Photos by Hebrew date (Dec 9):** With an API key that has `asset.read`, switch Settings → Photos to the Hebrew-date mode, press Test and Refresh now. The Diagnostics log shows the Hebrew date line and the card shows pictures labeled with their Hebrew date. Without `asset.read` the Test button says the permission is missing. The next morning, Diagnostics shows "Preloaded N of N full-size pictures" and the photos open without waiting. After the Hebrew date changes, pictures from the previous list are gone from the tablet.
+
+## Spotify acceptance
+
+These checks are not yet marked passed. Timing values below are the plan's targets, not measured results. Do not share account tokens or unapproved metadata in logs or screenshots.
+
+Do each and note the result:
+
+- [ ] **Fresh-user test.** Use a tablet (or a reset install) and a Spotify account that has never been used with CamDeck, and follow only the in-app checklist, no other help. Write down every place you were unsure. Also try each mistake on purpose: a wrong Client ID, forgetting to add the account in User Management, a wrong redirect address, cancelling the sign-in, Spotify not installed. Each must show the appropriate plain sentence or setup hint from [the Spotify guide](spotify.md#if-setup-fails).
+- [ ] Settings → Music → Spotify: connect, choose the tablet, approve two artists (one by link, one by search). The Spotify tab appears in the player and lists only those two.
+- [ ] Open an artist, an album, tap a song: it plays within a few seconds with the cover, title and artist shown.
+- [ ] Previous, next, pause, shuffle and repeat work.
+- [ ] **Approved list is closed:** open the Spotify app on the tablet, play a song by an artist that is **not** approved. Within about 2 seconds it pauses. The CamDeck Spotify tab shows only "Stopped: that isn't on the approved list." and no name or picture. Diagnostics shows only the generic line.
+- [ ] Play an approved album that contains a song with a guest artist who isn't approved (find one): the song is not in CamDeck's list, and CamDeck never starts it.
+- [ ] Let an album finish. If Spotify continues into unapproved songs (autoplay), they are paused.
+- [ ] Play something from a phone logged in to the same account on **another** device: the tablet is not affected and the phone isn't paused.
+- [ ] Shabbos / Yom Tov lock: during a lock (or by setting the lock to cover now), playing is refused with the lock sentence and playing music is paused.
+- [ ] Close Spotify's app completely, then press play in CamDeck: you get "Open the Spotify app on this tablet once, then try again."
+- [ ] Turn Wi-Fi off for 30 seconds while music plays and back on: no crash, the tab recovers by itself.
+- [ ] Disconnect in Settings, then try to play: the Spotify tab either hides when disabled or shows the fixed not-set-up message without playback controls; a pending command should return the generic connection message.
+- [ ] Reboot the tablet: Spotify tab still works after opening Spotify once; no sign-in needed again.
+- [ ] **Speed.** Switch on Settings → Diagnostics → More logging → *Spotify music*. Tap 10 different songs and read the numbers in the log: the screen changes in under 100 ms; "Play request sent after" is under 300 ms; "Song playing" is about 1 s (write down what you really get). Pause, next and previous respond on screen at once.
+- [ ] **Instant screens.** Open an artist and an album, go back, open them again: they appear at once. Turn Wi-Fi off and open them again: the saved lists still show.
+- [ ] **No pause-the-wrong-song race.** While an unapproved song is playing from the Spotify app, press an approved song in CamDeck: the approved song starts and keeps playing (it is not paused by the gate). Repeat 5 times.
+- [ ] **Smooth.** Watch the progress bar and covers while music plays and while scrolling a big artist: no stutter, no flicker when you press buttons quickly.
+- [ ] **Settings PIN:** Without a Settings PIN, management is unavailable; configure the PIN, verify management is available only after unlocking Settings, and that no search or setup is accessible in the player.
+- [ ] **Handover:** Play a local or network song and start an approved Spotify song in CamDeck; the local player pauses. Start or resume local playback (also try speaker play and a queue jump); Spotify pauses. Test rapid changes and record any delay or overlap.
