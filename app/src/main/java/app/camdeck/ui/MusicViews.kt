@@ -88,6 +88,7 @@ import app.camdeck.music.ArtDiskCache
 import app.camdeck.music.BluetoothAudio
 import app.camdeck.music.MusicPlayer
 import app.camdeck.music.ShabbosGuard
+import app.camdeck.spotify.SpotifyPrefs
 import app.camdeck.zemer.ZemerLock
 import app.camdeck.zemer.ZemerPrefs
 import app.camdeck.zemer.ZemerRemote
@@ -364,7 +365,7 @@ private fun MpTileProgress(durationMs: Long, sleepText: String, compact: Boolean
 
 /** The tabs of the big player. Rip CDs is shown only while it is switched on in Settings \u2192 Paused features. */
 private enum class MpTab(val label: String) {
-    LIBRARY("Library"), QUEUE("Up next"), ZEMER("Zemer"), RIP("Rip CDs"), BLUETOOTH("Bluetooth")
+    LIBRARY("Library"), QUEUE("Up next"), ZEMER("Zemer"), SPOTIFY("Spotify"), RIP("Rip CDs"), BLUETOOTH("Bluetooth")
 }
 
 /**
@@ -379,7 +380,11 @@ fun MusicDialog(onDismiss: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(MpTab.LIBRARY) }
     var miniOpen by rememberSaveable { mutableStateOf(false) }
     val ripOn = rememberRipCdsOn()
-    val tabs = remember(ripOn) { MpTab.entries.filter { it != MpTab.RIP || ripOn } }
+    val spotifyCfg by SpotifyPrefs.config.collectAsState()
+    val spotifyOn = spotifyCfg.enabled
+    val tabs = remember(ripOn, spotifyOn) {
+        MpTab.entries.filter { (it != MpTab.RIP || ripOn) && (it != MpTab.SPOTIFY || spotifyOn) }
+    }
     // A tab that was switched off while it was open falls back to the Library.
     val shown = if (tab in tabs) tab else MpTab.LIBRARY
     val nowSt by MusicPlayer.state.collectAsState()
@@ -476,6 +481,7 @@ private fun MpTabBody(tab: MpTab, modifier: Modifier) {
         MpTab.LIBRARY -> MpLibrary(modifier)
         MpTab.QUEUE -> MpQueue(modifier)
         MpTab.ZEMER -> ZemerBrowser(modifier)
+        MpTab.SPOTIFY -> SpotifyBrowser(modifier)
         MpTab.RIP -> RipPanel(modifier)
         MpTab.BLUETOOTH -> MpBluetooth(modifier)
     }
