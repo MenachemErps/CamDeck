@@ -11,7 +11,7 @@ import java.io.File
  */
 class BackupRulesTest {
     /** The preferences files that hold the PIN, a key, a password or the private-album list. */
-    private val SECRET_FILES = setOf("camdeck.xml", "camdeck_cache.xml", "camdeck_lights.xml", "protect_events.xml")
+    private val SECRET_FILES = setOf("camdeck.xml", "camdeck_cache.xml", "camdeck_lights.xml", "protect_events.xml", "spotify_auth.xml")
 
     private fun res(name: String): String {
         val rel = "src/main/res/xml/$name"

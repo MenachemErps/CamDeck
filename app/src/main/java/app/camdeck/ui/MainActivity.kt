@@ -22,6 +22,7 @@ import app.camdeck.kiosk.KioskHelper
 import app.camdeck.kiosk.Watchdog
 import app.camdeck.music.MusicPlayer
 import app.camdeck.rip.RipRunner
+import app.camdeck.spotify.SpotifyAuth
 import app.camdeck.util.EventLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -89,10 +90,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         EventLog.log("UI", "Display opened")
+        // Android restarted CamDeck while the browser was open for the Spotify sign-in: the answer is in the launch intent.
+        SpotifyAuth.handleRedirect(applicationContext, intent?.data)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        SpotifyAuth.handleRedirect(applicationContext, intent.data)
         hideSystemBars()
     }
 
