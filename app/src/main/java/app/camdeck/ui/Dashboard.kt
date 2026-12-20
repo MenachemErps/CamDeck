@@ -480,9 +480,9 @@ fun CameraArea(
         return
     }
     val cols = if (landscape) (if (cams.size <= 2) cams.size else ceil(Math.sqrt(cams.size.toDouble())).toInt()) else 1
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (expressive) 10.dp else 8.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (standardExpressive) 10.dp else 8.dp)) {
         cams.chunked(cols.coerceAtLeast(1)).forEach { row ->
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (expressive) 10.dp else 8.dp)) {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (standardExpressive) 10.dp else 8.dp)) {
                 row.forEach { cam ->
                     CameraTile(
                         camera = cam,

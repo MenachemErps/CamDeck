@@ -248,7 +248,8 @@ fun HomeGrid(
     }
 
     BoxWithConstraints(modifier.fillMaxSize().homeBackdrop()) {
-        val roomy = x.expressive && maxWidth >= 840.dp && maxHeight >= 540.dp
+        val standard = standardExpressive
+        val roomy = standard && maxWidth >= 840.dp && maxHeight >= 540.dp
         val pad = if (roomy) 12.dp else 8.dp
         val gap = minOf(if (roomy) 10.dp else 8.dp, maxWidth / (HomeLayout.COLS * 2), maxHeight / (HomeLayout.ROWS * 2))
         val colW = ((maxWidth - pad * 2 - gap * (HomeLayout.COLS - 1)) / HomeLayout.COLS).coerceAtLeast(1.dp)
@@ -356,13 +357,13 @@ fun HomeGrid(
         }
         // The settings gear always sits in the top-right corner of the screen, over whichever tile is there (the weather tile in
         // the usual layout). It is drawn above the tiles, so it needs no room in the clock tile.
-        if (!editing && x.expressive) {
+        if (!editing && standard) {
             HomeTools(setupIncomplete, onOpenSettings, { requestEdit() },
                 Modifier.align(Alignment.TopEnd).padding(6.dp).zIndex(4f))
         } else if (!editing) {
             GearButton(setupIncomplete, onOpenSettings, Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).zIndex(4f).alpha(0.75f))
         }
-        if (!editing && !x.expressive) {
+        if (!editing && !standard) {
             val colors = MaterialTheme.colorScheme
             // 48 dp touch area; the round button inside it is the 36 dp it was.
             Box(Modifier.align(Alignment.BottomEnd).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Edit the home screen") { requestEdit() },

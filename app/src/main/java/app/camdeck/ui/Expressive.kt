@@ -20,11 +20,23 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import app.camdeck.AppState
+import androidx.compose.ui.platform.LocalConfiguration
+import app.camdeck.data.ExpressiveLayout
 import app.camdeck.data.DeckPreset
 import app.camdeck.data.ExtraPrefs
 import kotlinx.coroutines.delay
 
 internal val expressive: Boolean get() = ExtraPrefs.current.expressive
+
+/** Use the app window in dp so split screen, rotation and display scaling are respected. */
+internal val standardExpressive: Boolean
+    @Composable get() {
+        val prefs = ExtraPrefs.current
+        val window = LocalConfiguration.current
+        return prefs.expressive && !prefs.expressiveLayout.compact(
+            window.screenWidthDp, window.screenHeightDp, window.fontScale
+        )
+    }
 
 /** Mix opaque tones from the preset without modifying any of the user's tile overrides. */
 internal fun presetScheme(preset: DeckPreset, base: ColorScheme): ColorScheme {
@@ -62,6 +74,11 @@ internal fun ExpressiveSettings() {
         ExtraPrefs.update { it.copy(expressive = enabled) }
     }
     if (!prefs.expressive) return
+    ChoiceRow("Dashboard spacing", ExpressiveLayout.entries.map { it to it.title }, prefs.expressiveLayout) { layout ->
+        ExtraPrefs.update { it.copy(expressiveLayout = layout) }
+    }
+    Hint(if (standardExpressive) "Standard uses wider spacing and a floating toolbar on the grid."
+        else "Compact keeps the original spacing and clock sizes, separates the pencil and gear on the grid, and reduces motion.")
     ChoiceRow("Color preset", DeckPreset.entries.map { it to it.title }, prefs.expressivePreset) { preset ->
         ExtraPrefs.update { it.copy(expressivePreset = preset) }
     }
@@ -83,7 +100,7 @@ internal fun ExpressiveSettings() {
 /** A single entry transition. No outgoing camera or settings tree is kept alive. */
 @Composable
 internal fun Modifier.deckEntry(key: Any?, start: Float = .94f): Modifier {
-    if (!expressive) return this
+    if (!standardExpressive) return this
     val fraction = remember(key) { Animatable(0f) }
     LaunchedEffect(fraction) { fraction.animateTo(1f, tween(210)) }
     return graphicsLayer {

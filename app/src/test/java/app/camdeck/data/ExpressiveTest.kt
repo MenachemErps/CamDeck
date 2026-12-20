@@ -12,6 +12,25 @@ class ExpressiveTest {
         assertEquals(DeckPreset.CURRENT, Extras.fromJson(bad).activePreset)
     }
 
+    @Test fun automaticUsesAvailableSpaceAndTextScale() {
+        val auto = ExpressiveLayout.AUTO
+        assertEquals(auto, Extras.fromJson(JSONObject()).expressiveLayout)
+        assertEquals(auto, Extras.fromJson(JSONObject().put("expressiveLayout", "invalid")).expressiveLayout)
+        assertTrue(auto.compact(1024, 600, 1f))
+        assertTrue(auto.compact(1340, 800, 1f))
+        assertTrue(auto.compact(800, 1340, 1f))
+        assertTrue(auto.compact(1199, 900, 1f))
+        assertTrue(auto.compact(1200, 839, 1f))
+        assertFalse(auto.compact(1200, 840, 1.1f))
+        assertTrue(auto.compact(1400, 900, 1.2f))
+        assertFalse(ExpressiveLayout.STANDARD.compact(800, 480, 1.2f))
+        assertTrue(ExpressiveLayout.COMPACT.compact(1600, 1200, 1f))
+        for (choice in ExpressiveLayout.entries) {
+            val saved = Extras(expressive = false, expressiveLayout = choice)
+            assertEquals(choice, Extras.fromJson(saved.toJson()).expressiveLayout)
+        }
+    }
+
     @Test fun disablingRestoresTheOriginalSettingsAcrossRestarts() {
         val original = Extras(theme = DeckTheme.SYSTEM, wallpaperColors = true,
             tintColors = mapOf("time" to -12345), textSizes = mapOf("DASHBOARD" to 110),

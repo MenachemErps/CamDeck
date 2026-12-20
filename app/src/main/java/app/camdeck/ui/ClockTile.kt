@@ -77,7 +77,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             val rowMin = if (constraints.hasBoundedHeight && !extraRows) (maxHeight - 12.dp).coerceIn(0.dp, 120.dp * font) else 0.dp
             // No scrolling (owner, Dec 12): the content is centered in the tile both ways.
             val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
-            val timeSize = size(if (short || narrow || inlineEvent) 28 else if (expressive) 38 else 34, ClockText.TIME)
+            val timeSize = size(if (short || narrow || inlineEvent) 28 else if (standardExpressive) 38 else 34, ClockText.TIME)
             val dateSize = size(13, ClockText.DATE)
             val hebSize = size(14, ClockText.HEBREW)
             Column(body.padding(horizontal = 8.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally,

@@ -257,7 +257,7 @@ fun MotionStrip(cameraId: String, use24h: Boolean, modifier: Modifier = Modifier
                     .padding(top = STRIP_TOP, bottom = 12.dp, start = 10.dp, end = 10.dp)
                     .width(w)
                     .verticalScroll(scroll),
-                verticalArrangement = Arrangement.spacedBy(if (expressive) 10.dp else 8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (standardExpressive) 10.dp else 8.dp)
             ) {
                 items.forEach { d ->
                     androidx.compose.runtime.key(d.id) {
@@ -312,7 +312,7 @@ private fun DetectionPicture(d: Detection, modifier: Modifier, iconSize: Int, fo
 /** The time and the label on a thumbnail are 11 sp (they were 10 and 9); the label is cut short with an ellipsis before the time ever is. */
 @Composable
 private fun DetectionThumb(d: Detection, use24h: Boolean, showCamera: Boolean, focus: Focus?, onTap: () -> Unit) {
-    val shape = RoundedCornerShape(if (expressive) 16.dp else 10.dp)
+    val shape = RoundedCornerShape(if (standardExpressive) 16.dp else 10.dp)
     val time = remember(d.at, use24h) { timeText(d.at, use24h) }
     Box(
         Modifier.deckEntry(d.id, .86f)

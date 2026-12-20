@@ -165,6 +165,8 @@ See [AGENTS.md](AGENTS.md) for the source map, UI design decisions, and verifica
 
 ### Optional Material 3 Expressive appearance
 
-In **Settings → Screen layout → Appearance**, turn on **Material 3 Expressive**. Choose **My colors** to follow the usual theme and wallpaper, or preview Pixel Dark, Ocean, Forest, AMOLED, Warm or Pixel Light. Custom tile colors still take precedence. On the editable grid the pencil and gear share a floating toolbar in the top corner. The controls dim after six seconds and remain tappable.
+In **Settings → Screen layout → Appearance**, turn on **Material 3 Expressive**. Choose **My colors** to follow the usual theme and wallpaper, or preview Pixel Dark, Ocean, Forest, AMOLED, Warm or Pixel Light. Custom tile colors still take precedence.
+
+**Dashboard spacing** defaults to **Automatic**. It chooses **Compact** below 1200 dp wide or 840 dp tall, or above 110% system font scale. Compact keeps the usual clock sizes and spacing, leaves the grid gear and pencil in separate corners and skips entry transitions. **Standard** puts both controls in a floating toolbar that dims after six seconds. You can pick either manually.
 
 Turn the switch off on the same page to return to your usual appearance. The last preset is remembered separately. Switching modes does not reset the grid, change the Shabbos layout or undo edits you make while the mode is on.

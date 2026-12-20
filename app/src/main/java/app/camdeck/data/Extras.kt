@@ -8,6 +8,16 @@ import org.json.JSONObject
 
 enum class DeckTheme { DARK, LIGHT, SYSTEM }
 
+enum class ExpressiveLayout(val title: String) {
+    AUTO("Automatic"), COMPACT("Compact"), STANDARD("Standard");
+
+    fun compact(widthDp: Int, heightDp: Int, fontScale: Float): Boolean = when (this) {
+        COMPACT -> true
+        STANDARD -> false
+        AUTO -> widthDp < 1200 || heightDp < 840 || fontScale > 1.1f
+    }
+}
+
 enum class DeckPreset(val title: String) {
     CURRENT("My colors"), PIXEL_DARK("Pixel Dark"), OCEAN("Ocean"), FOREST("Forest"),
     AMOLED("AMOLED"), WARM("Warm"), PIXEL_LIGHT("Pixel Light")
@@ -67,6 +77,7 @@ data class Extras(
     /** Settings \u2192 Text size: every area on its own instead of one size for all ([SizeLayout]); starts on the same way. */
     val textSeparate: Boolean = false,
     val expressive: Boolean = false,
+    val expressiveLayout: ExpressiveLayout = ExpressiveLayout.AUTO,
     val expressivePreset: DeckPreset = DeckPreset.CURRENT,
 ) {
     val activePreset: DeckPreset get() = if (expressive) expressivePreset else DeckPreset.CURRENT
@@ -89,6 +100,7 @@ data class Extras(
         .put("shabbosLayout", shabbosLayout)
         .put("shabbosTiles", HomeLayout.toJson(shabbosTiles))
         .put("expressive", expressive)
+        .put("expressiveLayout", expressiveLayout.name)
         .put("expressivePreset", expressivePreset.name)
         .put("theme", theme.name)
         .put("wallpaperColors", wallpaperColors)
@@ -144,6 +156,7 @@ data class Extras(
                 homeTiles = HomeLayout.fromJson(o.optJSONArray("homeTiles")),
                 shabbosLayout = o.optBoolean("shabbosLayout", d.shabbosLayout),
                 shabbosTiles = HomeLayout.fromJson(o.optJSONArray("shabbosTiles")),
+                expressiveLayout = enumOr(o.optString("expressiveLayout"), d.expressiveLayout),
                 expressive = o.optBoolean("expressive", false),
                 expressivePreset = enumOr(o.optString("expressivePreset"), d.expressivePreset),
                 theme = enumOr(o.optString("theme"), d.theme),
