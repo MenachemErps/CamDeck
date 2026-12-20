@@ -752,7 +752,7 @@ fun ImmichSettings() {
             } + if (st.status.isNotBlank()) "\n" + st.status else "", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             TextButton(onClick = { scope.launch { ImmichMemories.refresh(context, force = true) } }, enabled = !st.loading) { Text("Refresh now") }
         }
-        Hint("Photos are cached after the first download. Tap a photo to open the viewer, then swipe or pinch to zoom. Tap the photo to hide or show the thumbnails. A video shows its picture; open it in the viewer and tap play (short videos only, played without sound until you tap the speaker).")
+        Hint("Photos are cached after the first download. Tap a photo to open the viewer, then swipe or pinch to zoom. Tap the photo to hide or show the thumbnails. A video shows its picture; open it in the viewer and tap play (it plays straight from Immich without being saved, without sound until you tap the speaker).")
     }
     SectionHeader("Home screen")
     SettingsCard {

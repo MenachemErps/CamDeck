@@ -19,9 +19,7 @@ import app.camdeck.util.SunCalc
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -30,7 +28,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -184,8 +181,9 @@ object ImmichMemories {
     private const val EARLIEST_KEY = "immich_earliest"
     private const val SECRET_KEY = "immich_key"
     private const val PRELOAD_KEY = "immich_preloaded"
-    /** Like [PRELOAD_KEY], for the overnight video download, so a failed video never makes the pictures start over. */
+    /** Left by older versions that saved whole videos overnight; only ever removed now (see [purgeSavedVideos]). */
     private const val PRELOAD_VIDEO_KEY = "immich_preloaded_v"
+    private const val VIDEOS_PURGED_KEY = "immich_videos_purged"
     private const val HIDDEN_KEY = "immich_hidden"
     private const val PRIVATE_ALBUM_KEY = "immich_private_album"
     private const val PRIVATE_IDS_KEY = "immich_private_ids"
@@ -210,10 +208,7 @@ object ImmichMemories {
     private const val NIGHT_END = 5
     private const val VIDEO_GONE = "This video isn't in today's list any more."
     private const val VIDEO_NOT_HERE = "Videos from a folder aren't played here."
-    private const val VIDEO_NO_SERVER = "CamDeck needs the Immich address and key to fetch this video."
-    private val VIDEO_TOO_BIG = "This video is larger than ${VideoRules.MAX_BYTES / (1024 * 1024)} MiB, so only its picture is shown."
-    private val VIDEO_NO_ROOM = "The tablet's ${VideoRules.BUDGET_BYTES / (1024 * 1024)} MiB video cache is full, so only this video's picture is shown."
-    private const val VIDEO_LOW_DISK = "The tablet has too little free storage to save this video safely."
+    private const val VIDEO_NO_SERVER = "CamDeck needs the Immich address and key to play this video."
     private const val VIDEO_NOT_VIDEO = "Immich didn't send a video for this one, so only its picture is shown."
     private const val NEEDS_READ = "To find photos by Hebrew date, the API key also needs the asset.read permission (Immich \u2192 Account settings \u2192 API keys)."
     private const val NEEDS_ALBUM = "To keep an album off the dashboard, the API key also needs the album.read permission (Immich \u2192 Account settings \u2192 API keys)."
@@ -397,7 +392,6 @@ object ImmichMemories {
             try {
                 file(context, id, true).delete()
                 file(context, id, false).delete()
-                videoFile(context, id).delete()
             } catch (_: Exception) {
             }
             videoNotes.remove(id)
@@ -436,7 +430,6 @@ object ImmichMemories {
         try {
             file(context, id, true).delete()
             file(context, id, false).delete()
-            videoFile(context, id).delete()
         } catch (_: Exception) {
         }
         dropFromList(context, setOf(id))
@@ -971,6 +964,12 @@ object ImmichMemories {
      */
     suspend fun refresh(context: Context, force: Boolean = false) {
         try {
+            withContext(Dispatchers.IO) { purgeSavedVideos(context) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+        try {
             refreshList(context, force)
         } catch (e: CancellationException) {
             throw e
@@ -1298,8 +1297,6 @@ object ImmichMemories {
                 if (!stopped && failed == 0) Prefs.putCache(PRELOAD_KEY, marker)
                 EventLog.log("Photos", "Preloaded $saved of ${photos.size} full-size pictures" + if (failed > 0) " ($failed failed, will retry)" else if (stopped) " (stopped early)" else "")
             }
-            // Videos have their own once-per-list marker and only ever run in the night window.
-            if (!files) preloadVideos(context, photos, marker)
         } finally {
             preloadLock.unlock()
         }
@@ -1535,12 +1532,6 @@ object ImmichMemories {
         return File(dir(context), safe + if (big) "_p" else "_t")
     }
 
-    /** The saved video of [id]. Named like the pictures (id, underscore, letter) so [prune] and the hide / clear code treat it the same way. */
-    private fun videoFile(context: Context, id: String): File {
-        val safe = id.filter { it.isLetterOrDigit() || it == '-' }.take(64)
-        return File(dir(context), safe + "_v")
-    }
-
     /**
      * The saved picture file, made first when it isn't there. For an Immich picture it is downloaded ([base] and [key] are the
      * server's); for a folder picture ([PhotoFileRules.isFileId]) both sizes are made from the original in the folder
@@ -1568,9 +1559,24 @@ object ImmichMemories {
         return f
     }
 
+    /** A whole video (`<id>_v`) or a half-saved one (`<id>_v.<n>.tmp`) written by an older version. Ids hold no underscore, so no picture matches. */
+    private fun isSavedVideo(f: File): Boolean = f.name.endsWith("_v") || f.name.contains("_v.")
+
+    /**
+     * Once after an update from a version that saved videos on the tablet (up to 1 GiB): deletes them and the old overnight marker,
+     * so the space comes back at the first refresh and doesn't wait for the next new list. Cheap and safe to repeat.
+     */
+    private fun purgeSavedVideos(context: Context) {
+        if (Prefs.getCache(VIDEOS_PURGED_KEY) != null) return
+        dir(context).listFiles()?.forEach { if (isSavedVideo(it)) it.delete() }
+        Prefs.removeCache(PRELOAD_VIDEO_KEY)
+        Prefs.putCache(VIDEOS_PURGED_KEY, "1")
+    }
+
     /**
      * Deletes every saved picture that is not in [keep] right away (yesterday's list, or a list that was replaced),
-     * plus old half-downloaded files. Still pictures have their own 300 MiB cap; video downloads enforce the separate video budget.
+     * plus old half-downloaded files. Still pictures have a 300 MiB cap. Videos are streamed and never saved, so any whole video
+     * (`<id>_v`) or half-saved one (`<id>_v.<n>.tmp`) left by an older version is deleted too ([isSavedVideo]).
      */
     private fun prune(context: Context, keep: List<Photo>) {
         val ids = keep.map { it.id.filter { c -> c.isLetterOrDigit() || c == '-' } }.toSet()
@@ -1578,9 +1584,9 @@ object ImmichMemories {
         files.forEach { f ->
             val stale = f.name.substringBefore('_') !in ids
             val partial = f.name.endsWith(".tmp") && f.lastModified() < System.currentTimeMillis() - 3600_000L
-            if (stale || partial) f.delete()
+            if (stale || partial || isSavedVideo(f)) f.delete()
         }
-        // Never evict a video just because it is larger than the still-picture cache, or delete an active temp file.
+        // Only the saved pictures count toward the cap; an active temp file is never deleted here.
         val left = files.filter { it.exists() && (it.name.endsWith("_p") || it.name.endsWith("_t")) }
         var total = left.sumOf { it.length() }
         if (total > MAX_PICTURE_DISK) {
@@ -1672,33 +1678,17 @@ object ImmichMemories {
     // ------------------------------------------------------------ videos
 
     /**
-     * The answer to "play this video": [file] is the saved video, or null with a [note] the viewer shows instead (the picture
-     * keeps showing). [retry] is true when trying again later could work (network trouble), false when this video will not be
-     * saved (too big, no room, not a video).
+     * The answer to "play this video": [uri] and [headers] for the player to stream the video from Immich, or a null [uri] with a
+     * [note] the viewer shows instead (the picture keeps showing). [retry] is true when trying again later could work (network
+     * trouble). [headers] holds the API key: it goes straight to the player and is never logged or saved.
      */
-    class VideoResult(val file: File?, val note: String = "", val retry: Boolean = false)
+    class VideoStream(val uri: String?, val headers: Map<String, String> = emptyMap(), val note: String = "", val retry: Boolean = false)
 
-    /** The server answered, but this video can't be kept. [remember] = the answer will be the same next time, so it is kept for the session. */
+    /** The server answered, but this video can't be played. [remember] = the answer will be the same next time, so it is kept for the session. */
     private class VideoRefused(val note: String, val remember: Boolean) : IOException(note)
-
-    /** One video download at a time, so the overnight preload and a video opened in the viewer never write the same file or double the traffic. */
-    private val videoLock = Mutex()
 
     /** Videos that were refused or couldn't be played this session (id to the reason shown), so a second tap doesn't ask the server again. */
     private val videoNotes = ConcurrentHashMap<String, String>()
-
-    /** Its own pace for a video someone is waiting for in the viewer: faster than the background pace, and a separate bucket so it never delays music. */
-    private val viewerLimiter by lazy { NetBudget.Limiter(normal = 640L * 1024, struggling = 64L * 1024, label = "A video") }
-
-    private fun videoBytesOnDisk(context: Context): Long =
-        dir(context).listFiles()?.filter { it.name.endsWith("_v") }?.sumOf { it.length() } ?: 0L
-
-    /** The saved video of [id] when it is in the current list and already on the tablet, else null. Only a file check; call it off the main thread. */
-    fun savedVideo(context: Context, id: String): File? {
-        if (_state.value.photos.none { it.id == id && it.isVideo }) return null
-        val f = videoFile(context, id)
-        return if (f.isFile && f.length() > 0) f else null
-    }
 
     /** What is already known about why [id] won't play here, or "". */
     fun videoNote(id: String): String = videoNotes[id].orEmpty()
@@ -1709,142 +1699,53 @@ object ImmichMemories {
     }
 
     /**
-     * The saved video of [id], downloaded first when it isn't on the tablet. Only a video from the current list is ever asked for
-     * (like [image]), and only a short, small one is kept ([VideoRules]). Never throws except to cancel; [onProgress] gets the bytes
-     * written and the announced size (0 when the server didn't announce one), from a background thread. [background] = the overnight
-     * preload, which uses the slow shared pace; a person waiting in the viewer gets a faster one.
+     * Checks that Immich will play the video [id] and returns what the player needs to stream it. Nothing is downloaded or saved:
+     * the check asks for one byte, and the player then reads the video from the server as it plays (and seeks with range requests).
+     * Only a video from the current list is ever asked for (like [image]). Never throws except to cancel.
      */
-    suspend fun ensureVideo(context: Context, id: String, background: Boolean = false, onProgress: (Long, Long) -> Unit = { _, _ -> }): VideoResult {
-        val photo = _state.value.photos.firstOrNull { it.id == id && it.isVideo } ?: return VideoResult(null, VIDEO_GONE)
-        if (PhotoFileRules.isFileId(id)) return VideoResult(null, VIDEO_NOT_HERE)
-        if (!VideoRules.lengthOk(photo.durSec)) return VideoResult(null, videoTooLong())
-        videoNotes[id]?.let { return VideoResult(null, it) }
+    suspend fun openVideoStream(id: String): VideoStream {
+        if (_state.value.photos.none { it.id == id && it.isVideo }) return VideoStream(null, note = VIDEO_GONE)
+        if (PhotoFileRules.isFileId(id)) return VideoStream(null, note = VIDEO_NOT_HERE)
+        videoNotes[id]?.let { return VideoStream(null, note = it) }
         val base = cleanUrl(ExtraPrefs.current.immichUrl)
         val key = apiKey()
-        if (key == null || base.isEmpty()) return VideoResult(null, VIDEO_NO_SERVER, retry = true)
+        if (key == null || base.isEmpty()) return VideoStream(null, note = VIDEO_NO_SERVER, retry = true)
+        val url = "$base/api/assets/$id/video/playback"
         return try {
-            videoLock.withLock {
-                withContext(Dispatchers.IO) {
-                    savedVideo(context, id)?.let { return@withContext VideoResult(it) }
-                    VideoResult(downloadVideo(context, base, key, id, if (background) NetBudget.bulk else viewerLimiter, onProgress))
-                }
-            }
+            withContext(Dispatchers.IO) { probeVideo(url, key) }
+            // Hidden, or the list changed, while it was checked: nothing is played.
+            if (_state.value.photos.none { it.id == id }) VideoStream(null, note = VIDEO_GONE)
+            else VideoStream(url, mapOf("x-api-key" to key, "User-Agent" to "CamDeck/1.0 (personal home display)"))
         } catch (e: CancellationException) {
             throw e
         } catch (e: VideoRefused) {
             if (e.remember) videoNotes[id] = e.note
-            if (!background) EventLog.log("Photos", "A video wasn't saved: " + e.note.take(120))
-            VideoResult(null, e.note)
+            EventLog.log("Photos", "A video wasn't played: " + e.note.take(120))
+            VideoStream(null, note = e.note)
         } catch (e: Exception) {
             val note = videoProblem(e)
-            if (!background) EventLog.log("Photos", "A video couldn't be downloaded: " + note.take(120))
-            VideoResult(null, note, retry = true)
+            EventLog.log("Photos", "A video couldn't be opened: " + note.take(120))
+            VideoStream(null, note = note, retry = true)
         }
     }
 
-    fun videoTooLong(): String = "This video is longer than ${VideoRules.MAX_SECONDS} seconds, so only its picture is shown."
-
-    private fun videoProblem(e: Exception): String = when {
-        e is HttpException && e.code == 403 -> "Immich wouldn't send this video (the API key needs the asset.view permission)."
-        e is HttpException && e.code == 404 -> "Immich has no playable copy of this video."
-        else -> friendly(e)
-    }
+    private fun videoProblem(e: Exception): String =
+        if (e is HttpException) VideoRules.problem(e.code, false, "").note else friendly(e)
 
     /**
-     * Streams the video to a temporary file in pieces (never the whole video in memory), checks the size announced by the server
-     * before reading and the bytes written while reading, and renames the file into place only when every byte arrived. Runs on
-     * a background thread with [videoLock] held. Any failure leaves no partial file behind.
+     * Asks for the first byte of the video (a `Range` request, no redirects followed, the answer's body is never read) so a wrong
+     * key, a missing video, a redirect or a page that isn't a video is found before the player starts. Runs on a background thread.
      */
-    private suspend fun downloadVideo(context: Context, base: String, key: String, id: String, limiter: NetBudget.Limiter, onProgress: (Long, Long) -> Unit): File {
-        val f = videoFile(context, id)
-        val tmp = File(f.parentFile, f.name + "." + System.nanoTime() + ".tmp")
-        val c = open("$base/api/assets/$id/video/playback", key, 30_000)
+    private fun probeVideo(url: String, key: String) {
+        val c = open(url, key, 15_000)
         try {
+            c.setRequestProperty("Range", "bytes=0-0")
             val code = c.responseCode
             if (code !in 200..299) throw HttpException(code, "", "")
             if (!VideoRules.looksLikeVideo(c.contentType)) throw VideoRefused(VIDEO_NOT_VIDEO, true)
-            val announced = c.contentLengthLong
-            val used = videoBytesOnDisk(context)
-            refuseIfOver(announced, used)
-            if (!VideoRules.fitsFreeSpace(announced, f.parentFile?.usableSpace ?: 0L)) {
-                throw VideoRefused(VIDEO_LOW_DISK, false)
-            }
-            var written = 0L
-            c.inputStream.use { input ->
-                FileOutputStream(tmp).use { out ->
-                    val buf = ByteArray(NetBudget.CHUNK)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        limiter.acquireBlocking(buf.size)
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        refuseIfOver(written + n, used)
-                        if (!VideoRules.fitsFreeSpace(n.toLong(), f.parentFile?.usableSpace ?: 0L)) {
-                            throw VideoRefused(VIDEO_LOW_DISK, false)
-                        }
-                        out.write(buf, 0, n)
-                        written += n
-                        onProgress(written, announced)
-                    }
-                }
-            }
-            if (written <= 0L) throw IOException("The server sent an empty video")
-            if (announced > 0 && written != announced) throw IOException("The video download was cut short")
-            // Hidden, or the list changed, while it downloaded: nothing is kept.
-            if (_state.value.photos.none { it.id == id }) throw VideoRefused(VIDEO_GONE, false)
-            if (!tmp.renameTo(f)) throw IOException("The video couldn't be saved on the tablet")
-            return f
         } finally {
             c.disconnect()
-            if (tmp.exists()) tmp.delete()
         }
-    }
-
-    private fun refuseIfOver(size: Long, used: Long) {
-        when (VideoRules.verdict(size, used)) {
-            VideoRules.Verdict.TOO_BIG -> throw VideoRefused(VIDEO_TOO_BIG, true)
-            VideoRules.Verdict.NO_ROOM -> throw VideoRefused(VIDEO_NO_ROOM, false)
-            VideoRules.Verdict.OK -> {}
-        }
-    }
-
-    /**
-     * Saves the short videos of the current list on the tablet, one at a time, behind [NetBudget.awaitQuiet] and at the slow
-     * background pace. Only inside the night window (a forced refresh doesn't start it), once per list (own marker), after the
-     * pictures. A video that is too big or has no room is left as its picture and doesn't count as a failure; a network failure
-     * is tried again on the next tick.
-     */
-    private suspend fun preloadVideos(context: Context, photos: List<Photo>, marker: String) {
-        if (!inNightWindow()) return
-        val policyMarker = VideoRules.preloadMarker(marker)
-        if (Prefs.getCache(PRELOAD_VIDEO_KEY) == policyMarker) return
-        val wanted = photos.filter { it.isVideo && VideoRules.lengthOk(it.durSec) && !PhotoFileRules.isFileId(it.id) }
-        if (wanted.isEmpty()) {
-            Prefs.putCache(PRELOAD_VIDEO_KEY, policyMarker)
-            return
-        }
-        var saved = 0
-        var skipped = 0
-        var failed = 0
-        var stopped = false
-        for (p in wanted) {
-            if (!inNightWindow()) { stopped = true; break }
-            if (_state.value.photos.none { it.id == p.id }) continue   // hidden meanwhile, or the list changed
-            if (savedVideo(context, p.id) != null) { saved++; continue }
-            NetBudget.awaitQuiet(20_000)
-            val r = ensureVideo(context, p.id, background = true)
-            when {
-                r.file != null -> saved++
-                r.retry -> failed++
-                else -> skipped++
-            }
-        }
-        if (!stopped && failed == 0) Prefs.putCache(PRELOAD_VIDEO_KEY, policyMarker)
-        EventLog.log(
-            "Photos",
-            "Videos: $saved of ${wanted.size} saved on the tablet" + (if (skipped > 0) ", $skipped left as pictures (too big or no room)" else "") +
-                (if (failed > 0) ", $failed failed, will retry" else if (stopped) " (stopped early)" else "")
-        )
     }
 
     fun clearPictures(context: Context) {

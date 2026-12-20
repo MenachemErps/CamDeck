@@ -35,52 +35,11 @@ class VideoRulesTest {
     }
 
     @Test
-    fun videosUpToFiveMinutesAreAllowedIncludingTheOldOneMinuteBoundary() {
-        for (seconds in listOf(0, 59, 60, 61, 90, 180, 299, 300)) {
-            assertTrue("Expected $seconds seconds to be allowed", VideoRules.lengthOk(seconds))
-        }
-        assertFalse(VideoRules.lengthOk(301))
-        assertFalse(VideoRules.lengthOk(-1))
-        assertTrue(VideoRules.lengthOk(VideoRules.parseDuration("0:04:59.999999")))
-        assertTrue(VideoRules.lengthOk(VideoRules.parseDuration("0:05:00.000000")))
-        assertFalse(VideoRules.lengthOk(VideoRules.parseDuration("0:05:00.000001")))
-    }
-
-    @Test
-    fun aPreloadMarkerIncludesBothDurationAndStorageLimits() {
-        val marker = VideoRules.preloadMarker("123")
-        assertEquals("123|${VideoRules.MAX_SECONDS}|${VideoRules.MAX_BYTES}|${VideoRules.BUDGET_BYTES}|${VideoRules.FREE_RESERVE_BYTES}", marker)
-        assertFalse(marker == "123")
-        assertFalse(marker == VideoRules.preloadMarker("124"))
-    }
-
-    @Test
-    fun theSizeRulesUseTheFileLimitAndTheBudget() {
-        val mb = 1024L * 1024
-        assertEquals(VideoRules.Verdict.OK, VideoRules.verdict(20 * mb, 0))
-        assertEquals(VideoRules.Verdict.OK, VideoRules.verdict(600 * mb, 424 * mb))
-        assertEquals(VideoRules.Verdict.TOO_BIG, VideoRules.verdict(600 * mb + 1, 0))
-        assertEquals(VideoRules.Verdict.NO_ROOM, VideoRules.verdict(600 * mb, 424 * mb + 1))
-        assertEquals(VideoRules.Verdict.NO_ROOM, VideoRules.verdict(10 * mb, 1019 * mb))
-        assertEquals(VideoRules.Verdict.NO_ROOM, VideoRules.verdict(1, Long.MAX_VALUE))
-        // Too big wins over no room when both are true.
-        assertEquals(VideoRules.Verdict.TOO_BIG, VideoRules.verdict(601 * mb, 1000 * mb))
-    }
-
-    @Test
-    fun aSizeThatIsNotAnnouncedPassesUntilBytesArrive() {
-        assertEquals(VideoRules.Verdict.OK, VideoRules.verdict(0, 0))
-        assertEquals(VideoRules.Verdict.OK, VideoRules.verdict(-1, 149L * 1024 * 1024))
-    }
-
-    @Test
-    fun writesLeaveFreeDiskSpaceForTheTablet() {
-        val reserve = VideoRules.FREE_RESERVE_BYTES
-        assertTrue(VideoRules.fitsFreeSpace(600L * 1024 * 1024, reserve + 600L * 1024 * 1024))
-        assertFalse(VideoRules.fitsFreeSpace(1, reserve))
-        assertTrue(VideoRules.fitsFreeSpace(0, reserve))
-        assertFalse(VideoRules.fitsFreeSpace(-1, reserve - 1))
-        assertFalse(VideoRules.fitsFreeSpace(0, 0))
+    fun longVideosKeepTheirLengthAndNothingRefusesThem() {
+        // There is no length limit any more: a long video's length is read and shown like a short one's.
+        assertEquals(301, VideoRules.parseDuration("0:05:00.000001"))
+        assertEquals(7_200, VideoRules.parseDuration("2:00:00"))
+        assertEquals("2:00:00", VideoRules.clock(7_200_000))
     }
 
     @Test
@@ -103,5 +62,29 @@ class VideoRulesTest {
         assertEquals("0:07", VideoRules.clock(7_400))
         assertEquals("1:05", VideoRules.clock(65_000))
         assertEquals("1:02:03", VideoRules.clock(3_723_000))
+    }
+
+    @Test
+    fun aWrongKeyOrMissingVideoCanBeTriedAgainLater() {
+        for (code in listOf(401, 403, 404, 302, 500, 503)) {
+            val p = VideoRules.problem(code, false, "")
+            assertFalse("HTTP $code must not be remembered", p.remember)
+            assertTrue(p.note.isNotBlank())
+        }
+        assertTrue(VideoRules.problem(403, false, "").note.contains("asset.view"))
+        assertTrue(VideoRules.problem(404, false, "").note.contains("no playable copy"))
+        assertTrue(VideoRules.problem(500, false, "").note.contains("500"))
+    }
+
+    @Test
+    fun aLostConnectionIsNotRememberedButAnUndecodableVideoIs() {
+        val lost = VideoRules.problem(null, true, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED")
+        assertFalse(lost.remember)
+        assertTrue(lost.note.contains("Tap play to try again"))
+        val format = VideoRules.problem(null, false, "ERROR_CODE_DECODING_FORMAT_UNSUPPORTED")
+        assertTrue(format.remember)
+        assertTrue(format.note.contains("ERROR_CODE_DECODING_FORMAT_UNSUPPORTED"))
+        // An answer from Immich wins over a network flag.
+        assertEquals(VideoRules.problem(404, false, "").note, VideoRules.problem(404, true, "x").note)
     }
 }

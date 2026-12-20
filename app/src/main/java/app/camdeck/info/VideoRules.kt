@@ -3,31 +3,16 @@ package app.camdeck.info
 import kotlin.math.ceil
 
 /**
- * The pure rules for playing Immich videos in the photo viewer: what a video's length text means, which videos are
- * saved on the tablet, and the time text the player shows. No Android classes, so they are unit tested ([VideoRulesTest]).
+ * The pure rules for playing Immich videos in the photo viewer: what a video's length text means, which server answers are
+ * accepted as a video, and the time text the player shows. No Android classes, so they are unit tested ([VideoRulesTest]).
  *
- * A video is only ever saved when it is short ([MAX_SECONDS]) and small ([MAX_BYTES]); all saved videos together stay
- * under [BUDGET_BYTES]. The size is read from the server's answer before the video is downloaded, and again while it is
- * being written, so a video that is too big is dropped without filling the tablet.
+ * Videos have no length or size limit: they are streamed from Immich while they play and never saved on the tablet, so there is
+ * nothing to fill up. Only the picture (a small snapshot) is kept.
  */
 object VideoRules {
-    /** Longest video that is saved and played. Longer ones keep showing their still picture. */
-    const val MAX_SECONDS = 300
-
-    /** Largest single video file that is saved. */
-    const val MAX_BYTES = 600L * 1024 * 1024
-
-    /** All saved videos together, separate from the 300 MiB still-picture cache. */
-    const val BUDGET_BYTES = 1024L * 1024 * 1024
-
-    /** Leave room for the tablet and its other features even when a video is large. */
-    const val FREE_RESERVE_BYTES = 256L * 1024 * 1024
-
-    enum class Verdict { OK, TOO_BIG, NO_ROOM }
-
     /**
      * Immich's "duration" text ("0:00:12.345000", "00:12", "12.5") in whole seconds, rounded up. 0 when it is missing,
-     * "null", unreadable or zero (a picture has no length; a video with an unknown length is judged by its size instead).
+     * "null", unreadable or zero (a picture has no length; a video with an unknown length just shows "Video" without a time).
      */
     fun parseDuration(text: String?): Int {
         val t = text?.trim().orEmpty()
@@ -44,31 +29,33 @@ object VideoRules {
         return ceil(seconds).coerceIn(0.0, 1_000_000.0).toInt()
     }
 
-    /** True when a video of [seconds] may be saved. 0 means unknown and passes; the size limit decides then. */
-    fun lengthOk(seconds: Int): Boolean = seconds in 0..MAX_SECONDS
-
-    /** Revisit the same list after a duration or storage policy change instead of trusting an old preload marker. */
-    fun preloadMarker(listMarker: String): String = "$listMarker|$MAX_SECONDS|$MAX_BYTES|$BUDGET_BYTES|$FREE_RESERVE_BYTES"
-
-    /**
-     * [size] bytes of one video (the announced size, or how much has been written so far) against the limits, with
-     * [usedByOthers] bytes of other videos already saved. A size of 0 or less (not announced) is OK until bytes arrive.
-     */
-    fun verdict(size: Long, usedByOthers: Long): Verdict = when {
-        size > MAX_BYTES -> Verdict.TOO_BIG
-        size > 0 && usedByOthers > BUDGET_BYTES - size -> Verdict.NO_ROOM
-        else -> Verdict.OK
-    }
-
-    /** Whether the file or next chunk can be written without using the reserved free disk space. */
-    fun fitsFreeSpace(nextBytes: Long, usableBytes: Long): Boolean =
-        usableBytes >= FREE_RESERVE_BYTES && nextBytes.coerceAtLeast(0L) <= usableBytes - FREE_RESERVE_BYTES
-
     /** A server answer that says it is something other than a video (an error page, JSON) is refused. No type at all is accepted. */
     fun looksLikeVideo(contentType: String?): Boolean {
         val t = contentType?.trim()?.lowercase().orEmpty()
         if (t.isEmpty()) return true
         return t.startsWith("video/") || t.startsWith("application/octet-stream")
+    }
+
+    /** Why a video isn't shown: the one-line [note] for the viewer, and whether the same answer is expected next time ([remember]). */
+    class Problem(val note: String, val remember: Boolean)
+
+    /**
+     * The wording for a video that can't be played. [httpCode] is Immich's answer when there was one (null otherwise),
+     * [networkTrouble] is true for a lost or timed-out connection, and [errorName] names any other player error. Only a problem
+     * that will happen again (a format the tablet can't decode, or an unusable player) is worth [Problem.remember]ing; a wrong key,
+     * a missing video or trouble with the network may be different on the next tap, so those can be tried again.
+     */
+    fun problem(httpCode: Int?, networkTrouble: Boolean, errorName: String): Problem = when {
+        httpCode == 401 || httpCode == 403 ->
+            Problem("Immich wouldn't send this video (the API key needs the asset.view permission).", false)
+        httpCode == 404 -> Problem("Immich has no playable copy of this video.", false)
+        httpCode != null && httpCode in 300..399 ->
+            Problem("Immich sent this video request somewhere else, so only its picture is shown.", false)
+        httpCode != null ->
+            Problem("Immich couldn't send this video (error $httpCode), so only its picture is shown. Tap play to try again.", false)
+        networkTrouble ->
+            Problem("The connection to Immich was lost, so only the picture is shown. Tap play to try again.", false)
+        else -> Problem("This tablet couldn't play this video ($errorName), so only its picture is shown.", true)
     }
 
     /** "0:07", "1:05", "1:02:03" for the player's time text. Anything negative or unknown shows "0:00". */
