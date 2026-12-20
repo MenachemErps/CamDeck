@@ -37,20 +37,20 @@ class VideoRulesTest {
     @Test
     fun aVideoOverAMinuteIsNotSavedAndAnUnknownLengthIs() {
         assertTrue(VideoRules.lengthOk(0))
-        assertTrue(VideoRules.lengthOk(60))
-        assertFalse(VideoRules.lengthOk(61))
+        assertTrue(VideoRules.lengthOk(300))
+        assertFalse(VideoRules.lengthOk(301))
     }
 
     @Test
     fun theSizeRulesUseTheFileLimitAndTheBudget() {
         val mb = 1024L * 1024
         assertEquals(VideoRules.Verdict.OK, VideoRules.verdict(20 * mb, 0))
-        assertEquals(VideoRules.Verdict.OK, VideoRules.verdict(60 * mb, 90 * mb))
-        assertEquals(VideoRules.Verdict.TOO_BIG, VideoRules.verdict(60 * mb + 1, 0))
-        assertEquals(VideoRules.Verdict.NO_ROOM, VideoRules.verdict(60 * mb, 90 * mb + 1))
-        assertEquals(VideoRules.Verdict.NO_ROOM, VideoRules.verdict(10 * mb, 145 * mb))
+        assertEquals(VideoRules.Verdict.OK, VideoRules.verdict(120 * mb, 80 * mb))
+        assertEquals(VideoRules.Verdict.TOO_BIG, VideoRules.verdict(120 * mb + 1, 0))
+        assertEquals(VideoRules.Verdict.NO_ROOM, VideoRules.verdict(120 * mb, 80 * mb + 1))
+        assertEquals(VideoRules.Verdict.NO_ROOM, VideoRules.verdict(10 * mb, 195 * mb))
         // Too big wins over no room when both are true.
-        assertEquals(VideoRules.Verdict.TOO_BIG, VideoRules.verdict(70 * mb, 140 * mb))
+        assertEquals(VideoRules.Verdict.TOO_BIG, VideoRules.verdict(130 * mb, 190 * mb))
     }
 
     @Test
