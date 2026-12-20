@@ -219,6 +219,11 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val narrow = maxWidth < 520.dp
         val clock = rememberGridClockContent(s, if (narrow) "EEE, MMM d" else "EEEE, MMM d")
+        val timeSp = when {
+            narrow -> 27f
+            expressive && maxWidth >= 700.dp && !s.showSeconds -> 40f
+            else -> 38f
+        }
         val timeWidth = maxWidth * if (narrow) 0.39f else 0.29f
         Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(colors.surfaceContainer)
             .padding(start = 2.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
@@ -226,7 +231,7 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
             GearButton(setupIncomplete, onOpenSettings)
             Column(Modifier.widthIn(max = timeWidth)) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(clock.time, color = colors.onSurface, fontSize = ((if (narrow) 27f else if (expressive && maxWidth >= 700.dp && !s.showSeconds) 40f else 38f) * ClockText.TIME.scale(sizes)).sp,
+                    Text(clock.time, color = colors.onSurface, fontSize = (timeSp * ClockText.TIME.scale(sizes)).sp,
                         fontWeight = if (expressive) FontWeight.Medium else FontWeight.Light, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (clock.ampm.isNotEmpty()) Text(clock.ampm, color = colors.onSurfaceVariant, fontSize = (12f * ClockText.TIME.scale(sizes)).sp,
                         maxLines = 1, modifier = Modifier.padding(start = 3.dp, bottom = 3.dp))
