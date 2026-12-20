@@ -31,6 +31,26 @@ class AdaptiveClockPlanTest {
         assertNull(AdaptiveClockPlan.choose(Float.NaN, 305f, 170f, 150f))
     }
 
+    @Test fun shortEventFreesSpaceForLargerArtwork() {
+        val short = AdaptiveClockPlan.choose(650f, 320f, 210f, 104f, preferredEvent = 104f)!!
+        val long = AdaptiveClockPlan.choose(650f, 320f, 210f, 104f, preferredEvent = 240f)!!
+        assertEquals(104f, short.eventWidth, .01f)
+        assertEquals(210f, short.artworkWidth, .01f)
+        assertEquals(136.5f, long.artworkWidth, .01f)
+        assertTrue(short.clockWidth - short.artworkWidth >= 320f)
+        assertTrue(long.clockWidth - long.artworkWidth >= 320f)
+    }
+
+    @Test fun eventFreeClockCanUseFullHeightArtworkAndReducedSizeStillWorks() {
+        val full = AdaptiveClockPlan.choose(650f, 320f, 252f, 0f, preferredEvent = 0f)!!
+        assertEquals(0f, full.eventWidth, .01f)
+        assertEquals(650f, full.clockWidth, .01f)
+        assertEquals(252f, full.artworkWidth, .01f)
+        val reduced = AdaptiveClockPlan.choose(530f, 320f, 63f, 104f, minimumArt = 38f, preferredEvent = 104f)!!
+        assertEquals(63f, reduced.artworkWidth, .01f)
+        assertNull(AdaptiveClockPlan.choose(650f, 320f, 252f, 0f, preferredEvent = Float.NaN))
+    }
+
     @Test fun rowsFitWithCorrectSpaceForHiddenCount() {
         assertEquals(2, CompactClockEvents.visibleCount(listOf(26, 26, 26), 75, 3, 12, 3))
         assertEquals(3, CompactClockEvents.visibleCount(listOf(26, 26, 26), 84, 3, 12, 3))
