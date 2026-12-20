@@ -886,5 +886,6 @@ fun MusicSettings() {
     }
     MusicCacheSettings()
     ZemerNasSettings()
+    SpotifySettings()
     NetShareSettings()
 }
