@@ -77,7 +77,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
             val rowMin = if (constraints.hasBoundedHeight && !extraRows) (maxHeight - 12.dp).coerceIn(0.dp, 120.dp * font) else 0.dp
             // No scrolling (owner, Dec 12): the content is centered in the tile both ways.
             val body = if (constraints.hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
-            val timeSize = size(if (short || narrow || inlineEvent) 28 else 34, ClockText.TIME)
+            val timeSize = size(if (short || narrow || inlineEvent) 28 else if (expressive) 38 else 34, ClockText.TIME)
             val dateSize = size(13, ClockText.DATE)
             val hebSize = size(14, ClockText.HEBREW)
             Column(body.padding(horizontal = 8.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -91,7 +91,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                 // Time, English date and Hebrew date stacked, with tight line spacing; scaled down as one when too short.
                                 ShrinkToFit {
                                     ClockTime(clock, timeSize, size(12, ClockText.TIME))
-                                    Text(clock.date, fontSize = dateSize, lineHeight = dateSize * 1.15f, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(clock.date, color = if (expressive) timeColors.ink.copy(alpha = 0.82f) else androidx.compose.ui.graphics.Color.Unspecified, fontSize = dateSize, lineHeight = dateSize * 1.15f, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (s.showHebrewDate) Text(hebrewLine, fontSize = hebSize, lineHeight = hebSize * 1.15f, fontWeight = FontWeight.SemiBold,
                                         style = Bidi.style(hebrewLine), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
@@ -104,7 +104,7 @@ internal fun ClockTileBar(s: AppSettings, updateReady: Boolean, setupIncomplete:
                                 Box(Modifier.width(1.dp).fillMaxHeight(0.62f).background(timeColors.ink.copy(alpha = 0.25f)))
                                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
                                     ShrinkToFit {
-                                        Text(clock.date, fontSize = dateSize, lineHeight = dateSize * 1.15f, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(clock.date, color = if (expressive) timeColors.ink.copy(alpha = 0.82f) else androidx.compose.ui.graphics.Color.Unspecified, fontSize = dateSize, lineHeight = dateSize * 1.15f, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (s.showHebrewDate) {
                                             Text(hebrewLine, fontSize = hebSize, lineHeight = hebSize * 1.15f, fontWeight = FontWeight.SemiBold,
                                                 style = Bidi.style(hebrewLine), maxLines = 1, overflow = TextOverflow.Ellipsis)

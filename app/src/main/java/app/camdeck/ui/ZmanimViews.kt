@@ -306,6 +306,7 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
         onVideo && isNext -> Color(0xFF23456A)
         onVideo -> Color.Transparent
         isNext && nextTint != null -> nextTint.fill
+        isNext && expressive -> colors.primary
         isNext -> colors.tertiaryContainer
         chipTint != null -> if (past) chipTint.fill.let { it.copy(alpha = it.alpha * 0.55f) } else chipTint.fill
         weekly && !past -> weeklyFill
@@ -315,6 +316,7 @@ private fun ZChip(r: ZRow, isNext: Boolean, past: Boolean, use24h: Boolean, now:
     val ink = when {
         onVideo -> if (past) Color(0xFFD4DCE9) else Color.White
         isNext && nextTint != null -> nextTint.ink
+        isNext && expressive -> colors.onPrimary
         isNext -> colors.onTertiaryContainer
         chipTint != null -> if (past) chipTint.ink.copy(alpha = 0.65f) else chipTint.ink
         weekly && !past -> colors.onSecondaryContainer

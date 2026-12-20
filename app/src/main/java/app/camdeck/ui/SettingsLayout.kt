@@ -70,6 +70,7 @@ object SettingsIndex {
 
     val all: List<SettingsEntry> = SettingsPage.entries.map { SettingsEntry(it, it.title, it.group) } + listOf(
         // Display
+        e(SettingsPage.LAYOUT, "Material 3 Expressive", "appearance preset theme wallpaper colors pixel dark light ocean forest amoled warm"),
         e(SettingsPage.LAYOUT, "Home screen grid", "edit tiles move resize presets undo tidy layouts"),
         e(SettingsPage.LAYOUT, "Card order", "classic side panel order"),
         e(SettingsPage.LAYOUT, "Shabbos & Yom Tov layout", "second layout weekday"),

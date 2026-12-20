@@ -226,8 +226,8 @@ fun ClockBar(s: AppSettings, updateReady: Boolean, setupIncomplete: Boolean, onO
             GearButton(setupIncomplete, onOpenSettings)
             Column(Modifier.widthIn(max = timeWidth)) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(clock.time, color = colors.onSurface, fontSize = ((if (narrow) 27f else 38f) * ClockText.TIME.scale(sizes)).sp,
-                        fontWeight = FontWeight.Light, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(clock.time, color = colors.onSurface, fontSize = ((if (narrow) 27f else if (expressive && maxWidth >= 700.dp && !s.showSeconds) 40f else 38f) * ClockText.TIME.scale(sizes)).sp,
+                        fontWeight = if (expressive) FontWeight.Medium else FontWeight.Light, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (clock.ampm.isNotEmpty()) Text(clock.ampm, color = colors.onSurfaceVariant, fontSize = (12f * ClockText.TIME.scale(sizes)).sp,
                         maxLines = 1, modifier = Modifier.padding(start = 3.dp, bottom = 3.dp))
                 }

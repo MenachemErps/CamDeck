@@ -73,7 +73,7 @@ internal fun DetailDialog(area: TextArea, title: String, subtitle: String, onDis
     DeckTextSize(area) {
         val colors = MaterialTheme.colorScheme
         Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f).trackTouches(), shape = MaterialTheme.shapes.extraLarge,
+            Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f).deckEntry(Unit, .88f).trackTouches(), shape = MaterialTheme.shapes.extraLarge,
                 color = colors.surface, contentColor = colors.onSurface) {
                 BoxWithConstraints {
                     // Wide dialogs keep the actions (month arrows) in the title row; narrow ones put them on their own row.

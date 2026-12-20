@@ -118,10 +118,12 @@ private fun SettingsRow(title: String, subtitle: String, icon: ImageVector, tint
     val top = SettingsLook.topCorner(index, count).dp
     val bottom = SettingsLook.bottomCorner(index, count).dp
     val ink = if (selected) colors.onSecondaryContainer else colors.onSurface
+    val target = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh
+    val fill = if (expressive) androidx.compose.animation.animateColorAsState(target, label = "Selected page").value else target
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(topStart = top, topEnd = top, bottomEnd = bottom, bottomStart = bottom),
-        color = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
+        color = fill,
         contentColor = ink,
         modifier = Modifier.fillMaxWidth().semantics { this.selected = selected }
     ) {
@@ -210,7 +212,7 @@ fun SettingsScreen(activity: MainActivity, settings: AppSettings, onClose: () ->
             }
             key(page) {
                 Column(
-                    Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())
+                    Modifier.weight(1f).fillMaxHeight().deckEntry(page, .985f).verticalScroll(rememberScrollState())
                         .padding(horizontal = if (narrow) 14.dp else 24.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

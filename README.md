@@ -162,3 +162,9 @@ No ads, no analytics, no account. Camera addresses and logins, API keys, events 
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for the source map, UI design decisions, and verification rules.
+
+### Optional Material 3 Expressive appearance
+
+In **Settings → Screen layout → Appearance**, turn on **Material 3 Expressive**. Choose **My colors** to follow the usual theme and wallpaper, or preview Pixel Dark, Ocean, Forest, AMOLED, Warm or Pixel Light. Custom tile colors still take precedence. On the editable grid the pencil and gear share a floating toolbar in the top corner. The controls dim after six seconds and remain tappable.
+
+Turn the switch off on the same page to return to your usual appearance. The last preset is remembered separately. Switching modes does not reset the grid, change the Shabbos layout or undo edits you make while the mode is on.

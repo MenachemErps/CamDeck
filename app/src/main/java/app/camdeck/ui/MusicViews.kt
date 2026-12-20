@@ -412,6 +412,7 @@ fun MusicDialog(onDismiss: () -> Unit) {
         BoxWithConstraints(
             Modifier
                 .trackTouches()
+                .deckEntry(Unit, .88f)
                 .fillMaxWidth(0.96f)
                 .fillMaxHeight(0.94f)
                 .clip(MaterialTheme.shapes.extraLarge)

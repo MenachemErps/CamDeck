@@ -200,7 +200,8 @@ fun TorahBitsSettings() {
         if (!hasKey) Hint("No AI key set yet. Set one up in AI & API keys.")
         OutlinedButton(onClick = { TorahBits.resetLimits() }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Reset today's limits") }
         ThinDivider()
-        SwitchRow("Material 3 style buttons", "Shows the fact, vort and kids' buttons as Material 3 tonal buttons with one-color icons, in the theme's colors. Off keeps the colorful icons.", x.torahM3Buttons) { v -> ExtraPrefs.update { it.copy(torahM3Buttons = v) } }
+        if (expressive) Hint("Material 3 Expressive enables tonal buttons. Your usual button choice returns when you turn it off.")
+        else SwitchRow("Material 3 style buttons", "Shows the fact, vort and kids' buttons as Material 3 tonal buttons with one-color icons, in the theme's colors. Off uses the original icons.", x.torahM3Buttons) { v -> ExtraPrefs.update { it.copy(torahM3Buttons = v) } }
         ThinDivider()
         SwitchRow("Vort test mode", "Makes Vort available every day and uses the coming Shabbos's parsha.", x.vortTestMode) { v -> ExtraPrefs.update { it.copy(vortTestMode = v) } }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
