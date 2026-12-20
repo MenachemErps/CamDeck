@@ -12,13 +12,13 @@ import kotlin.math.ceil
  */
 object VideoRules {
     /** Longest video that is saved and played. Longer ones keep showing their still picture. */
-    const val MAX_SECONDS = 60
+    const val MAX_SECONDS = 300
 
     /** Largest single video file that is saved. */
-    const val MAX_BYTES = 60L * 1024 * 1024
+    const val MAX_BYTES = 120L * 1024 * 1024
 
     /** All saved videos together (the whole picture folder is held to 300 MB by the picture cache). */
-    const val BUDGET_BYTES = 150L * 1024 * 1024
+    const val BUDGET_BYTES = 200L * 1024 * 1024
 
     enum class Verdict { OK, TOO_BIG, NO_ROOM }
 
