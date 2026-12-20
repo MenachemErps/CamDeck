@@ -3,6 +3,7 @@ package app.camdeck.spotify
 import android.content.Context
 import android.os.SystemClock
 import app.camdeck.data.Prefs
+import app.camdeck.music.MusicPlayer
 import app.camdeck.music.ShabbosGuard
 import app.camdeck.util.DebugArea
 import app.camdeck.util.DebugLog
@@ -380,6 +381,10 @@ object SpotifyRemote {
                         noticeUntil = 0L
                         _state.update { it.copy(link = Link.READY, pending = safe, notice = "", message = "") }
                     }
+                    // Both the setup test and the fast track-tap path use this checked request.
+                    withContext(Dispatchers.Main) {
+                        if (sameConfig(cfg) && ShabbosGuard.blockedNow() == null) MusicPlayer.pauseForOtherSource()
+                    }
                     val code = if (sameConfig(cfg) && ShabbosGuard.blockedNow() == null) {
                         var sent = false
                         SpotifyApi.play(cfg.deviceId, uris, index) {
@@ -492,7 +497,10 @@ object SpotifyRemote {
     suspend fun pause() = command(optimistic = { it?.copy(isPlaying = false) }) { device, allowed -> SpotifyApi.pause(device, allowed) }
     /** Resume only when the remote has approved playing metadata. */
     suspend fun resume() {
-        command(requirePlaying = true, optimistic = { it?.copy(isPlaying = true) }) { device, allowed -> SpotifyApi.resume(device, allowed) }
+        command(requirePlaying = true, optimistic = { it?.copy(isPlaying = true) }) { device, allowed ->
+            withContext(Dispatchers.Main) { if (allowed()) MusicPlayer.pauseForOtherSource() }
+            SpotifyApi.resume(device, allowed)
+        }
     }
     /** Show an immediate transition without guessing the title of the next song. */
     suspend fun next() = command(optimistic = { null }) { device, allowed -> SpotifyApi.next(device, allowed) }

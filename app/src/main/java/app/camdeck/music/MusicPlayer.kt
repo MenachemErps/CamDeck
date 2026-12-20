@@ -30,6 +30,7 @@ import androidx.media3.session.MediaSession
 import app.camdeck.data.ExtraPrefs
 import app.camdeck.data.Prefs
 import app.camdeck.info.HebcalMonth
+import app.camdeck.spotify.SpotifyRemote
 import app.camdeck.util.EventLog
 import app.camdeck.util.NetBudget
 import app.camdeck.zemer.ZemerArt
@@ -600,7 +601,7 @@ object MusicPlayer {
             // Second line of defence: anything that tries to start during the lock (a tap that
             // slipped through, audio focus coming back) is stopped at once.
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = safely("playWhenReady") {
-                if (playWhenReady) enforceLock(p)
+                if (playWhenReady && !enforceLock(p) && source == Source.LOCAL) SpotifyRemote.pauseFromOtherSource()
                 // Sleep timer "end of this track": the player paused itself at the end of the item.
                 if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && sleepEndOfTrack) {
                     clearSleep(p)
@@ -727,6 +728,8 @@ object MusicPlayer {
         val startIn = local.indexOf(first).coerceAtLeast(0)
         return try {
             takeOverFromZemer()
+            // A new queue can start without changing playWhenReady; the listener covers resume.
+            if (player?.playWhenReady == true) SpotifyRemote.pauseFromOtherSource()
             val p = ensurePlayer()
             // Network tracks keep Wi-Fi awake while the screen is off; tablet tracks only the CPU.
             p.setWakeMode(if (local.any { it.isNetwork }) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
@@ -948,6 +951,12 @@ object MusicPlayer {
     private fun zemerAct(msg: String?) {
         if (msg != null) ZemerRemote.setNotice(msg)
         publishZemer()
+    }
+
+    /** Called on the main thread when Spotify starts; keep the local queue and position. */
+    fun pauseForOtherSource() = safely("pause for other source") {
+        player?.pause()
+        publish()
     }
 
     fun toggle() = safely("toggle") {
