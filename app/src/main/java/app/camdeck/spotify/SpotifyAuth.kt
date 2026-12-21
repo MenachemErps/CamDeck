@@ -62,6 +62,8 @@ object SpotifyAuth {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshLock = Mutex()
+    /** Held while the saved token is written or removed, so a slow save can't land after a sign-out. */
+    private val saveLock = Any()
 
     @Volatile private var appContext: Context? = null
 
@@ -245,7 +247,8 @@ object SpotifyAuth {
         // A rotated token that could not be locked is tried again here, so the saved (older) one doesn't outlive a restart.
         if (refreshUnsaved && SystemClock.elapsedRealtime() >= nextUnsavedTryAt) {
             nextUnsavedTryAt = SystemClock.elapsedRealtime() + UNSAVED_RETRY_MS
-            refreshInMemory?.let { saveRefresh(it) }
+            val epoch = loginEpoch
+            refreshInMemory?.let { persistRefresh(it, epoch) }
         }
         if (SystemClock.elapsedRealtime() < nextAheadAt) return
         if (!hasLogin()) return
@@ -261,15 +264,17 @@ object SpotifyAuth {
     /** Signs out: the saved and the remembered tokens are gone, and so is any locked token that was being held. */
     fun signOut(context: Context) {
         init(context)
-        loginEpoch++
-        refreshInMemory = null
-        refreshUnsaved = false
-        accessTokenValue = null
-        accessExpiresAtMs = 0L
-        nextAheadAt = 0L
-        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .remove(KEY_REFRESH).remove(KEY_VERIFIER).remove(KEY_STATE).remove(KEY_PENDING_AT)
-            .apply()
+        synchronized(saveLock) {
+            loginEpoch++
+            refreshInMemory = null
+            refreshUnsaved = false
+            accessTokenValue = null
+            accessExpiresAtMs = 0L
+            nextAheadAt = 0L
+            context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+                .remove(KEY_REFRESH).remove(KEY_VERIFIER).remove(KEY_STATE).remove(KEY_PENDING_AT)
+                .apply()
+        }
         Secrets.fields.release(HELD_KEY)
         reportProblem(Problem.NONE)
         _login.value = Login.SIGNED_OUT
@@ -324,12 +329,14 @@ object SpotifyAuth {
 
     /** The login is gone for good (Spotify said so): forget the tokens. Unlike [signOut] this isn't announced as a sign-out. */
     private fun clearLogin() {
-        loginEpoch++
-        refreshInMemory = null
-        refreshUnsaved = false
-        accessTokenValue = null
-        accessExpiresAtMs = 0L
-        appContext?.getSharedPreferences(FILE, Context.MODE_PRIVATE)?.edit()?.remove(KEY_REFRESH)?.apply()
+        synchronized(saveLock) {
+            loginEpoch++
+            refreshInMemory = null
+            refreshUnsaved = false
+            accessTokenValue = null
+            accessExpiresAtMs = 0L
+            appContext?.getSharedPreferences(FILE, Context.MODE_PRIVATE)?.edit()?.remove(KEY_REFRESH)?.apply()
+        }
         Secrets.fields.release(HELD_KEY)
         _login.value = Login.SIGNED_OUT
     }
@@ -370,17 +377,34 @@ object SpotifyAuth {
      * again ([refreshAheadIfNeeded]). Until then the saved token is the older one.
      */
     private fun saveRefresh(token: String) {
+        val epoch = loginEpoch
         refreshInMemory = token
+        persistRefresh(token, epoch)
+    }
+
+    /**
+     * Locks and saves [token]. Locking can take a moment, so before the write it is checked that nobody signed out ([epoch]) and
+     * that no newer token replaced [token] in the meantime; otherwise nothing is written.
+     */
+    private fun persistRefresh(token: String, epoch: Int) {
         val ctx = appContext ?: return
         var sealed = Secrets.fields.sealValue(token)
         if (sealed.isEmpty()) sealed = Secrets.fields.sealValue(token)
         if (sealed.isEmpty()) {
-            if (!refreshUnsaved) EventLog.log(LOG_TAG, LOG_UNSAVED)
-            refreshUnsaved = true
+            synchronized(saveLock) {
+                // Only flag it while it is still the current login's token (a sign-out meanwhile cleared the flag for good).
+                if (epoch == loginEpoch && refreshInMemory === token) {
+                    if (!refreshUnsaved) EventLog.log(LOG_TAG, LOG_UNSAVED)
+                    refreshUnsaved = true
+                }
+            }
             return
         }
-        refreshUnsaved = false
-        Secrets.fields.release(HELD_KEY)
-        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY_REFRESH, sealed).apply()
+        synchronized(saveLock) {
+            if (epoch != loginEpoch || refreshInMemory !== token) return
+            refreshUnsaved = false
+            Secrets.fields.release(HELD_KEY)
+            ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY_REFRESH, sealed).apply()
+        }
     }
 }
