@@ -305,7 +305,8 @@ object SpotifyRemote {
             if (SpotifyRules.actionFor(decision, lock != null) == Action.PAUSE && sameConfig(cfg) &&
                 ShabbosGuard.blockedNow() == lock) {
                 val code = SpotifyApi.pause(cfg.deviceId) { sameConfig(cfg) && ShabbosGuard.blockedNow() == lock }
-                if (pauseError(code) == null) {
+                // Here a 403 is a refused pause (the song was playing a moment ago), not "already paused": it is shown, not treated as done.
+                if (error(code) == null) {
                     if (lock != null && loggedLock != lock) {
                         EventLog.log(LOG_TAG, "Spotify: paused for Shabbos / Yom Tov")
                         loggedLock = lock
@@ -322,7 +323,7 @@ object SpotifyRemote {
                     DebugLog.d(DebugArea.SPOTIFY) { "Pause answered, code " + code }
                     synchronized(displayLock) {
                         if (displayConfig == cfg && _state.value.link == Link.READY) {
-                            notice(pauseError(code) ?: MSG_CHECK, SystemClock.elapsedRealtime())
+                            notice(error(code) ?: MSG_CHECK, SystemClock.elapsedRealtime())
                         }
                     }
                 }

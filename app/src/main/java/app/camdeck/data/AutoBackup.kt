@@ -307,6 +307,7 @@ object AutoBackup {
      */
     private fun applyMore(context: Context, more: JSONObject, cameraIds: Set<String>): String {
         val done = ArrayList<String>()
+        var spotifyMissed = false
         var restart = false
         try {
             UnifiBackup.fromJson(more.optJSONObject("unifi"))?.let { u ->
@@ -353,9 +354,12 @@ object AutoBackup {
             EventLog.log("Backup", "The Zemer settings couldn't be restored: ${e.javaClass.simpleName}")
         }
         try {
-            more.optJSONObject("spotify")?.let { sp ->
+            val sp = more.optJSONObject("spotify")
+            if (sp != null) {
                 if (SpotifyPrefs.update { cur -> BackupMore.spotifyMerged(cur, sp) }) {
                     done += "Spotify approved artists (sign in to Spotify and choose this tablet's Spotify again)"
+                } else {
+                    spotifyMissed = true
                 }
             }
         } catch (e: Exception) {
@@ -371,8 +375,10 @@ object AutoBackup {
         } catch (e: Exception) {
             EventLog.log("Backup", "The detection and color choices couldn't be restored: ${e.javaClass.simpleName}")
         }
-        if (done.isEmpty()) return ""
-        return " Also restored: " + done.joinToString(", ") + "." + if (restart) " Restart CamDeck to apply the detection, color, photo and video clip choices." else ""
+        val missed = if (spotifyMissed) " The Spotify settings were not restored (they had not loaded yet): restore the backup again." else ""
+        if (done.isEmpty()) return missed
+        return " Also restored: " + done.joinToString(", ") + "." +
+            (if (restart) " Restart CamDeck to apply the detection, color, photo and video clip choices." else "") + missed
     }
 
     /** Validate before touching current settings; preserve existing calendar mirror IDs on matching events. */

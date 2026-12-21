@@ -66,16 +66,22 @@ object SpotifyHttp {
             val call = client.newCall(request)
             // A cancelled coroutine cancels the call at once, so it doesn't wait out the timeout (and a cancelled command
             // doesn't keep the command lock until then). Same pattern as ProtectClips.
-            coroutineScope {
-                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try { awaitCancellation() } finally { call.cancel() }
-                }
-                try {
-                    call.execute().use { r ->
-                        val retry = r.header("Retry-After")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
-                        SpotifyResponse(r.code, readText(r.body), retry)
+            try {
+                coroutineScope {
+                    val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                        try { awaitCancellation() } finally { call.cancel() }
                     }
-                } finally { watcher.cancel() }
+                    try {
+                        call.execute().use { r ->
+                            val retry = r.header("Retry-After")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                            SpotifyResponse(r.code, readText(r.body), retry)
+                        }
+                    } finally { watcher.cancel() }
+                }
+            } catch (e: IOException) {
+                // The call was cancelled by the watcher: that is a cancellation (thrown here), not a network failure for the caller.
+                ensureActive()
+                throw e
             }
         }
     }
