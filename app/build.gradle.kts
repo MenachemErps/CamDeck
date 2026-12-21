@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -8,7 +7,7 @@ val keystoreFile = rootProject.file(System.getenv("CAMDECK_KEYSTORE") ?: "keysto
 
 android {
     namespace = "app.camdeck"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "app.camdeck"
@@ -80,12 +79,6 @@ android {
                 "META-INF/INDEX.LIST",
             )
         }
-    }
-}
-
-kotlin {
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
