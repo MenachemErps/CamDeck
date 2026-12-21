@@ -310,6 +310,7 @@ data class AppSettings(
     val autoReturn: Boolean = true,
     val autoReturnSeconds: Int = 30,
     val autoLockTask: Boolean = true,
+    val alwaysHoldWifiLock: Boolean = true,
 
     val updateRepo: String = "MenachemErps/CamDeck",
     val updateToken: String = "",
@@ -356,6 +357,7 @@ data class AppSettings(
         o.put("widgetsInteractive", widgetsInteractive)
         o.put("pin", pin).put("startOnBoot", startOnBoot).put("autoReturn", autoReturn)
         o.put("autoReturnSeconds", autoReturnSeconds).put("autoLockTask", autoLockTask)
+        o.put("alwaysHoldWifiLock", alwaysHoldWifiLock)
         o.put("updateRepo", updateRepo).put("updateToken", updateToken).put("autoUpdate", autoUpdate)
         return o
     }
@@ -459,6 +461,7 @@ data class AppSettings(
                 autoReturn = o.optBoolean("autoReturn", d.autoReturn),
                 autoReturnSeconds = o.optInt("autoReturnSeconds", d.autoReturnSeconds),
                 autoLockTask = o.optBoolean("autoLockTask", d.autoLockTask),
+                alwaysHoldWifiLock = o.optBoolean("alwaysHoldWifiLock", d.alwaysHoldWifiLock),
                 updateRepo = o.optString("updateRepo", "").ifBlank { d.updateRepo },
                 updateToken = o.optString("updateToken", d.updateToken),
                 autoUpdate = o.optBoolean("autoUpdate", d.autoUpdate),

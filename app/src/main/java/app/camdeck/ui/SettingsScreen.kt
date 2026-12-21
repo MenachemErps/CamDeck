@@ -724,6 +724,7 @@ private fun StaySection(activity: MainActivity, s: AppSettings) {
         SwitchRow("Start on boot", "Open CamDeck after the tablet restarts.", s.startOnBoot) { v -> Prefs.update { it.copy(startOnBoot = v) } }
         SwitchRow("Bring CamDeck back if another app stays open", null, s.autoReturn) { v -> Prefs.update { it.copy(autoReturn = v) } }
         if (s.autoReturn) SliderRow("Come back after", s.autoReturnSeconds, 10..300, 10, { "$it s" }) { v -> Prefs.update { it.copy(autoReturnSeconds = v) } }
+        SwitchRow("Always hold low-latency Wi-Fi lock", "Turn off to save power and reduce heat when no cameras or music are playing.", s.alwaysHoldWifiLock) { v -> Prefs.update { it.copy(alwaysHoldWifiLock = v) } }
     }
     SectionHeader("Stay in front", "Android and One UI permissions that help keep the display running.")
     SettingsCard {
