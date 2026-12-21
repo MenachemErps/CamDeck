@@ -66,12 +66,12 @@ jobs:
       - uses: android-actions/setup-android@v4
         id: sdk
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
 
       - uses: gradle/actions/setup-gradle@v4
         id: gradle
         with:
-          gradle-version: '8.14.3'
+          gradle-version: '9.4.1'
 
       # Generate the Android Studio wrapper once, if it is missing. From here on every build, test and lint step runs through the
       # wrapper (./gradlew, CI-1), so CI uses exactly the Gradle version the project pins in gradle-wrapper.properties, the same one
@@ -82,13 +82,13 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ] || [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
-            gradle --no-daemon wrapper --gradle-version 8.14.3 --distribution-type bin
+            gradle --no-daemon wrapper --gradle-version 9.4.1 --distribution-type bin
             if [ "$EVENT" != "pull_request" ]; then
               D1=github; D2=com
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.${D1}.${D2}"
               git add gradlew gradlew.bat gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties
-              git commit -m "Add Gradle wrapper 8.14.3 for Android Studio [skip ci]"
+              git commit -m "Add Gradle wrapper 9.4.1 for Android Studio [skip ci]"
               git push || echo "::warning::Couldn't push the Gradle wrapper; it will be added on the next build."
             fi
           fi

@@ -18,6 +18,8 @@ object LiveSessions {
         running.remove(s)
     }
 
+    fun anyRunning(): Boolean = running.isNotEmpty()
+
     /** A session of [cameraId] whose picture is live and on screen, or null. Main thread. */
     fun pick(cameraId: String): CameraSession? =
         running.firstOrNull { it.camera.id == cameraId && it.health.value.live && it.player.view.isShown }

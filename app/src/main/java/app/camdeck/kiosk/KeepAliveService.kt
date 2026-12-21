@@ -13,6 +13,8 @@ import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import app.camdeck.AppState
 import app.camdeck.data.Prefs
+import app.camdeck.music.MusicPlayer
+import app.camdeck.player.LiveSessions
 import app.camdeck.util.EventLog
 
 /**
@@ -36,7 +38,7 @@ class KeepAliveService : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
-            try { ensureWifiLock() } catch (_: Exception) {}
+            try { updateWifiLock() } catch (_: Exception) {}
             try { updateProblem() } catch (_: Exception) {}
             try { check() } catch (e: Exception) { EventLog.log("KeepAlive", "Check failed: ${e.message}") }
             handler.postDelayed(this, 10_000)
@@ -49,7 +51,7 @@ class KeepAliveService : Service() {
             giveUp()
             return
         }
-        acquireWifiLock()
+        updateWifiLock()
         EventLog.log("KeepAlive", "Service started")
         handler.postDelayed(tick, 5_000)
     }
@@ -99,25 +101,37 @@ class KeepAliveService : Service() {
         goForeground()
     }
 
+    private fun shouldHoldWifiLock(): Boolean {
+        if (Prefs.current.alwaysHoldWifiLock) return true
+        return LiveSessions.anyRunning() || MusicPlayer.state.value.playing
+    }
+
     @Suppress("DEPRECATION")
-    private fun acquireWifiLock() {
-        try {
-            val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return
+    private fun ensureWifiLockInstance(): WifiManager.WifiLock? {
+        wifiLock?.let { return it }
+        return try {
+            val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return null
             val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
-            wifiLock = wm.createWifiLock(mode, "CamDeck:stream").apply {
+            wm.createWifiLock(mode, "CamDeck:stream").apply {
                 setReferenceCounted(false)
-                acquire()
-            }
+            }.also { wifiLock = it }
         } catch (e: Exception) {
             EventLog.log("KeepAlive", "Wi-Fi lock failed: ${e.message}")
+            null
         }
     }
 
-    private fun ensureWifiLock() {
-        val l = wifiLock ?: return
-        if (!l.isHeld) {
-            l.acquire()
-            EventLog.log("KeepAlive", "Wi-Fi lock was dropped; took it again")
+    private fun updateWifiLock() {
+        if (shouldHoldWifiLock()) {
+            val l = ensureWifiLockInstance() ?: return
+            if (!l.isHeld) {
+                l.acquire()
+            }
+        } else {
+            val l = wifiLock ?: return
+            if (l.isHeld) {
+                l.release()
+            }
         }
     }
 
@@ -137,7 +151,7 @@ class KeepAliveService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(tick)
-        try { wifiLock?.release() } catch (_: Exception) {}
+        try { wifiLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         if (foreground) EventLog.log("KeepAlive", "Service stopped")
         super.onDestroy()
     }

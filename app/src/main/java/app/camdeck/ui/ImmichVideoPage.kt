@@ -96,7 +96,7 @@ private val VolumeOffIcon: ImageVector by lazy {
 
 /**
  * One video page of the photo viewer. It shows the still picture ([still]) with a play button. Tapping play checks that Immich will
- * play the video ([ImmichMemories.openVideoStream], with a Cancel button) and then streams it, muted, with play / pause, a seek
+ * play the video ([ImmichMemories.openVideoStream], with a Cancel button) and then streams it with sound on, with play / pause, a seek
  * bar, the time and a mute / unmute button. The video is never downloaded or saved: the player reads it from Immich as it plays, so
  * a long or large video starts in a few seconds. Nothing is fetched or played until play is tapped.
  *
@@ -157,6 +157,7 @@ internal fun VideoPage(
                     stream = null
                     phase = IDLE
                 },
+                startMuted = false,
             )
         } else {
             still()
@@ -210,12 +211,18 @@ internal fun VideoPage(
  * The player for one streamed video: Media3 ExoPlayer, created when this appears and released when it leaves (which also closes the
  * connection to Immich). It reads the video over HTTP with the API key header and plays while it loads; seeking uses range
  * requests, so nothing is saved on the tablet. The buffer is small (about 15 s, at most 24 MB) so a big video can't use up memory or
- * the network the cameras need. Muted until the speaker button is tapped. The player is paused when the app is stopped, so a video
+ * the network the cameras need. Starts muted or with sound on depending on [startMuted]. The player is paused when the app is stopped, so a video
  * never keeps running behind another app. Any playback error goes to [onProblem] (the reason, and whether it will be the same next time).
  */
 @OptIn(UnstableApi::class)
 @Composable
-internal fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, onActive: (Boolean) -> Unit, onProblem: (String, Boolean) -> Unit) {
+internal fun VideoPlayer(
+    stream: ImmichMemories.VideoStream,
+    onTap: () -> Unit,
+    onActive: (Boolean) -> Unit,
+    onProblem: (String, Boolean) -> Unit,
+    startMuted: Boolean = true,
+) {
     val context = LocalContext.current
     val tapNow by rememberUpdatedState(onTap)
     val activeNow by rememberUpdatedState(onActive)
@@ -226,7 +233,7 @@ internal fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, 
     var wantPlay by remember(key) { mutableStateOf(true) }
     var ended by remember(key) { mutableStateOf(false) }
     var buffering by remember(key) { mutableStateOf(true) }
-    var muted by remember(key) { mutableStateOf(true) }
+    var muted by remember(key) { mutableStateOf(startMuted) }
     var pos by remember(key) { mutableLongStateOf(0L) }
     var dur by remember(key) { mutableLongStateOf(0L) }
     var drag by remember(key) { mutableStateOf<Float?>(null) }
@@ -243,6 +250,7 @@ internal fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, 
                         .build()
                 )
                 // No audio focus: starting a muted clip must not pause the music (Zemer) that may be playing.
+                // When unmuted, MusicPlayer.pauseForVideoSound() pauses CamDeck's music sources explicitly.
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), false)
                 .build()
         } catch (e: Exception) {
@@ -252,7 +260,7 @@ internal fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, 
             problemNow("This tablet couldn't start its video player, so only the picture is shown.", true)
             return@DisposableEffect onDispose { }
         }
-        pl.volume = 0f
+        pl.volume = if (startMuted) 0f else 1f
         pl.repeatMode = Player.REPEAT_MODE_OFF
         pl.addListener(object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -331,15 +339,17 @@ internal fun VideoPlayer(stream: ImmichMemories.VideoStream, onTap: () -> Unit, 
     LaunchedEffect(exo) {
         val pl = exo ?: return@LaunchedEffect
         while (true) {
+            var active = false
             try {
                 if (drag == null) pos = pl.currentPosition.coerceAtLeast(0L)
                 val d = pl.duration
                 dur = if (d == C.TIME_UNSET || d < 0L) 0L else d
                 // Opening a slow connection counts as use too, so the viewer isn't closed for being idle while the video loads.
-                if (pl.isPlaying || pl.playbackState == Player.STATE_BUFFERING) AppState.touch()
+                active = pl.isPlaying || pl.playbackState == Player.STATE_BUFFERING
+                if (active) AppState.touch()
             } catch (_: Exception) {
             }
-            delay(250)
+            delay(if (active) 250 else 1000)
         }
     }
 
