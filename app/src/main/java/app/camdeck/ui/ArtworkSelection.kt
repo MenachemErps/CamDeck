@@ -67,6 +67,21 @@ internal object ArtworkSelection {
         else -> null
     }
 
+    /**
+     * Whether [hebrewDay] falls in the week leading up to Rosh Chodesh (other than Tishrei).
+     * [upcoming] holds the (month, day) pairs (ICU numbering) of the next 7 Hebrew days (offsets 1..7).
+     */
+    fun isMevorchim(hebrewDay: Int, upcoming: List<Pair<Int, Int>>): Boolean =
+        hebrewDay != 30 && upcoming.any { (m, d) -> d == 30 || (d == 1 && m != 0) }
+
+    private fun stripMarks(s: String): String =
+        Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{M}"), "")
+
+    private fun isSelichos(item: HolidayItem): Boolean {
+        val k = key(item.title)
+        return k.contains("selichot") || k.contains("selichos")
+    }
+
     fun choose(options: ArtworkOptions, civil: LocalDate, rolled: Boolean, month: Int, hebrewDay: Int,
         israel: Boolean, chanukah: Int?, items: List<HolidayItem>, familyTitles: List<String>,
         motzei: Boolean, mevorchim: Boolean): ArtworkChoice? {
@@ -77,13 +92,15 @@ internal object ArtworkSelection {
         val todays = items.filter { it.date == day }
         if (options.holidays) festival(month, hebrewDay, israel, saturday)?.let { return choice(it) }
         if (options.family) {
-            val names = listOf("yahrtzeit" to Regex("yahr?tzeit|yortzeit", RegexOption.IGNORE_CASE),
-                "bar_mitzvah" to Regex("\\bbar[ -]mitzvah\\b", RegexOption.IGNORE_CASE),
-                "birthday" to Regex("\\bbirthday\\b", RegexOption.IGNORE_CASE),
-                "anniversary" to Regex("\\banniversary\\b", RegexOption.IGNORE_CASE),
-                "wedding" to Regex("\\bwedding\\b", RegexOption.IGNORE_CASE),
-                "bris" to Regex("\\b(bris|brit milah)\\b", RegexOption.IGNORE_CASE))
-            names.firstOrNull { (_, pattern) -> familyTitles.any { pattern.containsMatchIn(it) } }?.let { return choice(it.first) }
+            val names = listOf(
+                "yahrtzeit" to Regex("yahr?tzeit|yortzeit|(?<!\\p{L})יאה?רצא?ייט(?!\\p{L})", RegexOption.IGNORE_CASE),
+                "bar_mitzvah" to Regex("\\bbar[ -]mitzvah\\b|(?<!\\p{L})בר[ -]מצוו?ה(?!\\p{L})", RegexOption.IGNORE_CASE),
+                "birthday" to Regex("\\bbirthday\\b|(?<!\\p{L})יום הולדת(?!\\p{L})", RegexOption.IGNORE_CASE),
+                "anniversary" to Regex("\\banniversary\\b|(?<!\\p{L})יום נישואי[ןם](?!\\p{L})", RegexOption.IGNORE_CASE),
+                "wedding" to Regex("\\bwedding\\b|(?<!\\p{L})חתונה(?!\\p{L})", RegexOption.IGNORE_CASE),
+                "bris" to Regex("\\b(bris|brit milah)\\b|(?<!\\p{L})ברית(?!\\p{L})", RegexOption.IGNORE_CASE))
+            val cleaned = familyTitles.map(::stripMarks)
+            names.firstOrNull { (_, pattern) -> cleaned.any { pattern.containsMatchIn(it) } }?.let { return choice(it.first) }
         }
         if (options.holidays && chanukah != null && chanukah in 1..8) return choice("chanukah_night_$chanukah")
         if (options.special) {
@@ -98,13 +115,17 @@ internal object ArtworkSelection {
             if (mevorchim && saturday) return choice("shabbos_mevorchim")
             if (hebrewDay == 30 || (hebrewDay == 1 && month != 0)) return choice("rosh_chodesh")
         }
+        // Hebcal dates "Leil Selichot" on Saturday; after shkiah the Hebrew day rolls to Sunday, so match civil Saturday too.
+        val selichosTonight = options.seasons && rolled && civil.dayOfWeek == DayOfWeek.SATURDAY &&
+            items.any { it.date == civil && isSelichos(it) }
+        if (selichosTonight) return ArtworkChoice("selichos", civil)
         if (options.shabbos) {
             if (motzei && civil.dayOfWeek == DayOfWeek.SATURDAY) return choice("motzei_shabbos")
             if (saturday) return choice("shabbos")
             if (day.dayOfWeek == DayOfWeek.FRIDAY) return choice("erev_shabbos")
         }
         if (options.seasons) {
-            if (todays.any { key(it.title).contains("selichot") || key(it.title).contains("selichos") }) return choice("selichos")
+            if (todays.any(::isSelichos)) return choice("selichos")
             if (month == 12) return choice("elul")
             if (month == 11 && hebrewDay in 1..9) return choice("nine_days")
             if (month == 10 && hebrewDay >= 17) return choice("three_weeks")
