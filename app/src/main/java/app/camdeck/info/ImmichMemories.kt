@@ -200,6 +200,8 @@ object ImmichMemories {
     private const val MAX_ERROR_TEXT = 4000
     private const val REFRESH_MS = 6 * 3600_000L
     private const val HEB_REFRESH_MS = 24 * 3600_000L
+    /** Wait before retrying when Photo check had pictures that couldn't be checked (shorter than the 30-minute tick). */
+    private const val CHECK_RETRY_MS = 25 * 60_000L
     /** A folder source's daily set is made again after this long (and at midnight, because the date is part of its signature). */
     private const val FILES_REFRESH_MS = 24 * 3600_000L
     private const val EARLIEST_MS = 7 * 86_400_000L
@@ -495,13 +497,43 @@ object ImmichMemories {
         _state.value = _state.value.copy(updatedAt = 0)
     }
 
+    internal data class CheckResult(val photos: List<Photo>, val unknown: Int)
+
+    internal data class CheckOutcome(
+        val photos: List<Photo>,
+        val keepOld: Boolean,
+        val retrySoon: Boolean,
+        val statusSuffix: String,
+    )
+
+    internal fun resolveCheckOutcome(
+        checked: List<Photo>,
+        unknown: Int,
+        oldWasCheckedAtSameLevel: Boolean,
+        oldPhotos: List<Photo>,
+    ): CheckOutcome {
+        if (unknown <= 0) return CheckOutcome(checked, keepOld = false, retrySoon = false, statusSuffix = "")
+        val suffix = if (unknown == 1) "1 picture couldn't be checked yet. Will try again shortly."
+            else "$unknown pictures couldn't be checked yet. Will try again shortly."
+        if (checked.isEmpty() && oldWasCheckedAtSameLevel && oldPhotos.isNotEmpty()) {
+            return CheckOutcome(oldPhotos, keepOld = true, retrySoon = true, statusSuffix = suffix)
+        }
+        return CheckOutcome(checked, keepOld = false, retrySoon = true, statusSuffix = suffix)
+    }
+
+    /** Timestamp when the last photo check had unknown pictures (0 = none pending). */
+    @Volatile private var checkRetrySince = 0L
+
+    private fun checkRetryDue(): Boolean =
+        checkRetrySince > 0L && System.currentTimeMillis() - checkRetrySince >= CHECK_RETRY_MS
+
     /**
      * The pictures of [list] that the photo check lets through. Each one not checked before is downloaded as a small
      * thumbnail (as the list would anyway) and checked on the tablet. Fail closed: a picture that couldn't be checked is
      * left out this time and not remembered, so it is tried again at the next update. The model is unloaded when done.
      * A folder picture is made into its copies instead of downloaded ([fetchToDisk]); [base] and [key] are then unused.
      */
-    private suspend fun checkList(context: Context, base: String, key: String, list: List<Photo>, level: Int): List<Photo> {
+    private suspend fun checkList(context: Context, base: String, key: String, list: List<Photo>, level: Int): CheckResult {
         val m = checked()
         val out = ArrayList<Photo>(list.size)
         var kept = 0
@@ -538,7 +570,7 @@ object ImmichMemories {
             withContext(NonCancellable) { try { PhotoGuard.release() } catch (_: Exception) {} }
         }
         EventLog.log("Photos", "Photo check: $newly checked now, $kept kept off" + if (unknown > 0) ", $unknown couldn't be checked (left out)" else "")
-        return out
+        return CheckResult(out, unknown)
     }
 
     // ------------------------------------------------------------ private album
@@ -1052,11 +1084,12 @@ object ImmichMemories {
                 _state.value = cur.copy(status = "Add your Immich API key in Settings \u2192 Photos.")
                 return
             }
+            val oldSameCheck = savedSig().endsWith(tag)
             val age = System.currentTimeMillis() - cur.updatedAt
-            val due = force || privateUnread() || savedSig() != sig ||
+            val due = force || privateUnread() || savedSig() != sig || checkRetryDue() ||
                 if (hebrew) age > HEB_REFRESH_MS else (cur.forDate != today || age > REFRESH_MS)
             if (!due) return
-            if (x.immichCheck && !savedSig().endsWith(tag)) {
+            if (x.immichCheck && !oldSameCheck) {
                 // The check was just switched on (or its level changed): the pictures on screen weren't checked, so they go now.
                 _state.value = State(loading = true, status = "Checking pictures\u2026")
             }
@@ -1107,9 +1140,10 @@ object ImmichMemories {
                 _state.value = shown.copy(loading = false, status = why + if (shown.photos.isNotEmpty()) " Showing the last saved photos." else "")
                 return
             }
+            var checkSuffix = ""
             val list = if (x.immichCheck && raw.isNotEmpty()) {
                 _state.value = _state.value.copy(loading = true, status = "Checking pictures\u2026")
-                try {
+                val result = try {
                     checkList(context, base, key, raw, x.immichCheckLevel)
                 } catch (e: CancellationException) {
                     _state.value = _state.value.copy(loading = false)
@@ -1117,11 +1151,24 @@ object ImmichMemories {
                 } catch (e: Exception) {
                     // Fail closed: nothing unchecked is shown.
                     EventLog.log("Photos", "Photo check failed: ${e.javaClass.simpleName}")
-                    emptyList()
+                    CheckResult(emptyList(), raw.size)
                 }
-            } else raw
+                val outcome = resolveCheckOutcome(result.photos, result.unknown, oldSameCheck, shown.photos)
+                checkRetrySince = if (outcome.retrySoon) System.currentTimeMillis() else 0L
+                checkSuffix = outcome.statusSuffix
+                if (outcome.keepOld) {
+                    val status = listOf(_privateProblem.value, outcome.statusSuffix, "Showing the last saved photos.").filter { it.isNotBlank() }.joinToString(" ")
+                    _state.value = shown.copy(loading = false, status = status)
+                    return
+                }
+                outcome.photos
+            } else {
+                checkRetrySince = 0L
+                raw
+            }
+            val statusLine = listOf(_privateProblem.value, checkSuffix).filter { it.isNotBlank() }.joinToString(" ")
             val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, week = week, hebrew = hebrew,
-                hebWeek = usedWeek, status = _privateProblem.value)
+                hebWeek = usedWeek, status = statusLine)
             _state.value = next
             try {
                 persist(next, sig)
@@ -1175,10 +1222,11 @@ object ImmichMemories {
             }
             return
         }
+        val oldSameCheck = savedSig().endsWith(tag)
         val age = System.currentTimeMillis() - cur.updatedAt
-        val due = force || savedSig() != sig || age > FILES_REFRESH_MS
+        val due = force || savedSig() != sig || checkRetryDue() || age > FILES_REFRESH_MS
         if (!due) return
-        if (x.immichCheck && !savedSig().endsWith(tag)) {
+        if (x.immichCheck && !oldSameCheck) {
             _state.value = State(loading = true, status = "Checking pictures\u2026")
         }
         // A scheduled refresh waits for the cameras to settle; Refresh in Settings goes now.
@@ -1201,6 +1249,7 @@ object ImmichMemories {
         val seed = today.toEpochDay() * 31L + cfg.tag().hashCode()
         val chosen = PhotoFileRules.pick(candidates, cfg.count, seed) { it.ref }
         var list: List<Photo> = emptyList()
+        var checkSuffix = ""
         try {
             val refs = HashMap<String, String>()
             val raw = ArrayList<Photo>(chosen.size)
@@ -1217,16 +1266,28 @@ object ImmichMemories {
             val sorted = raw.sortedByDescending { it.takenAt }
             list = if (x.immichCheck && sorted.isNotEmpty()) {
                 _state.value = _state.value.copy(loading = true, status = "Checking pictures\u2026")
-                try {
+                val result = try {
                     checkList(context, "", "", sorted, x.immichCheckLevel)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     // Fail closed: nothing unchecked is shown.
                     EventLog.log("Photos", "Photo check failed: ${e.javaClass.simpleName}")
-                    emptyList()
+                    CheckResult(emptyList(), sorted.size)
                 }
-            } else sorted
+                val outcome = resolveCheckOutcome(result.photos, result.unknown, oldSameCheck, shown.photos)
+                checkRetrySince = if (outcome.retrySoon) System.currentTimeMillis() else 0L
+                checkSuffix = outcome.statusSuffix
+                if (outcome.keepOld) {
+                    val status = listOf(outcome.statusSuffix, "Showing the last saved photos.").filter { it.isNotBlank() }.joinToString(" ")
+                    _state.value = shown.copy(loading = false, status = status)
+                    return
+                }
+                outcome.photos
+            } else {
+                checkRetrySince = 0L
+                sorted
+            }
         } catch (e: CancellationException) {
             _state.value = _state.value.copy(loading = false)
             throw e
@@ -1237,7 +1298,8 @@ object ImmichMemories {
             found.truncated -> "Only the first ${"%,d".format(PhotoFiles.scanLimit)} pictures of that folder were looked at. Choose a smaller folder for a fairer mix."
             else -> ""
         }
-        val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, status = note)
+        val statusLine = listOf(note, checkSuffix).filter { it.isNotBlank() }.joinToString(" ")
+        val next = State(photos = list, updatedAt = System.currentTimeMillis(), forDate = today, status = statusLine)
         _state.value = next
         try {
             persist(next, sig)

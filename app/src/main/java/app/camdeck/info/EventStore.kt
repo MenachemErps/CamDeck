@@ -62,6 +62,46 @@ object EventStore {
     fun mirroredIds(s: AppSettings = Prefs.current): Set<Long> =
         s.customEvents.map { it.phoneEventId }.filter { it > 0 }.toSet()
 
+    /** Calendar copy IDs linked to any saved event other than [exceptId]. */
+    internal fun otherLinkedIds(events: List<CustomEvent>, exceptId: String): Set<Long> =
+        events.filter { it.id != exceptId && it.phoneEventId > 0 }.map { it.phoneEventId }.toSet()
+
+    /** True only when no remaining saved event still links to [phoneId]. */
+    internal fun shouldDeleteCopy(events: List<CustomEvent>, phoneId: Long): Boolean =
+        phoneId > 0 && events.none { it.phoneEventId == phoneId }
+
+    /**
+     * Clears duplicate [CustomEvent.phoneEventId] values so each calendar copy ID is linked to at most one event.
+     * Keeps the first event's link; later events sharing that ID are reset to -1L so the next mirror gives them their own copy.
+     */
+    internal fun clearSharedCopyIds(events: List<CustomEvent>): Pair<List<CustomEvent>, Int> {
+        val seen = HashSet<Long>()
+        var cleared = 0
+        val out = events.map { ev ->
+            val pid = ev.phoneEventId
+            if (pid > 0) {
+                if (seen.add(pid)) ev
+                else {
+                    cleared++
+                    ev.copy(phoneEventId = -1L)
+                }
+            } else ev
+        }
+        return out to cleared
+    }
+
+    private fun repairSharedLinks() {
+        var cleared = 0
+        Prefs.update { s ->
+            val (repaired, n) = clearSharedCopyIds(s.customEvents)
+            cleared = n
+            if (n > 0) s.copy(customEvents = repaired) else s
+        }
+        if (cleared > 0) {
+            EventLog.log("Events", "Cleared $cleared shared calendar copy link(s) so each event gets its own copy")
+        }
+    }
+
     fun occurrences(s: AppSettings, from: LocalDate, to: LocalDate): List<Pair<LocalDate, CustomEvent>> {
         val out = mutableListOf<Pair<LocalDate, CustomEvent>>()
         var d = from
@@ -122,9 +162,10 @@ object EventStore {
         val phoneId = maxOf(ev.phoneEventId, Prefs.current.customEvents.firstOrNull { it.id == ev.id }?.phoneEventId ?: -1L)
         Prefs.update { it.copy(customEvents = it.customEvents.filterNot { item -> item.id == ev.id }) }
         if (ev.imagePath.isNotBlank()) try { java.io.File(ev.imagePath).delete() } catch (_: Exception) {}
-        if (!AutoBackup.calendarSyncOn() || phoneId <= 0) return
+        if (!AutoBackup.calendarSyncOn() || !shouldDeleteCopy(Prefs.current.customEvents, phoneId)) return
         val app = context.applicationContext
         scope.launch { mutex.withLock {
+            if (!shouldDeleteCopy(Prefs.current.customEvents, phoneId)) return@withLock
             if (canWrite(app)) try {
                 app.contentResolver.delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, phoneId), null, null)
             } catch (e: Exception) { EventLog.log("Events", "Could not remove calendar copy: ${e.message}") }
@@ -136,6 +177,7 @@ object EventStore {
         val app = context.applicationContext
         scope.launch { mutex.withLock {
             if (!AutoBackup.calendarSyncOn()) return@withLock
+            repairSharedLinks()
             var ok = true
             Prefs.current.customEvents.forEach { ev ->
                 if (force || ev.phoneEventId <= 0) if (!mirror(app, ev.id)) ok = false
@@ -148,6 +190,7 @@ object EventStore {
         val app = context.applicationContext
         scope.launch { mutex.withLock {
             if (!AutoBackup.calendarSyncOn()) return@withLock
+            repairSharedLinks()
             var ok = true
             Prefs.current.customEvents.map { it.id }.forEach { if (!mirror(app, it)) ok = false }
             if (ok) {
@@ -258,8 +301,9 @@ object EventStore {
                     newId = existingId
                 } else {
                     // No saved link (new event, restored backup, reinstall): re-use a copy that's
-                    // already there instead of adding a second one.
-                    val found = findCopies(context, ev, calId, start).firstOrNull()
+                    // already there instead of adding a second one, skipping copies linked to other events.
+                    val otherLinked = otherLinkedIds(Prefs.current.customEvents, id)
+                    val found = findCopies(context, ev, calId, start).firstOrNull { it !in otherLinked }
                     if (found != null) {
                         context.contentResolver.update(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, found), v, null, null)
                         newId = found
@@ -277,8 +321,9 @@ object EventStore {
                     s.copy(customEvents = s.customEvents.map { if (it.id == id) it.copy(phoneEventId = newId) else it })
                 }
                 // Identical extra copies, made by older versions, are removed, but only from CamDeck's own calendar. In a calendar you
-                // chose they could be real events of yours, so they are left alone. The linked copy is always kept.
-                val extras = findCopies(context, ev, calId, start).filter { it != newId }
+                // chose they could be real events of yours, so they are left alone. Copies linked to any event are always kept.
+                val otherLinkedAfter = otherLinkedIds(Prefs.current.customEvents, id)
+                val extras = findCopies(context, ev, calId, start).filter { it != newId && it !in otherLinkedAfter }
                 if (extras.isNotEmpty()) {
                     if (ownsCalendar(context, calId)) {
                         extras.forEach { dup ->

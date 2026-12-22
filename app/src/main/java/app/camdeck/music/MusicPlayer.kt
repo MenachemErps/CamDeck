@@ -43,11 +43,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -708,6 +710,7 @@ object MusicPlayer {
 
     /** Hands playback over to the app's own player: Zemer, if it was the one playing, is paused. */
     private fun takeOverFromZemer() {
+        cancelPendingZemer()
         if (source == Source.ZEMER) {
             ZemerRemote.pause()
             source = Source.LOCAL
@@ -791,6 +794,7 @@ object MusicPlayer {
             queueVersion++
             if (local.any { it.isNetwork }) p.setWakeMode(C.WAKE_MODE_NETWORK)
             if (stopped) {
+                cancelPendingZemer()
                 errorRun = 0
                 p.seekTo(at, 0L)
                 if (p.playbackState == Player.STATE_IDLE) p.prepare()
@@ -888,21 +892,31 @@ object MusicPlayer {
         return startZemer { ZemerRemote.playChain(ids, shuffle, repeat, allowed) }
     }
 
+    private var pendingZemerJob: Job? = null
+
+    private fun cancelPendingZemer() {
+        pendingZemerJob?.cancel()
+        pendingZemerJob = null
+    }
+
     /**
      * Starts something on Zemer. When Zemer isn't connected yet (just after the tablet started, or Zemer was closed), it is connected
      * first and the start is carried out as soon as it answers, so the first tap isn't lost.
      */
     private fun startZemer(start: () -> String?): Boolean {
+        cancelPendingZemer()
         if (ZemerRemote.state.value.link == ZemerRemote.Link.CONNECTED) return afterZemerStart(start())
         appContext?.let { ZemerRemote.ensureConnected(it) }
         note("Connecting to Zemer\u2026")
-        scope.launch {
+        pendingZemerJob = scope.launch {
             val s = withTimeoutOrNull(20_000L) {
                 ZemerRemote.state.first {
                     it.link == ZemerRemote.Link.CONNECTED || it.link == ZemerRemote.Link.FAILED ||
                         it.link == ZemerRemote.Link.NOT_INSTALLED || it.link == ZemerRemote.Link.OFF
                 }
             }
+            if (!isActive) return@launch
+            pendingZemerJob = null
             if (s != null && s.link == ZemerRemote.Link.CONNECTED) afterZemerStart(start())
             else note(s?.message?.ifBlank { null } ?: "Zemer didn't connect. Open the Zemer app once, then try again.")
         }
@@ -955,6 +969,7 @@ object MusicPlayer {
 
     /** Called on the main thread when Spotify starts; keep the local queue and position. */
     fun pauseForOtherSource() = safely("pause for other source") {
+        cancelPendingZemer()
         player?.pause()
         publish()
     }
@@ -964,6 +979,7 @@ object MusicPlayer {
      * Zemer, or Spotify), because the video does not take audio focus. Nothing is started again when the video is muted.
      */
     fun pauseForVideoSound() = safely("pause for video sound") {
+        cancelPendingZemer()
         if (source == Source.ZEMER) ZemerRemote.pause()
         player?.pause()
         SpotifyRemote.pauseFromOtherSource()
@@ -972,16 +988,19 @@ object MusicPlayer {
 
     fun toggle() = safely("toggle") {
         if (source == Source.ZEMER) {
+            cancelPendingZemer()
             zemerAct(ZemerRemote.toggle())
             return@safely
         }
         val p = player ?: return@safely
         if (p.playWhenReady) {
+            cancelPendingZemer()
             p.pause()
             publish()
             return@safely
         }
         if (refuseIfLocked()) return@safely
+        cancelPendingZemer()
         if (p.playbackState == Player.STATE_ENDED) p.seekTo(0, 0L)
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         if (sleepAt == 0L) p.volume = 1f
@@ -1028,12 +1047,14 @@ object MusicPlayer {
     /** Plays the track at [index] in the queue (from the Up next list). */
     fun jumpTo(index: Int) = safely("jump") {
         if (source == Source.ZEMER) {
+            cancelPendingZemer()
             zemerAct(ZemerRemote.jumpTo(index))
             return@safely
         }
         if (refuseIfLocked()) return@safely
         val p = player ?: return@safely
         if (index !in queue.indices) return@safely
+        cancelPendingZemer()
         p.seekTo(index, 0L)
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         p.play()

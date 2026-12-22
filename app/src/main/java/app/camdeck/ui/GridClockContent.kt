@@ -112,10 +112,10 @@ internal fun rememberGridClockContent(s: AppSettings, datePattern: String): Grid
             val ym = YearMonth.from(hebrewDay)
             val items = months[ym.toString()].orEmpty() + months[ym.plusMonths(1).toString()].orEmpty()
             val p = HebrewDate.partsOf(hebrewDay)
-            val nextMonth = (1L..7L).any { offset ->
+            val nextMonth = ArtworkSelection.isMevorchim(p.day, (1L..7L).map { offset ->
                 val next = HebrewDate.partsOf(hebrewDay.plusDays(offset))
-                next.day == 1 && next.month != 0 && next.month != p.month
-            }
+                next.month to next.day
+            })
             val end = shabbosEndsPick(months, local)
             val motzei = end != null && !end.inProgress && !end.yomTov &&
                 end.time.toLocalDate() == today && !local.isBefore(end.time)

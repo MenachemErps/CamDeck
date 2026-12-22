@@ -426,8 +426,12 @@ object SpotifyRemote {
         else -> MSG_FAILED
     }
 
-    /** Pause answers: a 403 means "already paused" (or no longer playing), which is the state that was asked for. */
-    private fun pauseError(code: Int): String? = if (code == 403) null else error(code)
+    /**
+     * Pause answers: a 403 means "already paused" (or no longer playing), which is the state that was asked for.
+     * For a handover pause (another player started), a 404 (app not open / no active device) is also ignored.
+     */
+    internal fun pauseError(code: Int, handover: Boolean = false): String? =
+        if (code == 403 || (handover && code == 404)) null else error(code)
 
     /** Starts only a queue already approved in memory, with no library or device request on the tap path. */
     suspend fun playTracks(tracks: List<TrackRow>, startIndex: Int, info: Pending): String? =
@@ -581,9 +585,11 @@ object SpotifyRemote {
     }
 
     /** Handover from another player; no action when Spotify is disabled or disconnected. */
-    fun pauseFromOtherSource() { scope.launch { pause() } }
+    fun pauseFromOtherSource() { scope.launch { pause(handover = true) } }
     /** Pause the selected device and reflect the change immediately. */
-    suspend fun pause() = command(errorOf = { pauseError(it) }, optimistic = { it?.copy(isPlaying = false) }) { device, allowed -> SpotifyApi.pause(device, allowed) }
+    suspend fun pause() = pause(handover = false)
+    private suspend fun pause(handover: Boolean) =
+        command(errorOf = { pauseError(it, handover) }, optimistic = { it?.copy(isPlaying = false) }) { device, allowed -> SpotifyApi.pause(device, allowed) }
     /** Resume only when the remote has approved playing metadata. */
     suspend fun resume() {
         command(requirePlaying = true, optimistic = { it?.copy(isPlaying = true) }) { device, allowed ->
